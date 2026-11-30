@@ -222,14 +222,13 @@ function appendQuery(url: string, query: URLSearchParams) {
   return `${base}${separator}${query.toString()}${hash}`;
 }
 
-export function playbackURL(url: string, profile: PlaybackProfile, forceTranscode = false, serverBoost = false) {
+export function playbackURL(url: string, profile: PlaybackProfile, forceTranscode = false) {
   if (!url) return "";
   const query = new URLSearchParams();
   query.set("profile", profile);
   const capabilities = playbackCapabilities(profile);
   if (capabilities.length > 0) query.set("capabilities", capabilities.join(","));
   if (forceTranscode) query.set("forceTranscode", "1");
-  if (serverBoost) query.set("boost", "auto");
   return appendQuery(url, query);
 }
 

@@ -374,13 +374,12 @@ export const mediaApi = {
    */
   getAudioPlaybackInfo: (
     locationId: number,
-    options: { capabilities: string[]; forceTranscode?: boolean; boost?: boolean },
+    options: { capabilities: string[]; forceTranscode?: boolean },
     signal?: AbortSignal,
   ) => {
     const query = new URLSearchParams({ profile: "audio" });
     if (options.capabilities.length > 0) query.set("capabilities", options.capabilities.join(","));
     if (options.forceTranscode) query.set("forceTranscode", "1");
-    if (options.boost) query.set("boost", "auto");
     return getJSON<AudioPlaybackInfo>(`/api/media/${locationId}/playback?${query.toString()}`, signal);
   },
   setMediaLyricsPreference: (audioMediaItemId: number, lyricsMediaItemId: number) =>

@@ -17,14 +17,13 @@ export function useAudioSource(
   track: PlayerTrack | null,
   compatibility: boolean,
   instanceKey = "",
-  serverBoost = false,
 ): PlayerAudioSource | null {
-  const key = track ? audioSourceKey(track, compatibility, serverBoost) : null;
+  const key = track ? audioSourceKey(track, compatibility) : null;
   const trackRef = useRef(track);
   trackRef.current = track;
   const [resolved, setResolved] = useState<ResolvedSource | null>(null);
   const resolvedHere = resolved !== null && resolved.key === key && resolved.instanceKey === instanceKey;
-  const known = track && !resolvedHere ? peekAudioSource(track, compatibility, serverBoost) : null;
+  const known = track && !resolvedHere ? peekAudioSource(track, compatibility) : null;
   const needsResolving = key !== null && !resolvedHere && known === null;
 
   // A source the cache knew stays this load's source once the cache entry
@@ -37,10 +36,10 @@ export function useAudioSource(
   useEffect(() => {
     const target = trackRef.current;
     if (!needsResolving || !target || key === null) return;
-    return startLoad(() => resolveAudioSource(target, compatibility, serverBoost), {
+    return startLoad(() => resolveAudioSource(target, compatibility), {
       onSuccess: (source) => setResolved({ key, instanceKey, source }),
     });
-  }, [compatibility, instanceKey, key, needsResolving, serverBoost]);
+  }, [compatibility, instanceKey, key, needsResolving]);
 
   return resolvedHere ? resolved.source : known;
 }

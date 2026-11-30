@@ -29,13 +29,11 @@ export function usePlaybackSource(
     playbackRate,
     nextTrack,
     nextTrackCompatibility,
-    serverBoostEnabled,
   }: {
     compatibilityPlaybackEnabled: boolean;
     playbackRate: number;
     nextTrack: PlayerTrack | null;
     nextTrackCompatibility: boolean;
-    serverBoostEnabled: boolean;
   },
 ) {
   const {
@@ -62,12 +60,7 @@ export function usePlaybackSource(
   // Track objects are replaced by unrelated queue edits; the source strings only
   // change when the element really has to load something else. Until the server
   // has decided, a track has no source and the element holds nothing.
-  const decidedSource = useAudioSource(
-    currentTrack,
-    compatibilityPlaybackEnabled,
-    currentPlaybackInstanceKey ?? "",
-    serverBoostEnabled,
-  );
+  const decidedSource = useAudioSource(currentTrack, compatibilityPlaybackEnabled, currentPlaybackInstanceKey ?? "");
   const currentSourceURL = decidedSource ? assetURL(decidedSource.url) : null;
   const currentSourceIsHls = decidedSource?.delivery === "hls";
 
@@ -232,15 +225,15 @@ export function usePlaybackSource(
   // nears its end. Its decision is held until its turn, so a current track
   // longer than the decision lasts still hands over without asking again.
   const upcomingTrack = currentSourceURL === null ? null : nextTrack;
-  const nextSource = useAudioSource(upcomingTrack, nextTrackCompatibility, "", serverBoostEnabled);
+  const nextSource = useAudioSource(upcomingTrack, nextTrackCompatibility);
   const upcomingTrackRef = useRef(upcomingTrack);
   upcomingTrackRef.current = upcomingTrack;
-  const upcomingKey = upcomingTrack ? audioSourceKey(upcomingTrack, nextTrackCompatibility, serverBoostEnabled) : null;
+  const upcomingKey = upcomingTrack ? audioSourceKey(upcomingTrack, nextTrackCompatibility) : null;
   useEffect(() => {
     const upcoming = upcomingTrackRef.current;
     if (!upcoming || upcomingKey === null) return;
-    return holdAudioSource(upcoming, nextTrackCompatibility, serverBoostEnabled);
-  }, [nextTrackCompatibility, serverBoostEnabled, upcomingKey]);
+    return holdAudioSource(upcoming, nextTrackCompatibility);
+  }, [nextTrackCompatibility, upcomingKey]);
   const [preloadArmedInstanceKey, setPreloadArmedInstanceKey] = useState<string | null>(null);
   const preloadArmed = currentPlaybackInstanceKey !== null && preloadArmedInstanceKey === currentPlaybackInstanceKey;
 
@@ -273,7 +266,6 @@ export function usePlaybackSource(
     nextTrack,
     preloadArmed,
     refs,
-    serverBoostEnabled,
   ]);
 
   const preloadSource = useMemo(

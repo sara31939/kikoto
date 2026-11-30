@@ -31,9 +31,6 @@ func (s *Server) writeAudioPlaybackInfo(w http.ResponseWriter, r *http.Request, 
 	}
 	route := fmt.Sprintf("/api/media/%d", locationID)
 	capabilities := playbackCapabilities(r)
-	// A server boost request rides on the URLs this answer names, so the
-	// stream and playlist handlers apply the boost the player asked for.
-	boost := serverBoostRequested(r)
 	duration := 0.0
 	if file.target.Duration.Valid {
 		duration = float64(file.target.Duration.Int64)
@@ -46,9 +43,6 @@ func (s *Server) writeAudioPlaybackInfo(w http.ResponseWriter, r *http.Request, 
 				query := url.Values{"profile": []string{playbackProfileAudio}}
 				if values := sortedStreamCapabilities(capabilities); len(values) > 0 {
 					query.Set("capabilities", strings.Join(values, ","))
-				}
-				if boost {
-					query.Set("boost", "auto")
 				}
 				writeAudioPlaybackJSON(w, "direct", "none", route+"/stream?"+query.Encode(), duration)
 				return
@@ -63,9 +57,6 @@ func (s *Server) writeAudioPlaybackInfo(w http.ResponseWriter, r *http.Request, 
 			if _, direct := fallbackDirectPlaybackContentType(file.Path, playbackProfileAudio); direct {
 				slog.Warn("media probe failed; audio playback info uses the extension", "path", file.Path, "error", probeErr)
 				query := url.Values{"profile": []string{playbackProfileAudio}, "forceDirect": []string{"1"}}
-				if boost {
-					query.Set("boost", "auto")
-				}
 				writeAudioPlaybackJSON(w, "direct", "none", route+"/stream?"+query.Encode(), duration)
 				return
 			}
@@ -74,11 +65,8 @@ func (s *Server) writeAudioPlaybackInfo(w http.ResponseWriter, r *http.Request, 
 	if capabilities[capAudioHLS] {
 		source, err := s.loadHLSPlaybackSourceProfile(r.Context(), locationID, playbackProfileAudio)
 		if err == nil {
-			playlistURL := fmt.Sprintf("%s/hls/index.m3u8?v=%s&profile=%s", route, source.Revision, playbackProfileAudio)
-			if boost {
-				playlistURL += "&boost=auto"
-			}
-			writeAudioPlaybackJSON(w, "hls", "transcode", playlistURL, source.Duration)
+			writeAudioPlaybackJSON(w, "hls", "transcode",
+				fmt.Sprintf("%s/hls/index.m3u8?v=%s&profile=%s", route, source.Revision, playbackProfileAudio), source.Duration)
 			return
 		}
 		// A file that cannot be segmented can still be converted as one file.
@@ -88,9 +76,6 @@ func (s *Server) writeAudioPlaybackInfo(w http.ResponseWriter, r *http.Request, 
 		}
 	}
 	query := url.Values{"profile": []string{playbackProfileAudio}, "forceTranscode": []string{"1"}}
-	if boost {
-		query.Set("boost", "auto")
-	}
 	writeAudioPlaybackJSON(w, audioPlaybackDeliveryPrepared, "transcode", route+"/stream?"+query.Encode(), duration)
 }
 

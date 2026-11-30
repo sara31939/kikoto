@@ -1,7 +1,6 @@
 import {
   DevicePrivacyPreferences,
   PlaybackLoudnessPreference,
-  PlaybackServerBoostPreference,
   PlaybackSourcePreferences,
   UserPreferencePanels,
 } from "@/features/preferences";
@@ -227,7 +226,6 @@ export function SettingsPage({
           />
         </SettingsSection>
         <PlaybackLoudnessPreference userId={user.id} />
-        <PlaybackServerBoostPreference userId={user.id} />
         <PlaybackSourcePreferences userId={user.id} />
         {supportsNativePrivacy() && <DevicePrivacyPreferences />}
         <UserPreferencePanels userId={user.id} section="playback" readOnly={readOnly} />

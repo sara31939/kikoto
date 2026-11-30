@@ -1008,12 +1008,6 @@ export const koreanResource = {
         loudnessOff: "끄기",
         loudnessAttenuate: "큰 트랙 줄이기",
         loudnessFull: "큰 트랙은 줄이고 작은 트랙은 키우기",
-        serverBoost: "Server-side loudness boost",
-        serverBoostDescription:
-          "Raises quiet local tracks on the server while they are converted for playback, so they arrive louder on clients that cannot raise them, including the mobile apps, where playback follows the system volume. While it is on, loudness normalization does not also apply to local tracks.",
-        serverBoostRaise: "Raise quiet tracks on the server",
-        serverBoostRaiseDescription:
-          "Each local file is measured once; a quieter file is converted with a boost towards the normalization target, up to 12 dB and limited so its peak never clips. An unmeasured file plays at its own level the first time.",
         playbackSources: "재생 소스",
         sourceSwitching: "빠른 소스 전환",
         sourceFallback: "실패 시 다른 소스로 전환",

@@ -53,9 +53,9 @@ function fixedAudioSource(track: PlayerTrack): PlayerAudioSource {
 }
 
 /** Identifies what plays for a track: its location, and compatibility playback where the server decides. */
-export function audioSourceKey(track: PlayerTrack, compatibility: boolean, serverBoost = false) {
+export function audioSourceKey(track: PlayerTrack, compatibility: boolean) {
   if (track.record) return `record:${track.record.assetId}:${compatibility ? 1 : 0}`;
-  if (serverDecides(track)) return `media:${track.locationId}:${compatibility ? 1 : 0}:${serverBoost ? 1 : 0}`;
+  if (serverDecides(track)) return `media:${track.locationId}:${compatibility ? 1 : 0}`;
   return `fixed:${track.locationType}:${track.locationId}:${track.remoteSourceId ?? ""}:${track.remoteWorkCode ?? ""}:${track.remotePath ?? ""}:${track.streamUrl}`;
 }
 
@@ -64,9 +64,9 @@ export function audioSourceKey(track: PlayerTrack, compatibility: boolean, serve
  * between the file and one complete conversion from the declared capabilities,
  * and a Record file itself.
  */
-function fallbackAudioSource(track: PlayerTrack, compatibility: boolean, serverBoost = false): PlayerAudioSource {
+function fallbackAudioSource(track: PlayerTrack, compatibility: boolean): PlayerAudioSource {
   if (track.record) return { delivery: "direct", url: track.streamUrl };
-  if (compatibility) return { delivery: "prepared", url: playbackURL(track.streamUrl, "audio", true, serverBoost) };
+  if (compatibility) return { delivery: "prepared", url: playbackURL(track.streamUrl, "audio", true) };
   return { delivery: "direct", url: playbackURL(track.streamUrl, "audio") };
 }
 
@@ -83,8 +83,8 @@ function remember(key: string, source: PlayerAudioSource, ttlMs: number) {
  * Keeps a track's decision from expiring until the returned release is
  * called, so the next track's turn finds the decision its preload warmed.
  */
-export function holdAudioSource(track: PlayerTrack, compatibility: boolean, serverBoost = false): () => void {
-  const key = audioSourceKey(track, compatibility, serverBoost);
+export function holdAudioSource(track: PlayerTrack, compatibility: boolean): () => void {
+  const key = audioSourceKey(track, compatibility);
   held.set(key, (held.get(key) ?? 0) + 1);
   let released = false;
   return () => {
@@ -100,12 +100,8 @@ export function holdAudioSource(track: PlayerTrack, compatibility: boolean, serv
  * The source of a track when it is known without asking the server: a remote
  * or otherwise fixed track, or one whose playback info was fetched lately.
  */
-export function peekAudioSource(
-  track: PlayerTrack,
-  compatibility: boolean,
-  serverBoost = false,
-): PlayerAudioSource | null {
-  const key = audioSourceKey(track, compatibility, serverBoost);
+export function peekAudioSource(track: PlayerTrack, compatibility: boolean): PlayerAudioSource | null {
+  const key = audioSourceKey(track, compatibility);
   const hit = cache.get(key);
   if (hit && (hit.expiresAt > Date.now() || held.has(key))) return hit.source;
   if (serverDecides(track)) return null;
@@ -115,15 +111,14 @@ export function peekAudioSource(
 }
 
 /** Forgets the decision for a track whose playback failed, so a retry asks the server again. */
-export function forgetAudioSource(track: PlayerTrack, compatibility: boolean, serverBoost = false) {
+export function forgetAudioSource(track: PlayerTrack, compatibility: boolean) {
   if (!serverDecides(track)) return;
-  cache.delete(audioSourceKey(track, compatibility, serverBoost));
+  cache.delete(audioSourceKey(track, compatibility));
 }
 
 /** The URL a failed track's playback can be checked at when the element names none. */
-export function audioSourceCheckURL(track: PlayerTrack, compatibility: boolean, serverBoost = false) {
-  return (peekAudioSource(track, compatibility, serverBoost) ?? fallbackAudioSource(track, compatibility, serverBoost))
-    .url;
+export function audioSourceCheckURL(track: PlayerTrack, compatibility: boolean) {
+  return (peekAudioSource(track, compatibility) ?? fallbackAudioSource(track, compatibility)).url;
 }
 
 /** Forgets every decision; tests start from a clean cache. */
@@ -144,27 +139,21 @@ function librarySource(info: AudioPlaybackInfo): PlayerAudioSource {
   return { delivery: info.delivery, url: info.url };
 }
 
-async function fetchAudioSource(
-  track: PlayerTrack,
-  compatibility: boolean,
-  serverBoost = false,
-): Promise<PlayerAudioSource> {
-  const key = audioSourceKey(track, compatibility, serverBoost);
+async function fetchAudioSource(track: PlayerTrack, compatibility: boolean): Promise<PlayerAudioSource> {
+  const key = audioSourceKey(track, compatibility);
   const signal = AbortSignal.timeout(RESOLVE_TIMEOUT_MS);
   try {
     const options = { capabilities: audioPlaybackCapabilities(), forceTranscode: compatibility };
     const source = track.record
       ? recordSource(track, await api.getRecordPlayback(track.record.assetId, { ...options, profile: "audio" }, signal))
-      : librarySource(
-          await api.getAudioPlaybackInfo(track.locationId, serverBoost ? { ...options, boost: true } : options, signal),
-        );
-    if (!source.url) return fallbackAudioSource(track, compatibility, serverBoost);
+      : librarySource(await api.getAudioPlaybackInfo(track.locationId, options, signal));
+    if (!source.url) return fallbackAudioSource(track, compatibility);
     remember(key, source, RESOLVED_SOURCE_TTL_MS);
     return source;
   } catch {
     // The stream route decides on its own, so a track still plays, and a
     // missing or busy file reaches the player's own failure handling.
-    return fallbackAudioSource(track, compatibility, serverBoost);
+    return fallbackAudioSource(track, compatibility);
   }
 }
 
@@ -173,17 +162,13 @@ async function fetchAudioSource(
  * file and the capabilities this browser declares, and the answer names the
  * URL. A request is shared by every caller asking for the same track.
  */
-export function resolveAudioSource(
-  track: PlayerTrack,
-  compatibility: boolean,
-  serverBoost = false,
-): Promise<PlayerAudioSource> {
-  const known = peekAudioSource(track, compatibility, serverBoost);
+export function resolveAudioSource(track: PlayerTrack, compatibility: boolean): Promise<PlayerAudioSource> {
+  const known = peekAudioSource(track, compatibility);
   if (known) return Promise.resolve(known);
-  const key = audioSourceKey(track, compatibility, serverBoost);
+  const key = audioSourceKey(track, compatibility);
   let request = pending.get(key);
   if (!request) {
-    request = fetchAudioSource(track, compatibility, serverBoost).finally(() => pending.delete(key));
+    request = fetchAudioSource(track, compatibility).finally(() => pending.delete(key));
     pending.set(key, request);
   }
   return request;

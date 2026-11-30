@@ -982,12 +982,6 @@ export const zhHantResource = {
         loudnessOff: "關閉",
         loudnessAttenuate: "只降低過響的音軌",
         loudnessFull: "降低過響的音軌並提升較輕的音軌",
-        serverBoost: "Server-side loudness boost",
-        serverBoostDescription:
-          "Raises quiet local tracks on the server while they are converted for playback, so they arrive louder on clients that cannot raise them, including the mobile apps, where playback follows the system volume. While it is on, loudness normalization does not also apply to local tracks.",
-        serverBoostRaise: "Raise quiet tracks on the server",
-        serverBoostRaiseDescription:
-          "Each local file is measured once; a quieter file is converted with a boost towards the normalization target, up to 12 dB and limited so its peak never clips. An unmeasured file plays at its own level the first time.",
         playbackSources: "播放來源",
         sourceSwitching: "快速切換來源",
         sourceFallback: "失敗時切換其他來源",

@@ -176,7 +176,7 @@ function Sleeve({ appUpdate }: { appUpdate: AppUpdate | null }) {
             <CopyVersionButton serverVersion={appUpdate?.currentVersion} />
           </span>
           <span className="rounded-[var(--badge-radius)] border border-info-border bg-info-surface px-2 py-0.5 text-xs font-semibold text-info-foreground">
-            Sara fork
+            {t("about.forkEdition")}
           </span>
           {update?.releaseUrl && (
             <a

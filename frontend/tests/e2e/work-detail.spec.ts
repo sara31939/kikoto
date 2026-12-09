@@ -555,7 +555,7 @@ test("image viewer steps through the folder's images and confirms a cover change
 });
 
 test("@desktop image viewer zooms to any scale with the wheel and returns to fit", async ({ page }) => {
-  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.setViewportSize({ width: 1440, height: 900 });
   const mediaItems = [mediaFixture(1, "01.mp3", "RJ00000000/Main/01.mp3", "audio"), imageFixture(2, "scan.png")];
   await mockApplication(page, undefined, false, 1, 0, mediaItems, undefined, { authenticated: true });
   await page.route("**/api/media/2/asset**", (route) =>
@@ -565,11 +565,8 @@ test("@desktop image viewer zooms to any scale with the wheel and returns to fit
     }),
   );
   await page.goto("/RJ00000000");
-  await page.getByRole("button", { name: "Show folders" }).click();
-  await page
-    .getByRole("dialog", { name: "Folders" })
-    .getByRole("button", { name: /^Images/ })
-    .click();
+  const folders = page.getByRole("navigation", { name: "Folders" });
+  await folders.getByRole("button", { name: /^Images/ }).click();
   await page.getByTestId("directory-file-row").filter({ hasText: "scan.png" }).click();
 
   const viewer = page.getByRole("dialog", { name: "scan.png" });

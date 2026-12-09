@@ -874,6 +874,7 @@ export const koreanResource = {
         activityHistoryDescription: "완료되었거나 확인한 워크플로 실행",
       },
       about: {
+        forkEdition: "Sara 포크",
         label: "Kikoto 정보",
         updateAvailable: "업데이트 사용 가능: {{version}}",
         sourceCode: "소스 코드",

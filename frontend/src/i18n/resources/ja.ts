@@ -883,6 +883,7 @@ export const japaneseResource = {
         activityHistoryDescription: "完了または確認済みのワークフロー実行",
       },
       about: {
+        forkEdition: "Sara 版",
         label: "Kikoto について",
         updateAvailable: "利用可能なアップデート：{{version}}",
         sourceCode: "ソースコード",

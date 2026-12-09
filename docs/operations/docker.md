@@ -96,6 +96,8 @@ runtime settings. The production stack uses these deployment defaults:
 | Variable | Production Compose default |
 | --- | --- |
 | `KIKOTO_IMAGE` | `yexca/kikoto:latest` |
+| `KIKOTO_MEMORY_LIMIT` | `6656m` (6.5 GiB) |
+| `KIKOTO_GO_MEMORY_LIMIT` | `768MiB` |
 | `KIKOTO_HTTP_ADDR` | `0.0.0.0:7659` |
 | `KIKOTO_DB_PATH` | `/config/kikoto.db` |
 | `KIKOTO_DATA_ROOT` | `/data` |
@@ -127,6 +129,36 @@ docker compose up -d
 `docker compose restart` does not apply changed environment variables. To apply
 configuration while reusing an already installed image, use
 `docker compose up -d --pull never`.
+
+## Memory and Automatic Recovery
+
+`KIKOTO_MEMORY_LIMIT` bounds the whole container, including media tools.
+`KIKOTO_GO_MEMORY_LIMIT` sets a soft target for the Go runtime. Set both values
+for the host's available RAM and the other services it runs. Apply changes
+with `docker compose up -d --no-deps --pull never kikoto` to reuse the installed
+image.
+
+For a Linux Docker host with cgroup v2, run the
+[maintenance script](../../deploy/compose/kikoto-maintenance.sh) every five
+minutes from the directory of the production Compose file. The scheduled user
+needs access to the local Docker daemon, Bash, `curl`, Python 3, and standard
+Linux utilities including `flock` and `logger`.
+
+```cron
+*/5 * * * * cd /srv/kikoto && bash /srv/kikoto/deploy/compose/kikoto-maintenance.sh >/dev/null 2>&1
+```
+
+The script probes `http://127.0.0.1:7655/health` and logs health and memory usage
+with the `kikoto-maintenance` syslog tag. Set `KIKOTO_MAINTENANCE_HEALTH_URL` in
+the scheduled environment if the local endpoint differs. Set
+`KIKOTO_MAINTENANCE_MOUNT` to the exact mount point when the library depends on
+a separate filesystem. Recovery waits for that filesystem to be mounted.
+
+The script restarts only the running Kikoto container after three consecutive
+failed probes or two consecutive samples with at least 2.25 GiB of anonymous
+and shared memory while the host has less than 1.5 GiB available. File cache
+alone leaves the container running. Recovery attempts are at least 30 minutes
+apart. A deliberately stopped container stays stopped.
 
 ## Hardware Video Encoding
 

@@ -4,7 +4,8 @@ import { syntheticWorkCode } from "../../src/test-support/workCode";
 import { appSettingsFixture, fixtureTimestamp, type ApiResponse } from "./fixtures/api";
 import { mockApplication } from "./fixtures/player-library";
 
-test("A translator cancels an allowed run through Translation and cannot cancel another run", async ({ page }) => {
+// The standalone Translation page is unavailable in this edition.
+test.skip("A translator cancels an allowed run through Translation and cannot cancel another run", async ({ page }) => {
   await mockApplication(page, undefined, false, 1, 0, [], undefined, {
     authenticated: true,
     permissions: ["library:read", "library:write"],

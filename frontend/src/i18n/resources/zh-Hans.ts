@@ -845,6 +845,7 @@ export const zhHansResource = {
         activityHistoryDescription: "已完成或已确认的工作流运行",
       },
       about: {
+        forkEdition: "Sara 分支版",
         label: "关于 Kikoto",
         updateAvailable: "有可用更新：{{version}}",
         sourceCode: "源代码",

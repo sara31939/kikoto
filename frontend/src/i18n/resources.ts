@@ -464,6 +464,7 @@ export const englishResource = {
         activityHistoryDescription: "Finished and acknowledged workflow runs",
       },
       about: {
+        forkEdition: "Sara fork",
         label: "About Kikoto",
         updateAvailable: "Update available: {{version}}",
         sourceCode: "Source code",

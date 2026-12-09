@@ -10,7 +10,6 @@ import type {
   VoiceMergeReview,
   VoiceSummary,
   VoiceSummaryPage,
-  WorkflowPreset,
 } from "../../src/lib/api";
 import {
   authenticatedStateFixture,
@@ -228,18 +227,6 @@ function withoutCatalogSyncState<T extends CircleSummary | VoiceSummary>(creator
   const { syncState: _syncState, syncReason: _syncReason, ...legacyCreator } = creator;
   return legacyCreator;
 }
-
-const circleCatalogSyncPreset: WorkflowPreset = {
-  code: "circle_catalog_sync",
-  displayName: "Sync a circle catalog",
-  description: "",
-  target: "circle",
-  defaultTagTemplate: "circle_{target}",
-  parameters: [
-    { key: "circleId", kind: "circle_id", group: "input", required: true },
-    { key: "metadata", kind: "boolean", group: "action", required: false, default: true },
-  ],
-};
 
 async function mockCreatorDetails(
   page: Page,
@@ -566,9 +553,7 @@ async function expectReactCommitsToSettle(page: Page) {
 }
 
 for (const role of ["admin", "member"] as const) {
-  test(`an unknown circle ${role === "admin" ? "offers the catalog sync workflow" : "asks a member to contact an administrator"}`, async ({
-    page,
-  }) => {
+  test(`an unknown circle shows its fallback without catalog sync for ${role} accounts`, async ({ page }) => {
     await page.route("**/api/**", async (route) => {
       const url = new URL(route.request().url());
       if (url.pathname === "/api/auth/me") {
@@ -582,10 +567,6 @@ for (const role of ["admin", "member"] as const) {
         });
         return;
       }
-      if (url.pathname === "/api/workflow-presets") {
-        await route.fulfill({ json: [circleCatalogSyncPreset] });
-        return;
-      }
       if (url.pathname === "/api/library-sources") {
         await route.fulfill({ json: [] });
         return;
@@ -597,17 +578,8 @@ for (const role of ["admin", "member"] as const) {
     await page.goto("/circles/RG09999");
     await expect(page.getByRole("heading", { name: "Circle not in this site's database" })).toBeVisible();
     await expectReactCommitsToSettle(page);
-    const fetchButton = page.getByRole("button", { name: "Try fetching" });
-    if (role === "member") {
-      await expect(page.getByText(/Contact an administrator to add it/)).toBeVisible();
-      await expect(fetchButton).toHaveCount(0);
-      return;
-    }
-    await expect(page.getByText(/Try fetching it from DLsite\?/)).toBeVisible();
-    // The catalog sync opens here with this maker id filled in.
-    await fetchButton.click();
-    const dialog = page.getByRole("dialog", { name: "Sync a circle catalog" });
-    await expect(dialog.getByLabel("Circle ID")).toHaveValue("RG09999");
+    await expect(page.getByText(/Contact an administrator to add it/)).toBeVisible();
+    await expect(page.getByRole("button", { name: "Try fetching" })).toHaveCount(0);
     await expect(page).toHaveURL(/\/circles\/RG09999$/);
   });
 }
@@ -751,12 +723,7 @@ test("voice detail keeps quiet actions, statistics, and the View sheet on mobile
       };
     }),
   );
-  expect(actionMetrics.map((metric) => metric.label)).toEqual([
-    "Add favorite",
-    "Subscribe",
-    "Refresh",
-    "More voice actor actions",
-  ]);
+  expect(actionMetrics.map((metric) => metric.label)).toEqual(["Add favorite", "Refresh", "More voice actor actions"]);
   expect(actionMetrics.every((metric) => metric.height >= 44 && metric.width >= 44)).toBe(true);
   expect(
     Math.max(...actionMetrics.map((metric) => metric.top)) - Math.min(...actionMetrics.map((metric) => metric.top)),
@@ -772,12 +739,7 @@ test("voice detail keeps quiet actions, statistics, and the View sheet on mobile
 
   await moreActions.click();
   const moreMenu = page.getByRole("menu", { name: "More voice actor actions" });
-  await expect(moreMenu.getByRole("menuitem")).toHaveText([
-    "Change cover…",
-    /^Retry metadata/,
-    "Sync catalog…",
-    "Manage aliases",
-  ]);
+  await expect(moreMenu.getByRole("menuitem")).toHaveText(["Change cover…", /^Retry metadata/, "Manage aliases"]);
   await page.keyboard.press("Escape");
   await expect(moreMenu).toHaveCount(0);
   const refreshRequest = page.waitForRequest((request) => {
@@ -995,12 +957,7 @@ test("circle detail keeps availability and quiet actions compact on mobile", asy
       };
     }),
   );
-  expect(actionMetrics.map((metric) => metric.label)).toEqual([
-    "Remove favorite",
-    "Subscribe",
-    "Refresh",
-    "More circle actions",
-  ]);
+  expect(actionMetrics.map((metric) => metric.label)).toEqual(["Remove favorite", "Refresh", "More circle actions"]);
   await expect(actions.getByRole("button", { name: "Refresh" })).toHaveAttribute("title", /^Catalog synced /);
   expect(actionMetrics.every((metric) => metric.height >= 44 && metric.width >= 44)).toBe(true);
   expect(
@@ -1008,27 +965,9 @@ test("circle detail keeps availability and quiet actions compact on mobile", asy
   ).toBeLessThanOrEqual(1);
   await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 
-  // The rest of catalog management waits in More; the sync opens its options here with this circle filled in.
-  const catalogSyncs: unknown[] = [];
-  await page.route("**/api/workflow-presets", (route) => route.fulfill({ json: [circleCatalogSyncPreset] }));
-  await page.route("**/api/workflow-presets/circle_catalog_sync/runs", async (route) => {
-    catalogSyncs.push((route.request().postDataJSON() as { inputs: unknown }).inputs);
-    await route.fulfill({
-      status: 202,
-      json: { runId: 82, status: "queued", workflowCode: "circle_catalog_sync", tagName: "", inputs: {} },
-    });
-  });
   await actions.getByRole("button", { name: "More circle actions" }).click();
   const moreMenu = page.getByRole("menu", { name: "More circle actions" });
-  await expect(moreMenu.getByRole("menuitem")).toHaveText(["Change cover…", /^Retry metadata/, "Sync catalog…"]);
-  await moreMenu.getByRole("menuitem", { name: "Sync catalog…" }).click();
-  const dialog = page.getByRole("dialog", { name: "Sync a circle catalog" });
-  await expect(dialog.getByLabel("Circle ID")).toHaveValue("RG09999");
-  await dialog.getByRole("button", { name: "Run", exact: true }).click();
-  await expect.poll(() => catalogSyncs).toHaveLength(1);
-  expect(catalogSyncs[0]).toMatchObject({ circleId: "RG09999" });
-  await expect(dialog).toHaveCount(0);
-  await expect(page.getByText("Catalog sync queued as run #82.", { exact: true })).toBeVisible();
+  await expect(moreMenu.getByRole("menuitem")).toHaveText(["Change cover…", /^Retry metadata/]);
   await expect(page).toHaveURL(/\/circles\/RG09999$/);
 });
 
@@ -1222,7 +1161,7 @@ test("@desktop circle detail keeps a frameless summary, one-line statistics, and
   const actionOrder = await actions
     .locator(":scope button[aria-label]")
     .evaluateAll((elements) => elements.map((element) => element.getAttribute("aria-label")));
-  expect(actionOrder).toEqual(["Remove favorite", "Subscribe", "Refresh", "More circle actions"]);
+  expect(actionOrder).toEqual(["Remove favorite", "Refresh", "More circle actions"]);
   await expect(actions.getByText("Refresh", { exact: true })).toBeVisible();
   // Wide layouts set the actions at the top right, beside the name rather than below it.
   const [headingBox, actionsBox] = await Promise.all([

@@ -45,8 +45,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          ipa_path="$(ls frontend/ios/App/build/*.ipa | head -n 1)"
-          cp "$ipa_path" kikoto-sara.ipa
+          ipa_paths=(frontend/ios/App/build/*.ipa)
+          if [[ ! -f "${ipa_paths[0]}" ]]; then
+            echo 'No IPA found in frontend/ios/App/build' >&2
+            exit 1
+          fi
+          cp "${ipa_paths[0]}" kikoto-sara.ipa
           tag="ipa-${{ github.run_number }}"
           title="Kikoto IPA (build ${{ github.run_number }})"
           notes="Unsigned IPA built from ${{ github.ref_name }}@${{ github.sha }}. Install with SideStore or another sideloading tool."

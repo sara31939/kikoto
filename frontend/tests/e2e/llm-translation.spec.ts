@@ -44,7 +44,10 @@ async function application(page: Page) {
     }),
   );
 }
-test("LLM settings save connection drafts before discovery and edit structured content rules", async ({ page }) => {
+// The standalone ASR & LLM settings tab and Translation page are unavailable in this edition.
+test.skip("LLM settings save connection drafts before discovery and edit structured content rules", async ({
+  page,
+}) => {
   await application(page);
   let current = { ...provider };
   let policy: LLMPolicy = { alwaysScanAllAges: false, tagRules: [], keywords: [] };
@@ -139,7 +142,7 @@ test("LLM settings save connection drafts before discovery and edit structured c
   await expect(rules.getByRole("button", { name: "Save", exact: true })).toBeDisabled();
 });
 
-test("LLM settings add a provider in a dialog and confirm before deleting it", async ({ page }) => {
+test.skip("LLM settings add a provider in a dialog and confirm before deleting it", async ({ page }) => {
   await application(page);
   let providers: LLMProvider[] = [];
   const created: Record<string, unknown>[] = [];
@@ -231,7 +234,7 @@ test("LLM settings add a provider in a dialog and confirm before deleting it", a
   await expect(list.getByText("No LLM providers configured.", { exact: true })).toBeVisible();
 });
 
-test("ASR & LLM settings list speech services before LLM providers, then the shared policy and AI lyrics", async ({
+test.skip("ASR & LLM settings list speech services before LLM providers, then the shared policy and AI lyrics", async ({
   page,
 }) => {
   await application(page);
@@ -268,7 +271,7 @@ test("ASR & LLM settings list speech services before LLM providers, then the sha
   await expect.poll(() => attribution).toEqual([{ enabled: false }]);
 });
 
-test("ASR & LLM settings stay locked until the external service notice is accepted", async ({ page }) => {
+test.skip("ASR & LLM settings stay locked until the external service notice is accepted", async ({ page }) => {
   await application(page);
   let accepted = 0;
   await page.route("**/api/llm/providers", (route) =>
@@ -560,7 +563,7 @@ test("Translate with AI keeps the plan of the chosen languages when an earlier p
   expect(requests[0]).toMatchObject({ languages: ["en-us"], categories: ["title", "description", "tags", "files"] });
 });
 
-test("The Translation page shows the current view when an earlier view answers late", async ({ page }) => {
+test.skip("The Translation page shows the current view when an earlier view answers late", async ({ page }) => {
   await application(page);
   await page.route("**/api/translation/runs?*", (route) =>
     route.fulfill({
@@ -598,7 +601,9 @@ test("The Translation page shows the current view when an earlier view answers l
   await expect(page.getByText("Example review result", { exact: true })).toHaveCount(0);
 });
 
-test("The Translation page leaves out review while auto-accept is on and lists what was written", async ({ page }) => {
+test.skip("The Translation page leaves out review while auto-accept is on and lists what was written", async ({
+  page,
+}) => {
   await application(page);
   await page.route("**/api/translation/runs?*", (route) =>
     route.fulfill({
@@ -627,7 +632,7 @@ test("The Translation page leaves out review while auto-accept is on and lists w
   );
 });
 
-test("With auto-accept off, the Translation page reviews items across works and resends an uncertain one", async ({
+test.skip("With auto-accept off, the Translation page reviews items across works and resends an uncertain one", async ({
   page,
 }) => {
   await application(page);

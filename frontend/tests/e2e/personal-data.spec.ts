@@ -219,17 +219,7 @@ test("mobile reaches personal pages from the account menu without adding bottom 
 
   await page.getByRole("button", { name: "Account menu" }).click();
   const account = page.getByRole("dialog", { name: "Account" });
-  await account.getByRole("button", { name: "Insights", exact: true }).click();
-  await expect(page).toHaveURL(/\/insights$/);
-  await expect(page.getByRole("heading", { name: "Listening summary" })).toBeVisible();
-  await expect(page.getByText("1 h 30 min").first()).toBeVisible();
-  await page.getByText("Listening history", { exact: true }).click();
-  await expect(page.getByRole("link", { name: /Example Work 1/ })).toHaveAttribute(
-    "href",
-    `/${syntheticWorkCode("RJ", 1)}`,
-  );
-
-  await page.getByRole("button", { name: "Account menu" }).click();
+  await expect(account.getByRole("button", { name: "Insights", exact: true })).toHaveCount(0);
   await account.getByRole("button", { name: "Tags", exact: true }).click();
   await expect(page).toHaveURL(/\/tags$/);
   await expect(page.getByRole("heading", { name: "Tags", exact: true, level: 1 })).toBeVisible();
@@ -256,13 +246,13 @@ test("@desktop personal pages sit in the sidebar's Personal group", async ({ pag
   await page.getByRole("button", { name: "User menu" }).click();
   const account = page.getByRole("dialog", { name: "Account" });
   await expect(account.getByRole("button", { name: "About", exact: true })).toHaveCount(0);
-  for (const name of ["For you", "Discover", "Insights", "Tags", "Settings"]) {
+  for (const name of ["For you", "Tags", "Settings"]) {
     await expect(account.getByRole("button", { name, exact: true })).toBeVisible();
   }
   await page.keyboard.press("Escape");
 
   await personal.click();
-  for (const name of ["Insights", "Tags", "Settings"]) {
+  for (const name of ["Tags", "Settings"]) {
     await expect(sidebar.getByRole("button", { name, exact: true })).toBeVisible();
   }
   await sidebar.getByRole("button", { name: "Settings", exact: true }).click();

@@ -1293,7 +1293,8 @@ test("another trigger of a kind already switched is listed apart to pause or del
   await expect(index.getByRole("button", { name: /Every 7 days/ })).toHaveCount(0);
 });
 
-test("availability watch keeps only its source in settings and acts on works from the Watch view on mobile", async ({
+// The Watch view belongs to the unavailable Discover page in this edition.
+test.skip("availability watch keeps only its source in settings and acts on works from the Watch view on mobile", async ({
   page,
 }) => {
   const updates: unknown[] = [];
@@ -1394,7 +1395,7 @@ test("availability watch keeps only its source in settings and acts on works fro
   await expect.poll(() => updates).toContainEqual({ removeTargetIds: [1] });
 });
 
-test("availability notifications and earlier watch links open the Watch view", async ({ page }) => {
+test.skip("availability notifications and earlier watch links open the Watch view", async ({ page }) => {
   await mockWorkflows(page, undefined, {
     total: 1,
     notifications: [
@@ -1980,29 +1981,32 @@ test("mobile header keeps Notifications and the account panel, which holds the r
   const accountPopover = page.getByRole("dialog", { name: "Account" });
   await expect(accountPopover).toBeVisible();
   expect(await accountPopover.evaluate((element) => getComputedStyle(element).zIndex)).toBe("50");
-  // A phone's account panel tiles For you, Discover, and Insights in one row like a wide screen, then lists
-  // Quick actions first, the pages the bottom navigation does not carry, and the account's own entries.
+  // The account panel offers For you above the personal pages and Quick actions.
   await expect(accountPopover.getByRole("button", { name: /^Review/ })).toHaveCount(0);
   await expect(accountPopover.getByRole("group", { name: "Mode" })).toHaveCount(0);
   await expect(accountPopover.getByRole("combobox", { name: "UI language" })).toHaveCount(0);
-  for (const name of ["For you", "Quick actions", "Discover", "Insights", "Tags", "Settings", "About"]) {
+  for (const name of ["For you", "Quick actions", "Tags", "Settings", "About"]) {
     await expect(accountPopover.getByRole("button", { name, exact: true })).toBeVisible();
   }
-  const tileBoxes = await Promise.all(
-    ["For you", "Discover", "Insights"].map((name) =>
-      accountPopover.getByRole("button", { name, exact: true }).boundingBox(),
-    ),
-  );
+  const forYouBox = await accountPopover.getByRole("button", { name: "For you", exact: true }).boundingBox();
   const listBoxes = await Promise.all(
     ["Quick actions", "Tags", "Settings"].map((name) =>
       accountPopover.getByRole("button", { name, exact: true }).boundingBox(),
     ),
   );
-  expect(tileBoxes.every((box) => Math.abs(box!.y - tileBoxes[0]!.y) < 1)).toBe(true);
-  expect(tileBoxes.map((box) => box!.x)).toEqual([...tileBoxes.map((box) => box!.x)].sort((a, b) => a - b));
-  expect(listBoxes[0]!.y).toBeGreaterThan(tileBoxes[0]!.y + tileBoxes[0]!.height);
+  expect(listBoxes[0]!.y).toBeGreaterThan(forYouBox!.y + forYouBox!.height);
   expect(listBoxes.map((box) => box!.y)).toEqual([...listBoxes.map((box) => box!.y)].sort((a, b) => a - b));
-  for (const name of ["Library", "Record", "Favorites", "Circles", "Voice Actors", "Workflows", "Users"]) {
+  for (const name of [
+    "Library",
+    "Record",
+    "Favorites",
+    "Circles",
+    "Voice Actors",
+    "Workflows",
+    "Users",
+    "Discover",
+    "Insights",
+  ]) {
     await expect(accountPopover.getByRole("button", { name, exact: true })).toHaveCount(0);
   }
   await expect(accountPopover.getByRole("button", { name: /^Appearance/ })).toBeVisible();
@@ -2027,7 +2031,7 @@ test("mobile header keeps Notifications and the account panel, which holds the r
   // The view lists the Manage pages in the sidebar's order.
   await expect(
     accountPopover.getByRole("button", { name: /^(Workflows|Metadata|Translation|Cleanup|System)$/ }),
-  ).toHaveText(["Workflows", "Metadata", "Translation", "Cleanup", "System"]);
+  ).toHaveText(["Workflows", "Metadata", "Cleanup", "System"]);
   await accountPopover.getByRole("button", { name: "Back", exact: true }).click();
   await expect(manageEntry).toBeFocused();
 
@@ -2189,7 +2193,6 @@ test("@desktop sidebar keeps listening destinations in view and folds the rest i
   await expect(sidebar.getByRole("button", { name: /^(Workflows|Metadata|Translation|Cleanup|System)$/ })).toHaveText([
     "Workflows",
     "Metadata",
-    "Translation",
     "Cleanup",
     "System",
   ]);
@@ -2209,19 +2212,13 @@ test("@desktop sidebar keeps listening destinations in view and folds the rest i
   await expect(personal).toHaveAttribute("aria-expanded", "true");
   await expect(manage).toHaveAttribute("aria-expanded", "false");
   await expect(sidebar.getByRole("button", { name: "Settings", exact: true })).toHaveAttribute("aria-current", "page");
-  for (const name of ["Insights", "Tags"]) {
-    await expect(sidebar.getByRole("button", { name, exact: true })).toBeVisible();
-  }
+  await expect(sidebar.getByRole("button", { name: "Tags", exact: true })).toBeVisible();
+  await expect(sidebar.getByRole("button", { name: "Insights", exact: true })).toHaveCount(0);
 
-  // The account panel adds For you, Discover, and Insights as tiles and lists Tags and Settings, repeats
-  // nothing else the sidebar holds, and marks the current page.
+  // The account panel offers For you, Tags, and Settings, and marks the current page.
   await page.getByRole("button", { name: "User menu" }).click();
   const account = page.getByRole("dialog", { name: "Account" });
-  await expect(account.getByRole("button", { name: /^(For you|Discover|Insights)$/ })).toHaveText([
-    "For you",
-    "Discover",
-    "Insights",
-  ]);
+  await expect(account.getByRole("button", { name: /^(For you|Discover|Insights)$/ })).toHaveText(["For you"]);
   for (const name of ["Tags", "Settings"]) {
     await expect(account.getByRole("button", { name, exact: true })).toBeVisible();
   }
@@ -2229,14 +2226,11 @@ test("@desktop sidebar keeps listening destinations in view and folds the rest i
     await expect(account.getByRole("button", { name, exact: true })).toHaveCount(0);
   }
   await expect(account.getByRole("button", { name: /^(Manage|Appearance)/ })).toHaveCount(0);
-  await account.getByRole("button", { name: "Insights", exact: true }).click();
-  await expect(page).toHaveURL(/\/insights/);
+  await account.getByRole("button", { name: "Tags", exact: true }).click();
+  await expect(page).toHaveURL(/\/tags$/);
   await page.getByRole("button", { name: "User menu" }).click();
-  await expect(account.getByRole("button", { name: "Insights", exact: true })).toHaveAttribute("aria-current", "page");
-  await expect(account.getByRole("button", { name: "Discover", exact: true })).not.toHaveAttribute(
-    "aria-current",
-    "page",
-  );
+  await expect(account.getByRole("button", { name: "Tags", exact: true })).toHaveAttribute("aria-current", "page");
+  await expect(account.getByRole("button", { name: "Discover", exact: true })).toHaveCount(0);
   await page.keyboard.press("Escape");
   await sidebar.getByRole("button", { name: "About", exact: true }).click();
   await expect(page.getByRole("heading", { name: "About", exact: true, level: 1 })).toBeVisible();
@@ -2246,10 +2240,27 @@ test("@desktop sidebar keeps listening destinations in view and folds the rest i
   // The icon rail keeps the same structure.
   await page.getByRole("button", { name: "Collapse sidebar", exact: true }).click();
   await expect(manage).toHaveAttribute("aria-expanded", "true");
-  await expect(sidebar.getByRole("button", { name: "Translation", exact: true })).toBeVisible();
-  await manage.click();
   await expect(sidebar.getByRole("button", { name: "Translation", exact: true })).toHaveCount(0);
+  await expect(sidebar.getByRole("button", { name: "Workflows", exact: true })).toBeVisible();
+  await manage.click();
+  await expect(sidebar.getByRole("button", { name: "Workflows", exact: true })).toHaveCount(0);
   await expect(sidebar.getByRole("button", { name: "Library", exact: true })).toBeVisible();
+});
+
+test("the fork keeps Discover, Translation, and Insights unavailable at direct links", async ({ page }) => {
+  await mockWorkflows(page);
+  for (const [path, heading] of [
+    ["/discover", "Discover"],
+    ["/translation", "Translation"],
+    ["/insights", "Insights"],
+  ]) {
+    await page.goto(path);
+    const accessMessage = page.getByText(
+      /Sign in to access this page|Your account does not have permission to access this page/,
+    );
+    await expect(accessMessage).toBeVisible();
+    await expect(page.getByRole("heading", { name: heading, exact: true })).toBeVisible();
+  }
 });
 
 test("@desktop settings theme styles and colors change independently and persist", async ({ page }) => {
@@ -2404,7 +2415,6 @@ test("demo settings keeps account and workflows read-only while allowing appeara
     "Library",
     "Cache & Fetch",
     "Proxy",
-    "ASR & LLM",
     "Users",
   ]);
   await page.goto("/cleanup");

@@ -451,7 +451,8 @@ async function mockSubscriptions(page: Page, server: SubscriptionServer) {
   });
 }
 
-test("@desktop the feed groups families by day, pages by days, and opening it clears the new-release badge", async ({
+// Retain upstream Discover scenarios for branch compatibility. Discover is unavailable in this edition.
+test.skip("@desktop the feed groups families by day, pages by days, and opening it clears the new-release badge", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
@@ -538,7 +539,7 @@ test("@desktop the feed groups families by day, pages by days, and opening it cl
   await expect(settingsButton).toBeFocused();
 });
 
-test("@desktop subscribing to a circle confirms replacing its series and pulls the catalog for a baseline", async ({
+test.skip("@desktop subscribing to a circle confirms replacing its series and pulls the catalog for a baseline", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
@@ -573,7 +574,9 @@ test("@desktop subscribing to a circle confirms replacing its series and pulls t
   );
 });
 
-test("@desktop rankings mark changes since the last visit and compare with the previous update", async ({ page }) => {
+test.skip("@desktop rankings mark changes since the last visit and compare with the previous update", async ({
+  page,
+}) => {
   await page.setViewportSize({ width: 1280, height: 800 });
   const day = rankingListFixture();
   const week = rankingListFixture({ id: 2, period: "week", unseen: [] });
@@ -685,7 +688,7 @@ async function mockLongRanking(page: Page) {
   return { ranking, items: ranking.getByRole("list").first().getByRole("listitem") };
 }
 
-test("@desktop the ranking toolbar stays in reach while the entries scroll", async ({ page }) => {
+test.skip("@desktop the ranking toolbar stays in reach while the entries scroll", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
   const { ranking, items } = await mockLongRanking(page);
   await expect(items).toHaveCount(40);
@@ -699,7 +702,7 @@ test("@desktop the ranking toolbar stays in reach while the entries scroll", asy
   await expect(items.first()).toHaveAccessibleName("Example Work 2");
 });
 
-test("phones show the first entry on the first screen and keep the toolbar in reach", async ({ page }) => {
+test.skip("phones show the first entry on the first screen and keep the toolbar in reach", async ({ page }) => {
   const { ranking, items } = await mockLongRanking(page);
   await expect(items.first()).toBeInViewport();
   // The page never scrolls sideways; the control rows scroll on their own.
@@ -710,7 +713,7 @@ test("phones show the first entry on the first screen and keep the toolbar in re
   await expect(ranking.getByRole("radio", { name: "Popularity" })).toBeInViewport();
 });
 
-test("@desktop ranking history shows the order at a chosen time without marking it seen", async ({ page }) => {
+test.skip("@desktop ranking history shows the order at a chosen time without marking it seen", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
   const day = rankingListFixture();
   const items = [rankingItemFixture(1, 1, { kind: "same", from: 1, delta: 0 })];
@@ -785,7 +788,7 @@ test("@desktop ranking history shows the order at a chosen time without marking 
   expect(server.requests.filter((request) => request.path === "/api/rankings/1/seen")).toHaveLength(1);
 });
 
-test("@desktop a ranking's orders keep their own place in the location and their own unread state", async ({
+test.skip("@desktop a ranking's orders keep their own place in the location and their own unread state", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
@@ -871,7 +874,7 @@ test("@desktop a ranking's orders keep their own place in the location and their
   await expect(newReleases).toBeChecked();
 });
 
-test("@desktop annual rankings share one chip and finished years read as an archive", async ({ page }) => {
+test.skip("@desktop annual rankings share one chip and finished years read as an archive", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
   const current = rankingListFixture({ id: 3, period: "year", year: 2026, unseen: [] });
   const finished = rankingListFixture({
@@ -912,7 +915,7 @@ test("@desktop annual rankings share one chip and finished years read as an arch
   await expect(ranking.getByRole("list").first().getByRole("listitem").first()).not.toContainText("New");
 });
 
-test("@desktop ranking settings show fixed rows and start a ranking when it is first shown", async ({ page }) => {
+test.skip("@desktop ranking settings show fixed rows and start a ranking when it is first shown", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
   const day = rankingListFixture();
   const server: SubscriptionServer = {
@@ -1015,7 +1018,7 @@ function endedRun(id: number, workflowCode: string, status: string): WorkflowRun
   return workflowRunFixture({ id, workflowCode, displayName: workflowCode, status, startedAt: at, finishedAt: at });
 }
 
-test("@desktop the settings state each workflow's latest run and open it in Workflows", async ({ page }) => {
+test.skip("@desktop the settings state each workflow's latest run and open it in Workflows", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
   const day = rankingListFixture();
   const server: SubscriptionServer = {
@@ -1073,7 +1076,7 @@ test("@desktop the settings state each workflow's latest run and open it in Work
   await expect(page).toHaveURL(/\/workflows\?run=64$/);
 });
 
-test("@desktop an account that only syncs metadata runs the refresh and sees its latest run without a link", async ({
+test.skip("@desktop an account that only syncs metadata runs the refresh and sees its latest run without a link", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
@@ -1113,7 +1116,9 @@ function pageActionResult(runId: number, queued: number): ShownWorksActionResult
   return { runId, jobId: runId, status: "queued", queued, skipped: 0, existing: false };
 }
 
-test("@desktop syncing a ranking page's metadata follows its run and shows the works it added", async ({ page }) => {
+test.skip("@desktop syncing a ranking page's metadata follows its run and shows the works it added", async ({
+  page,
+}) => {
   await page.setViewportSize({ width: 1280, height: 800 });
   const day = rankingListFixture();
   const unknown = [
@@ -1161,7 +1166,7 @@ test("@desktop syncing a ranking page's metadata follows its run and shows the w
   await expect(items).toHaveCount(2);
 });
 
-test("@desktop checking a ranking page's sources marks the entries a source has", async ({ page }) => {
+test.skip("@desktop checking a ranking page's sources marks the entries a source has", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
   const day = rankingListFixture();
   const server: SubscriptionServer = {
@@ -1207,7 +1212,7 @@ test("@desktop checking a ranking page's sources marks the entries a source has"
   await expect(items.first()).toHaveAccessibleName("Example Work 1");
 });
 
-test("@desktop release cards offer the watch action and light it on watched works", async ({ page }) => {
+test.skip("@desktop release cards offer the watch action and light it on watched works", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
   const server: SubscriptionServer = {
     requests: [],
@@ -1260,7 +1265,9 @@ test("@desktop release cards offer the watch action and light it on watched work
   await expect(entry.getByRole("img", { name: "In Availability Watch" })).toBeVisible();
 });
 
-test("@desktop the feed page's works can have their metadata synced and their sources checked", async ({ page }) => {
+test.skip("@desktop the feed page's works can have their metadata synced and their sources checked", async ({
+  page,
+}) => {
   await page.setViewportSize({ width: 1280, height: 800 });
   const second = releaseFeedFamilyFixture({
     key: "code:RJ00000002",
@@ -1311,7 +1318,7 @@ test("@desktop the feed page's works can have their metadata synced and their so
   ).toHaveCount(0);
 });
 
-test("phones reach the ranking page actions and the watch action", async ({ page }) => {
+test.skip("phones reach the ranking page actions and the watch action", async ({ page }) => {
   const day = rankingListFixture();
   await mockSubscriptions(page, {
     requests: [],
@@ -1353,8 +1360,9 @@ test("@desktop For you keeps its draw across pages and reloads until a column is
   await expect(maybeLike.getByText("Example Work 1 from draw 1")).toBeVisible();
   const sidebar = page.locator("aside nav");
 
-  await sidebar.getByRole("button", { name: "Discover", exact: true }).click();
-  await expect(page.getByRole("tab", { name: "For you" })).toHaveCount(0);
+  await expect(sidebar.getByRole("button", { name: "Discover", exact: true })).toHaveCount(0);
+  await sidebar.getByRole("button", { name: "Library", exact: true }).click();
+  await expect(page).toHaveURL(/\/$/);
   await sidebar.getByRole("button", { name: "For you", exact: true }).click();
   await expect(maybeLike.getByText("Example Work 1 from draw 1")).toBeVisible();
   await page.reload();
@@ -1365,7 +1373,7 @@ test("@desktop For you keeps its draw across pages and reloads until a column is
   await page.getByRole("button", { name: "Draw Maybe like again" }).click();
   await expect(maybeLike.getByText("Example Work 1 from draw 2")).toBeVisible();
   expect(server.forYouDraws?.[1]?.columns).toEqual(["maybe_like"]);
-  await sidebar.getByRole("button", { name: "Discover", exact: true }).click();
+  await sidebar.getByRole("button", { name: "Library", exact: true }).click();
   await sidebar.getByRole("button", { name: "For you", exact: true }).click();
   await expect(maybeLike.getByText("Example Work 1 from draw 2")).toBeVisible();
   expect(server.forYouDraws).toHaveLength(2);
@@ -1393,7 +1401,7 @@ test("For you opens again on the column last chosen on a narrow screen", async (
   await expect(page.getByText("Example Work 2 from draw 1")).toBeVisible();
 });
 
-test("Demo shows a sample feed without actions", async ({ page }) => {
+test.skip("Demo shows a sample feed without actions", async ({ page }) => {
   const server: SubscriptionServer = {
     requests: [],
     feedQueries: [],

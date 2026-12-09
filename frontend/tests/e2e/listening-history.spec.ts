@@ -226,7 +226,10 @@ async function startPlayback(page: Page) {
 
 const audioPaused = (page: Page) => page.locator("audio").evaluate((element: HTMLAudioElement) => element.paused);
 
-test("clearing history during playback never reports pre-clear time again and keeps counting", async ({ page }) => {
+// The Insights page is unavailable in this edition. Playback generation checks remain active below.
+test.skip("clearing history during playback never reports pre-clear time again and keeps counting", async ({
+  page,
+}) => {
   await openPlayableQueue(page);
   const { server, reports } = await mockListeningServer(page, { failFirstReport: true });
   await page.goto("/");
@@ -377,7 +380,7 @@ test("an earlier account's late generation lookup never applies to the next acco
   expect(lookups.every((lookup) => lookup.account !== null)).toBe(true);
 });
 
-test("@desktop the history page opens a listed work in work detail", async ({ page }) => {
+test.skip("@desktop the history page opens a listed work in work detail", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
   await mockApplication(page, undefined, false, 1, 0, [], undefined, { authenticated: true });
   await mockListeningServer(page);
@@ -399,7 +402,7 @@ test("@desktop the history page opens a listed work in work detail", async ({ pa
   expect(await page.evaluate(() => (window as Window & { historyPageMarker?: boolean }).historyPageMarker)).toBe(true);
 });
 
-test("@desktop the listening report switches between its ranges", async ({ page }) => {
+test.skip("@desktop the listening report switches between its ranges", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
   await mockApplication(page, undefined, false, 1, 0, [], undefined, { authenticated: true });
   await mockListeningServer(page);
@@ -422,7 +425,7 @@ test("@desktop the listening report switches between its ranges", async ({ page 
 test.describe("on a device in another time zone", () => {
   test.use({ timezoneId: "Asia/Tokyo" });
 
-  test("@desktop the listening dashboard names the time zone of its days and links to the setting", async ({
+  test.skip("@desktop the listening dashboard names the time zone of its days and links to the setting", async ({
     page,
   }) => {
     await page.setViewportSize({ width: 1280, height: 800 });
@@ -443,7 +446,7 @@ test.describe("on a device in another time zone", () => {
   });
 });
 
-test("@desktop the calendar's year opens its highlights and leaves the report's range alone", async ({ page }) => {
+test.skip("@desktop the calendar's year opens its highlights and leaves the report's range alone", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
   await mockApplication(page, undefined, false, 1, 0, [], undefined, { authenticated: true });
   await mockListeningServer(page);
@@ -483,7 +486,7 @@ test("@desktop the calendar's year opens its highlights and leaves the report's 
   await expect(years).toHaveText("Past year");
 });
 
-test("@desktop the taste profile says what the listening leans toward", async ({ page }) => {
+test.skip("@desktop the taste profile says what the listening leans toward", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
   await mockApplication(page, undefined, false, 1, 0, [], undefined, { authenticated: true });
   await mockListeningServer(page);
@@ -500,7 +503,7 @@ test("@desktop the taste profile says what the listening leans toward", async ({
   await expect(profile.getByRole("listitem")).toHaveCount(3);
 });
 
-test("@desktop Demo says its listening history is simulated and offers no way to clear it", async ({ page }) => {
+test.skip("@desktop Demo says its listening history is simulated and offers no way to clear it", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
   await mockApplication(page, undefined, false, 1, 0, [], undefined, { authenticated: true });
   await mockListeningServer(page);
@@ -529,7 +532,7 @@ test("@desktop Demo says its listening history is simulated and offers no way to
   await expect(page.getByRole("button", { name: "Clear history" })).toHaveCount(0);
 });
 
-test("@desktop the listening dashboard ranks tags, voices, and circles and links each to its page", async ({
+test.skip("@desktop the listening dashboard ranks tags, voices, and circles and links each to its page", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
@@ -563,7 +566,9 @@ test("@desktop the listening dashboard ranks tags, voices, and circles and links
   await expect(page).toHaveURL(/\/voices\/00000001$/);
 });
 
-test("@desktop the listening report's screen reader table adds no scroll space below the page", async ({ page }) => {
+test.skip("@desktop the listening report's screen reader table adds no scroll space below the page", async ({
+  page,
+}) => {
   await page.setViewportSize({ width: 1280, height: 800 });
   await mockApplication(page, undefined, false, 1, 0, [], undefined, { authenticated: true });
   await mockListeningServer(page);

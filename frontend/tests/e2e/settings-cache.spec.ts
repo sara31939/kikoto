@@ -715,7 +715,7 @@ test("Settings links land on their section and System keeps its open tab in the 
   await expect(page).toHaveURL(/\/system\?tab=cache$/);
   await expect(page.getByRole("heading", { name: "System", exact: true, level: 1 })).toBeVisible();
   const systemTabs = page.getByRole("tablist", { name: "System", exact: true });
-  await expect(systemTabs.getByRole("tab")).toHaveText(["Library", "Cache & Fetch", "Proxy", "ASR & LLM", "Users"]);
+  await expect(systemTabs.getByRole("tab")).toHaveText(["Library", "Cache & Fetch", "Proxy", "Users"]);
   await expect(systemTabs.getByRole("tab", { name: "Cache & Fetch", exact: true })).toHaveAttribute(
     "aria-selected",
     "true",
@@ -724,6 +724,15 @@ test("Settings links land on their section and System keeps its open tab in the 
   await expect(page).toHaveURL(/\/system\?tab=users$/);
   await systemTabs.getByRole("tab", { name: "Library", exact: true }).click();
   await expect(page).toHaveURL(/\/system$/);
+});
+
+test("a legacy ASR & LLM link opens the Library settings", async ({ page }) => {
+  await mockCacheSettings(page, () => undefined);
+  await page.goto("/system?tab=llm");
+  const tabs = page.getByRole("tablist", { name: "System", exact: true });
+  await expect(tabs.getByRole("tab", { name: "Library", exact: true })).toHaveAttribute("aria-selected", "true");
+  await expect(tabs.getByRole("tab", { name: "ASR & LLM", exact: true })).toHaveCount(0);
+  await expect(page.getByText("Storage paths", { exact: true })).toBeVisible();
 });
 
 test("Cleanup is its own page with Works, Cache, and Database tabs", async ({ page }) => {
@@ -776,7 +785,7 @@ test("@desktop System and Cleanup tabs sit above the content with an icon and a 
     localStorage.setItem("kikoto:settings-rail-labels-shown", "false");
   });
   for (const [path, label, names] of [
-    ["/system", "System", ["Library", "Cache & Fetch", "Proxy", "ASR & LLM", "Users"]],
+    ["/system", "System", ["Library", "Cache & Fetch", "Proxy", "Users"]],
     ["/cleanup", "Cleanup", ["Works", "Cache", "Database"]],
   ] as const) {
     await page.goto(path);
@@ -975,13 +984,13 @@ for (const layout of ["mobile", "@desktop"]) {
     // A deep link to a later tab keeps the selected tab in view, with its name shown.
     await expect(users).toBeInViewport({ ratio: 1 });
     await expect(users.getByText("Users", { exact: true })).toBeInViewport();
-    await expect(navigation.getByRole("tab")).toHaveCount(5);
+    await expect(navigation.getByRole("tab")).toHaveCount(4);
     const namedTabs = await navigation
       .getByRole("tab")
       .evaluateAll(
         (buttons) => buttons.filter((button) => button.querySelector("span")!.getBoundingClientRect().width > 1).length,
       );
-    expect(namedTabs).toBe(layout === "mobile" ? 1 : 5);
+    expect(namedTabs).toBe(layout === "mobile" ? 1 : 4);
     const boxes = await navigation.getByRole("tab").evaluateAll((buttons) =>
       buttons.map((button) => {
         const box = button.getBoundingClientRect();

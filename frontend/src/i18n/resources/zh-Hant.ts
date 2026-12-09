@@ -850,6 +850,7 @@ export const zhHantResource = {
         activityHistoryDescription: "已完成或已確認的工作流程執行",
       },
       about: {
+        forkEdition: "Sara 分支版",
         label: "關於 Kikoto",
         updateAvailable: "有可用更新：{{version}}",
         sourceCode: "原始碼",

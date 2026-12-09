@@ -2,6 +2,7 @@ services:
   kikoto:
     image: ${KIKOTO_IMAGE:-yexca/kikoto:latest}
     restart: unless-stopped
+    mem_limit: ${KIKOTO_MEMORY_LIMIT:-6656m}
     # Keep this longer than KIKOTO_SHUTDOWN_TIMEOUT_SECONDS so a stop can
     # drain requests and release running jobs before Docker sends SIGKILL.
     stop_grace_period: 30s
@@ -17,6 +18,7 @@ services:
     tmpfs:
       - /tmp:rw,noexec,nosuid,size=64m
     environment:
+      GOMEMLIMIT: ${KIKOTO_GO_MEMORY_LIMIT:-768MiB}
       KIKOTO_MODE: ${KIKOTO_MODE:-production}
       KIKOTO_ROOT_USERNAME: ${KIKOTO_ROOT_USERNAME:-}
       KIKOTO_ROOT_PASSWORD: ${KIKOTO_ROOT_PASSWORD:-}

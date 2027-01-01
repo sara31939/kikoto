@@ -2967,6 +2967,18 @@ export const surfaceKorean = {
     arrangeHint:
       "이 폴더 안에서 파일과 폴더를 끌어 이동하거나, 다른 창에서 파일을 여기에 놓아 복사합니다. 각 행의 메뉴로도 같은 작업을 할 수 있습니다.",
     forget: "폴더 삭제 후 작품 잊기",
+    removeRegistration: "작품 등록만 삭제",
+    keepMedia: "폴더와 파일은 그대로 유지됩니다.",
+    registrationWarning:
+      "목록에 있는 모든 판본의 등록과 모든 사용자의 즐겨찾기, 평점, 재생 위치가 영구 삭제됩니다. 이 폴더는 로컬 스캔에서 제외됩니다.",
+    registrationBlocked: "등록을 삭제할 수 없습니다. 다른 폴더나 캐시를 확인한 후 작품을 다시 여세요.",
+    registrationRemoved: "등록을 삭제했습니다. 파일은 그대로 유지됩니다.",
+    refreshAfterRemoval: "목록을 새로 고치세요.",
+    scanExclusions: "스캔 제외 관리",
+    noExclusions: "제외된 폴더가 없습니다.",
+    restoreScan: "제외 해제",
+    scanRestored: "다음 스캔에서 다시 등록할 수 있습니다. 이전 평점과 재생 위치는 복원되지 않습니다.",
+    exclusionsFailed: "스캔 제외 설정에 접근할 수 없습니다.",
     forgetHint: "이 폴더 전체와 그 파일의 모든 사본을 삭제한 다음, 소스가 남아 있지 않으면 작품을 잊습니다.",
     refresh: "새로 고침",
     refreshHint: "Kikoto 밖에서 추가, 변경 또는 삭제된 파일을 반영하도록 이 폴더를 디스크에서 다시 읽습니다.",

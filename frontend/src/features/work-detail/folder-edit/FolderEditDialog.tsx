@@ -2,6 +2,8 @@ import { FolderCog, RefreshCw, ShieldAlert } from "lucide-react";
 import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 
+import { RemoveRegistration } from "@/features/work-detail/folder-edit/RemoveRegistration";
+import type { RegistrationTarget } from "@/lib/api";
 import { useAuth } from "@/auth/AuthProvider";
 import { LibraryOfflineNotice } from "@/components/library-offline/LibraryOfflineNotice";
 import { Button } from "@/components/ui/button";
@@ -48,6 +50,7 @@ export type FolderEditFolders = {
    * viewer may forget the work and this is its only folder.
    */
   forget?: {
+    registration?: { target: RegistrationTarget; onRemoved: (ids: number[]) => void };
     targets: () => MediaDeleteTarget[];
     deleting: boolean;
     onConfirm: (targets: MediaDeleteTarget[], mode: MediaCleanupMode) => void;
@@ -260,7 +263,10 @@ function FolderEditWorkspaceDialog({
       />
     ) : undefined,
     forget: manage.forget ? (
-      <ForgetWork forget={manage.forget} disabled={workspace.applying || refreshing} />
+      <ForgetWork
+        forget={manage.forget}
+        disabled={workspace.applying || refreshing || Boolean(workspace.undo?.canUndo)}
+      />
     ) : undefined,
     thisFolderTools:
       manage.onManageFolderLyrics && folderLyricsCount > 0 ? (
@@ -374,7 +380,7 @@ function ManageToolbar({
       )}
       <div className="ml-auto flex flex-wrap items-center gap-1">
         {refresh && <RefreshFolder refresh={refresh} disabled={disabled} changed={changed} />}
-        {forget && <ForgetWork forget={forget} disabled={disabled} />}
+        {forget && <ForgetWork forget={forget} disabled={disabled || changed} />}
       </div>
     </div>
   );
@@ -454,6 +460,13 @@ function ForgetWork({
   const [forgetting, setForgetting] = useState<{ step: 1 | 2; targets: MediaDeleteTarget[] } | null>(null);
   return (
     <>
+      {forget.registration && (
+        <RemoveRegistration
+          key={forget.registration.target.folderId}
+          {...forget.registration}
+          disabled={disabled || forget.deleting}
+        />
+      )}
       <Button
         variant="ghost"
         size="sm"

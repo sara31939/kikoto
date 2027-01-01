@@ -10,6 +10,7 @@ import {
 } from "react";
 import { useTranslation } from "react-i18next";
 
+import { ScanExclusions } from "@/features/cleanup/ScanExclusions";
 import { useAuth } from "@/auth/AuthProvider";
 import { SortControl } from "@/components/collection/SortControl";
 import { SettingsSection } from "@/components/settings/SettingsSection";
@@ -241,6 +242,9 @@ export function LocalWorkCleanupSection({ readOnly, canForget }: { readOnly: boo
 
   return (
     <SettingsSection title={t("cleanup.ratedWorks.title")}>
+      {!auth.demoMode && auth.hasPermission("downloads:manage") && auth.hasPermission("sources:write") && (
+        <ScanExclusions />
+      )}
       <div className="flex flex-wrap items-center gap-2 py-3">
         <FilterSelect
           active={draft.rating !== "any"}

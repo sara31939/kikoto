@@ -316,6 +316,9 @@ export type DuplicateFilesResult = {
   groups: DuplicateFileGroup[];
 };
 
+export type RegistrationTarget = { workId: number; folderId: number; code: string; root: string };
+export type RegistrationReview = RegistrationTarget & { workIds: number[]; codes: string[] };
+export type ScanExclusion = { sourceId: number; code: string; root: string };
 export type MediaCleanupMode = "files_only" | "files_and_forget_work";
 
 export type MediaCleanupResult = {
@@ -415,6 +418,16 @@ export const mediaApi = {
     postJSONBody<CacheMaintenanceResult>("/api/cache/cleanup", payload),
   deleteMediaCacheLocation: (locationId: number) => deleteJSON<MediaCleanupResult>(`/api/media/${locationId}/cache`),
   deleteMediaLocalLocation: (locationId: number) => deleteJSON<MediaCleanupResult>(`/api/media/${locationId}/local`),
+  previewRegistrationRemoval: (target: RegistrationTarget) =>
+    postJSONBody<RegistrationReview>("/api/maintenance/work-registration/preview", target),
+  removeRegistration: (review: RegistrationReview) =>
+    postJSONBody<{ deletedWorkIds: number[] }>("/api/maintenance/work-registration/remove", {
+      ...review,
+      confirm: true,
+    }),
+  scanExclusions: () => getJSON<ScanExclusion[]>("/api/maintenance/scan-exclusions"),
+  restoreScanFolder: (item: ScanExclusion) =>
+    postJSONBody<{ ok: boolean }>("/api/maintenance/scan-exclusions/restore", item),
   cleanupMediaLocations: (targets: MediaCleanupTarget[], mode: MediaCleanupMode = "files_only") =>
     postJSONBody<MediaCleanupResult>("/api/media/cleanup", { targets, mode }),
   updateMediaProgress: (

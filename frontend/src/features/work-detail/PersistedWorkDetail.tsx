@@ -775,7 +775,28 @@ export function PersistedWorkDetailController({
           // Forgetting a work removes it entirely, which one of several folders must not do.
           forget:
             canForgetWork && files.workspaceFolders.length <= 1
-              ? { targets: files.forgetTargets, deleting: mediaCleanup.isSubmitting, onConfirm: mediaCleanup.submit }
+              ? {
+                  targets: files.forgetTargets,
+                  deleting: mediaCleanup.isBusy,
+                  onConfirm: mediaCleanup.submit,
+                  registration:
+                    canEditFolders && localDirectoryWork && files.workspaceFolder
+                      ? {
+                          target: {
+                            workId: localDirectoryWork.id,
+                            code: localDirectoryWork.primaryCode,
+                            folderId: files.workspaceFolder.id,
+                            root: files.workspaceFolder.rootPath,
+                          },
+                          onRemoved: (ids: number[]) => {
+                            for (const id of ids) invalidateCachedWorkMedia(id, principalID);
+                            files.closeManager();
+                            onBack();
+                            void onWorksChanged().catch(() => toast.error(t("fileWorkspace.refreshAfterRemoval")));
+                          },
+                        }
+                      : undefined,
+                }
               : undefined,
           onManageLyrics: files.manageLyrics,
           onManageFolderLyrics: files.manageFolderLyrics,

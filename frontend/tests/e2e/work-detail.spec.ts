@@ -589,9 +589,9 @@ test("@desktop image viewer zooms to any scale with the wheel and returns to fit
     return route.fulfill({ contentType: "image/svg+xml", body: picture(2560, 1920) });
   });
   await page.goto("/RJ00000000");
-  await page.getByRole("button", { name: "Show folders" }).click();
+  // The fork keeps the folder tree beside the files at desktop widths.
   await page
-    .getByRole("dialog", { name: "Folders" })
+    .getByRole("navigation", { name: "Folders" })
     .getByRole("button", { name: /^Images/ })
     .click();
   // A gallery tile the server is still busy making is asked for again.

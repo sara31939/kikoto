@@ -13,8 +13,10 @@ Circles represent makers, circles, and related party catalog state.
   toolbar row. The chips are `All circles`, `Favorite`, `Tagged`,
   `Available`, `Local`, `Remote`, `Missing`, and `Attention`, and the
   pressed chip names the current view. On a phone the chips scroll sideways
-  with **Search** and page size at the row's end; **Search** opens the search
-  field above the row, and closing it clears the search.
+  with page size at the row's end. The app header there follows the page name
+  with how many circles the view lists and **Search**, which turns the header
+  into the search field and moves the name and count to the start of the row;
+  **Cancel** clears the search and closes it.
 - Shows each circle as a cover tile: the circle's cover with a `No cover`
   fallback, the favorite control on the cover, the name, the latest release
   date, and personal tags. Tiles fill the row on wide layouts and form two
@@ -48,11 +50,16 @@ Circles represent makers, circles, and related party catalog state.
   tag or personal tag on a work card opens a local Library search for it.
 - Shows the circle detail summary on the cover's tint without a frame: the
   portrait; one line with the circle code linking to DLsite followed by the
-  catalog's **Local**, **Remote**, and **Unavailable** counts; the name and
+  catalog's **Local**, **Remote**, **Listed**, and **Unavailable** counts; the name and
   aliases; and the personal tags with the button that edits them. A count of
   zero is left out, the **Works** tab below states the catalog's size, and
   the counts describe the whole catalog, whatever the works below are
   filtered to. Series cards carry an availability bar.
+- While a [DLTree source](sources.md#dltree-sources) is enabled, the
+  availability filter adds **Listed**: unavailable works an enabled DLTree
+  source lists, and the summary counts them as **Listed**. A circle tile in
+  [Discover's Listed view](discover.md#all) opens the page with this
+  filter.
 - Keeps the summary's actions quiet: **Favorite**, the subscribe bell, the
   catalog refresh, and **More**. The page has no primary button. On a phone
   the actions show as icons named for assistive technology.
@@ -103,6 +110,10 @@ playback locations until a source sync or fetch creates media locations.
 Incremental refresh should prefer newest catalog rows and stop when known rows
 are reached. Full refresh can walk more provider pages but should not delete old
 catalog rows automatically.
+
+Every refresh also updates the works of each DLsite series of the circle. A
+series that cannot be read keeps its stored works, and the run is partial. A
+work whose series you set by hand stays in that series.
 
 ## Related Docs
 

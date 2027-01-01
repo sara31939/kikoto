@@ -24,6 +24,15 @@ export type RecordFolder = {
   childCount: number;
   assetCount: number;
   artwork: RecordArtwork;
+  /** The viewer's progress through a listed folder that holds videos or audio files at any depth. */
+  progress?: RecordFolderProgress;
+};
+
+/** A folder's videos and audio files at any depth: all of them, those played to the end, and those part way. */
+export type RecordFolderProgress = {
+  media: number;
+  finished: number;
+  started: number;
 };
 
 export type RecordAsset = {
@@ -74,12 +83,22 @@ export type RecordSectionPages = {
   files: RecordSectionPage<RecordAsset>;
 };
 
+/** Every child of a folder the viewer marked as a favorite, split and ordered as its sections. */
+export type RecordFavorites = {
+  folders: RecordFolder[];
+  videos: RecordAsset[];
+  photos: RecordAsset[];
+  files: RecordAsset[];
+};
+
 /** A folder: its trail and the first page of each section. */
 export type RecordTree = {
   folderId: number;
   /** The listed folder and the folders above it, below the root; empty at the root. */
   trail: RecordFolder[];
   sections: RecordSectionPages;
+  /** Absent from a server older than Record favorites. */
+  favorites?: RecordFavorites;
   /** Listed videos and audio files whose length or cover art the server is reading now. */
   mediaDetailsPending?: number;
 };
@@ -163,17 +182,18 @@ export const recordsApi = {
   /**
    * How a record video or audio file plays, as library playback info answers:
    * directly, as a remux, or as a transcode. The audio profile plays only the
-   * audio of a video.
+   * audio of a video. A video's `forceDirect` asks for the file itself.
    */
   getRecordPlayback: (
     id: number,
-    options: { capabilities: string[]; profile?: "audio"; forceTranscode?: boolean },
+    options: { capabilities: string[]; profile?: "audio"; forceTranscode?: boolean; forceDirect?: boolean },
     signal?: AbortSignal,
   ) => {
     const query = new URLSearchParams();
     if (options.capabilities.length > 0) query.set("capabilities", options.capabilities.join(","));
     if (options.profile) query.set("profile", options.profile);
     if (options.forceTranscode) query.set("forceTranscode", "1");
+    if (options.forceDirect) query.set("forceDirect", "1");
     const suffix = query.size > 0 ? `?${query.toString()}` : "";
     return getJSON<VideoPlaybackInfo>(`/api/records/assets/${id}/playback${suffix}`, signal);
   },
@@ -185,6 +205,16 @@ export const recordsApi = {
     sendJSONBody<{ ok: boolean; stored?: boolean } | undefined>("PUT", `/api/records/assets/${id}/progress`, progress, {
       keepalive: true,
     }),
+  /**
+   * Marks a file or a folder as the viewer's favorite, or takes the mark away.
+   * The answer holds the favorites of the folder it is in, 0 for the root.
+   */
+  setRecordFavorite: (kind: "file" | "folder", id: number, favorite: boolean) =>
+    sendJSONBody<{ folderId: number; favorites: RecordFavorites }>(
+      "PUT",
+      `/api/records/${kind === "folder" ? "folders" : "assets"}/${id}/favorite`,
+      { favorite },
+    ),
   /**
    * Moves a record file to the trash in the record root; `trashPath` is relative to that root.
    * `expectedPath` is the relative path the viewer confirmed; the server refuses an id that names another path.

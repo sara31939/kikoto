@@ -94,14 +94,13 @@ func (s *Server) enqueueDatabaseBackup(ctx context.Context, kind string, actorUs
 		LIMIT 1
 	`, databaseBackupWorkflowCode).Scan(&existing.RunID, &existing.Status, &existing.JobID)
 	if err == nil {
-		return existing, tx.Commit()
+		return existing, commitJoinedRun(ctx, tx, existing.RunID)
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
 		return databaseOptimizeQueuedResult{}, err
 	}
-	definitionID, err := workflow.EnsureDefinition(ctx, tx, databaseBackupWorkflowCode, databaseBackupDisplayName,
-		"Write a verified copy of the SQLite database beside it and keep a bounded number of recent copies.",
-		map[string]any{"nodes": []map[string]string{{"id": "backup", "type": "backup_database", "displayName": "Back up database"}}})
+	spec := databaseBackupWorkflowSpec()
+	definitionID, err := workflow.EnsureDefinition(ctx, tx, spec.Code, spec.Name, spec.Description, map[string]any{"nodes": spec.Nodes})
 	if err != nil {
 		return databaseOptimizeQueuedResult{}, err
 	}
@@ -131,7 +130,7 @@ func (s *Server) enqueueDatabaseBackup(ctx context.Context, kind string, actorUs
 	if err != nil {
 		return databaseOptimizeQueuedResult{}, err
 	}
-	if err := tx.Commit(); err != nil {
+	if err := s.workflowStore.CommitQueuedJob(tx); err != nil {
 		return databaseOptimizeQueuedResult{}, err
 	}
 	return databaseOptimizeQueuedResult{RunID: runID, JobID: jobID, Status: "queued"}, nil
@@ -140,14 +139,14 @@ func (s *Server) enqueueDatabaseBackup(ctx context.Context, kind string, actorUs
 func (s *Server) executeDatabaseBackupJob(ctx context.Context, job workflowJobRecord) error {
 	var payload databaseBackupPayload
 	if err := decodeWorkflowJobPayload(job.PayloadJSON, &payload); err != nil {
-		s.failJobOrLog(ctx, job, err.Error())
+		s.failJobOrLog(ctx, job, err)
 		return err
 	}
 	if payload.Kind != storage.BackupKindScheduled {
 		payload.Kind = storage.BackupKindManual
 	}
 	if s.cfg.DatabaseBackupDir == "" {
-		s.failJobOrLog(ctx, job, errDatabaseBackupUnavailable.Error())
+		s.failJobOrLog(ctx, job, errDatabaseBackupUnavailable)
 		return errDatabaseBackupUnavailable
 	}
 	name := storage.BackupFileName(payload.Kind, time.Now(), "")
@@ -159,7 +158,7 @@ func (s *Server) executeDatabaseBackupJob(ctx context.Context, job workflowJobRe
 		// The detailed error can name the backup directory; keep it in the
 		// server log and record a generic failure in Activity.
 		slog.Error("database backup failed", "run_id", job.RunID, "error", err)
-		s.failJobOrLog(context.WithoutCancel(ctx), job, "database backup failed; see the server log for details")
+		s.failJobAsOrLog(context.WithoutCancel(ctx), job, err, "database backup failed; see the server log for details")
 		return err
 	}
 	keep := databaseManualBackupsKept
@@ -170,33 +169,29 @@ func (s *Server) executeDatabaseBackupJob(ctx context.Context, job workflowJobRe
 	if err != nil {
 		slog.Warn("prune database backups", "kind", payload.Kind, "error", err)
 	}
-	output := mustJSON(map[string]any{"name": name, "kind": payload.Kind, "size_bytes": size, "pruned": pruned})
-	return s.finishDatabaseBackupJob(context.WithoutCancel(ctx), job, payload, output)
+	return s.finishDatabaseBackupJob(context.WithoutCancel(ctx), job, payload,
+		map[string]any{"name": name, "kind": payload.Kind, "size_bytes": size, "pruned": pruned})
 }
 
-func (s *Server) finishDatabaseBackupJob(ctx context.Context, job workflowJobRecord, payload databaseBackupPayload, output string) error {
+// finishDatabaseBackupJob records the backup's result. The file was written
+// even if the run was cancelled meanwhile, so a manual backup is audited
+// either way.
+func (s *Server) finishDatabaseBackupJob(ctx context.Context, job workflowJobRecord, payload databaseBackupPayload, output map[string]any) error {
 	tx, err := beginTxWithDatabaseBusyRetry(ctx, s.db)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	for _, step := range []struct {
-		query string
-		args  []any
-	}{
-		{"UPDATE workflow_node_run SET status = 'succeeded', output_json = ?, finished_at = CURRENT_TIMESTAMP WHERE id = ? AND status IN ('queued', 'running')", []any{output, job.NodeRunID}},
-		{`UPDATE workflow_job SET status = 'succeeded', progress_current = progress_total, locked_by = '', locked_at = NULL,
-			heartbeat_at = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND status = 'running'`, []any{job.ID}},
-		{"UPDATE workflow_run SET status = 'succeeded', summary_json = ?, finished_at = CURRENT_TIMESTAMP WHERE id = ? AND status IN ('queued', 'running')", []any{output, job.RunID}},
-	} {
-		if _, err := tx.ExecContext(ctx, step.query, step.args...); err != nil {
-			return err
-		}
+	if _, err := workflow.FinishJobTx(ctx, tx, job.lease(), workflow.JobResult{
+		Status: "succeeded", Nodes: []workflow.NodeResult{{NodeRunID: job.NodeRunID, Output: output}},
+		Progress: &workflow.JobProgress{Current: 1, Total: 1}, Summary: output,
+	}); err != nil {
+		return err
 	}
 	if payload.Kind == storage.BackupKindManual && payload.RequestedByUserID > 0 {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO audit_log (actor_user_id, action, target_type, target_id, detail_json)
 			VALUES ((SELECT id FROM user_account WHERE id = ?), 'database.backup', 'database', '', ?)`,
-			payload.RequestedByUserID, output); err != nil {
+			payload.RequestedByUserID, mustJSON(output)); err != nil {
 			return err
 		}
 	}
@@ -226,5 +221,16 @@ func (s *Server) queueDueDatabaseBackup(ctx context.Context, now time.Time) {
 	}
 	if _, err := s.enqueueDatabaseBackup(ctx, storage.BackupKindScheduled, 0); err != nil && !errors.Is(err, context.Canceled) {
 		slog.Error("queue automatic database backup", "error", err)
+	}
+}
+
+// databaseBackupWorkflowSpec defines the database backup workflow, which is
+// registered when its first run is queued.
+func databaseBackupWorkflowSpec() systemWorkflowSpec {
+	return systemWorkflowSpec{
+		Code:        databaseBackupWorkflowCode,
+		Name:        databaseBackupDisplayName,
+		Description: "Write a verified copy of the SQLite database beside it and keep a bounded number of recent copies.",
+		Nodes:       []map[string]string{{"id": "backup", "type": "backup_database", "displayName": "Back up database"}},
 	}
 }

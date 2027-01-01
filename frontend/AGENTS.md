@@ -7,12 +7,14 @@ pages; open only the page a change needs.
 ## Dependency Direction
 
 ```text
-app and routes -> features/<domain> -> shared (components, hooks, lib) -> components/ui
+app and pages -> features/<domain>, player -> shared (components, hooks, lib) -> components/ui
 ```
 
-- App and route layers compose domains. Shared code never imports a feature;
-  sibling features talk through composition or an extracted shared contract,
-  not each other's internals.
+- App and page layers compose features and the player, which never import
+  them back; navigation a feature or the player needs lives in `lib`. Sibling
+  features talk through composition or an extracted shared contract, not each
+  other's internals. Oxlint's `kikoto/dependency-direction` fails imports
+  that break the direction; never add to its `crossFeatureAllowance`.
 - Promote a domain only once it owns a real page or flow plus several cohesive
   files. Extract incrementally; no repository-wide moves.
 - Keep UI, state models, and transport separate when that makes behavior
@@ -57,5 +59,6 @@ app and routes -> features/<domain> -> shared (components, hooks, lib) -> compon
 | Shell, navigation, layout breakpoints | [App Shell](../docs/development/design.md#app-shell), [Secondary Navigation](../docs/development/design.md#secondary-navigation), [Responsive Expectations](../docs/development/design.md#responsive-expectations) |
 | Error and retry states | [Failure and Recovery](../docs/development/design.md#failure-and-recovery) |
 | Titles and languages | [Multilingual title presentation](../docs/architecture/frontend/metadata-editor.md#multilingual-title-presentation) |
+| Native plugins, or routes the shells request | [Changing the Native Boundary](../docs/development/api-compatibility.md#changing-the-native-boundary) |
 | Playback reports | [Playback Reports](../docs/architecture/frontend/playback-reports.md) |
 | Styling stack, hooks | [Frontend Guidelines](../docs/development/frontend-guidelines.md#principles) |

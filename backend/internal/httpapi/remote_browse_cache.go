@@ -95,7 +95,7 @@ func (cache *remoteBrowsePageCache) page(ctx context.Context, key string, load f
 	return page, nil
 }
 
-func (s *Server) remoteBrowsePageLoader(ctx context.Context, userID int64, source remoteSourceForUse, request remoteSourceWorksRequest, client *kikoeru.Client) func(int) (kikoeru.WorksPage, error) {
+func (s *Server) remoteBrowsePageLoader(ctx context.Context, userID int64, source remoteSourceForUse, request remoteSourceWorksRequest, client remoteSourceClient) func(int) (kikoeru.WorksPage, error) {
 	s.remoteWorkCacheMu.Lock()
 	source.cacheGeneration = s.remoteWorkCacheGenerations[source.ID]
 	s.remoteWorkCacheMu.Unlock()
@@ -104,7 +104,7 @@ func (s *Server) remoteBrowsePageLoader(ctx context.Context, userID int64, sourc
 			return kikoeru.WorksPage{}, err
 		}
 		result, err := s.remoteBrowseCache.page(ctx, remoteBrowsePageKey(source, userID, request, page), func() (kikoeru.WorksPage, error) {
-			return client.ListWorksSortedSeeded(ctx, page, 100, request.Plan.PushdownQuery, request.UpstreamOrder, request.Direction, request.Seed)
+			return listRemoteSourcePage(ctx, client, page, 100, request.Plan, request.UpstreamOrder, request.Direction, request.Seed)
 		})
 		if err == nil {
 			err = s.validateRemoteCacheResult(ctx, source)

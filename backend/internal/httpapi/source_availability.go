@@ -14,6 +14,8 @@ import (
 
 	"github.com/yexca/kikoto/backend/internal/filesource"
 	"github.com/yexca/kikoto/backend/internal/kikoeru"
+	"github.com/yexca/kikoto/backend/internal/runfailure"
+	"github.com/yexca/kikoto/backend/internal/workflow"
 )
 
 type sourceAvailabilityResponse struct {
@@ -40,6 +42,23 @@ type sourceAvailabilitySummary struct {
 	HasLocal    bool   `json:"hasLocal"`
 	Error       string `json:"error"`
 	ElapsedMS   int64  `json:"elapsedMs"`
+	// indexIncomplete marks an error that is a code an incomplete source
+	// index lacks: no answer about the work, and no failure of the source.
+	indexIncomplete bool
+	// failure is why the source did not answer.
+	failure workflow.FailureCode
+}
+
+// availabilityFailure is the one reason the sources did not answer about a
+// work.
+func availabilityFailure(results []sourceAvailabilitySummary) workflow.FailureCode {
+	var causes workflow.FailureTally
+	for _, result := range results {
+		if result.Status == "error" {
+			causes.Add(result.failure)
+		}
+	}
+	return causes.Code(0)
 }
 
 type sourceAvailabilityCheckRequest struct {
@@ -139,7 +158,7 @@ func (s *Server) checkWorkSourceAvailabilityForSourcesWithHealth(ctx context.Con
 
 func (s *Server) checkOneWorkSourceAvailability(ctx context.Context, source remoteSourceForUse, code, triggerType string) (sourceAvailabilitySummary, error) {
 	result := sourceAvailabilitySummary{SourceID: source.ID, SourceCode: source.Code, DisplayName: source.DisplayName, Status: "disabled", EditionCode: code}
-	if !isKikoeruSourceType(source.SourceType) {
+	if !isRemoteSourceType(source.SourceType) {
 		result.Status = "unavailable"
 		result.Error = "source is not a supported kikoeru source"
 		return result, s.attachSourceAvailabilityFlags(ctx, &result, source.ID, code)
@@ -151,6 +170,13 @@ func (s *Server) checkOneWorkSourceAvailability(ctx context.Context, source remo
 	if triggerType == "manual" {
 		requestClass = sourceRequestInteractive
 	}
+	// A source without a catalog answers from its index, which asks the
+	// server nothing, so its answers say nothing about the source's health.
+	setHealth := func(status string) {
+		if sourceHasCatalog(source.SourceType) {
+			s.setSourceHealthOrLog(ctx, source.ID, status)
+		}
+	}
 	started := time.Now()
 	remoteWork, err := s.checkRemoteWorkAvailabilityWithClass(ctx, source, code, requestClass)
 	result.ElapsedMS = time.Since(started).Milliseconds()
@@ -160,18 +186,27 @@ func (s *Server) checkOneWorkSourceAvailability(ctx context.Context, source remo
 		if errors.Is(err, errRemoteWorkNotFound) {
 			result.Status = "not_found"
 			result.Error = "work was not found"
-			s.setSourceHealthOrLog(ctx, source.ID, "healthy")
+			setHealth("healthy")
+			return result, s.attachSourceAvailabilityFlags(ctx, &result, source.ID, code)
+		}
+		// An index not complete yet cannot say a work is absent: the
+		// question stays open, as for a failed lookup.
+		if errors.Is(err, errOpenListIndexIncomplete) {
+			result.Status = "error"
+			result.Error = "source index is incomplete"
+			result.indexIncomplete = true
 			return result, s.attachSourceAvailabilityFlags(ctx, &result, source.ID, code)
 		}
 		// Anything else, such as a lookup answered 404 whose listing fallback
 		// failed, leaves the question open.
 		result.Status = "error"
 		result.Error = "remote source request failed"
+		result.failure = runfailure.Classify(err)
 		slog.Warn("remote source availability check failed", "source_id", source.ID, "work_code", code, "error", err)
-		s.setSourceHealthOrLog(ctx, source.ID, "unavailable")
+		setHealth("unavailable")
 		return result, s.attachSourceAvailabilityFlags(ctx, &result, source.ID, code)
 	}
-	s.setSourceHealthOrLog(ctx, source.ID, "healthy")
+	setHealth("healthy")
 	workCode := normalizedRemoteWorkCode(remoteWork)
 	if workCode == "" {
 		workCode = code
@@ -180,8 +215,8 @@ func (s *Server) checkOneWorkSourceAvailability(ctx context.Context, source remo
 	result.RemoteID = strconv.FormatInt(remoteWork.ID, 10)
 	result.PrimaryCode = workCode
 	result.RemoteCode = workCode
-	result.Title = firstNonEmpty(remoteWork.Title, remoteWork.Name, workCode)
-	result.CoverURL = firstNonEmpty(remoteWork.MainCoverURL, remoteWork.SamCoverURL, remoteWork.ThumbnailCoverURL)
+	result.Title = firstNonBlankTrimmed(remoteWork.Title, remoteWork.Name, workCode)
+	result.CoverURL = firstNonBlankTrimmed(remoteWork.MainCoverURL, remoteWork.SamCoverURL, remoteWork.ThumbnailCoverURL)
 	return result, s.attachSourceAvailabilityFlags(ctx, &result, source.ID, code)
 }
 
@@ -198,20 +233,30 @@ func (s *Server) recordSourceAvailabilityObservation(ctx context.Context, code s
 }
 
 func (s *Server) healthyRemoteSourceIDsForAvailability(ctx context.Context, onlySourceID int64) (map[int64]bool, error) {
+	healthy, _, err := s.probeRemoteSourcesForAvailability(ctx, onlySourceID)
+	return healthy, err
+}
+
+// probeRemoteSourcesForAvailability returns the enabled sources that answer,
+// and the one reason the others do not. Without an enabled source the reason
+// is the source settings.
+func (s *Server) probeRemoteSourcesForAvailability(ctx context.Context, onlySourceID int64) (map[int64]bool, workflow.FailureCode, error) {
 	sources, err := s.loadRemoteSourcesForAvailability(ctx)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	healthy := map[int64]bool{}
+	var causes workflow.FailureTally
 	for _, source := range sources {
 		if onlySourceID > 0 && source.ID != onlySourceID {
 			continue
 		}
-		if !isKikoeruSourceType(source.SourceType) || !source.Enabled {
+		if !isRemoteSourceType(source.SourceType) || !source.Enabled {
 			continue
 		}
 		if strings.TrimSpace(source.Endpoint.APIURL) == "" {
 			s.setSourceHealthOrLog(ctx, source.ID, "unavailable")
+			causes.Add(workflow.FailureSourceMisconfigured)
 			continue
 		}
 		checkCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
@@ -219,12 +264,16 @@ func (s *Server) healthyRemoteSourceIDsForAvailability(ctx context.Context, only
 		cancel()
 		if err != nil {
 			s.setSourceHealthOrLog(ctx, source.ID, "unavailable")
+			causes.Add(runfailure.ClassifySource(err))
 			continue
 		}
 		s.setSourceHealthOrLog(ctx, source.ID, "healthy")
 		healthy[source.ID] = true
 	}
-	return healthy, nil
+	if len(healthy) == 0 && causes.Count() == 0 {
+		return healthy, workflow.FailureSourceMisconfigured, nil
+	}
+	return healthy, causes.Code(0), nil
 }
 
 func (s *Server) checkRemoteSourceHealth(ctx context.Context, source remoteSourceForUse) error {
@@ -232,11 +281,15 @@ func (s *Server) checkRemoteSourceHealth(ctx context.Context, source remoteSourc
 }
 
 func (s *Server) checkRemoteSourceHealthWithClass(ctx context.Context, source remoteSourceForUse, class sourceRequestClass) error {
-	client := s.kikoeruClientForSourceClass(ctx, source, class)
-	if err := client.Health(ctx); err == nil {
-		return nil
+	client := s.remoteClientForSourceClass(ctx, source, class)
+	err := client.Health(ctx)
+	// A catalog source without a health endpoint answers a one-work list; a
+	// source without a catalog lists its works from its index, which says
+	// nothing about the source.
+	if err == nil || !sourceHasCatalog(source.SourceType) {
+		return err
 	}
-	_, err := client.ListWorks(ctx, 1, 1, "")
+	_, err = client.ListWorks(ctx, 1, 1, "")
 	return err
 }
 
@@ -255,7 +308,7 @@ func (s *Server) readWorkSourceAvailability(ctx context.Context, code string) (s
 		result := sourceAvailabilitySummary{
 			SourceID: source.ID, SourceCode: source.Code, DisplayName: source.DisplayName, Status: "unknown", EditionCode: code,
 		}
-		if !isKikoeruSourceType(source.SourceType) {
+		if !isRemoteSourceType(source.SourceType) {
 			result.Status = "unavailable"
 			result.Error = "source is not a supported kikoeru source"
 		} else if !source.Enabled {
@@ -338,7 +391,7 @@ func (s *Server) attachCachedSourcePresence(ctx context.Context, result *sourceA
 			result.ElapsedMS = cached.ElapsedMS
 		}
 	}
-	result.RemoteCode = firstNonEmpty(remoteCode.String, result.PrimaryCode)
+	result.RemoteCode = firstNonBlankTrimmed(remoteCode.String, result.PrimaryCode)
 	result.PrimaryCode = result.RemoteCode
 	return nil
 }
@@ -379,7 +432,7 @@ func (s *Server) checkRemoteWorkAvailabilityWithClass(ctx context.Context, sourc
 	if strings.TrimSpace(source.Endpoint.APIURL) == "" {
 		return kikoeru.Work{}, fmt.Errorf("source has no API endpoint")
 	}
-	client := s.kikoeruClientForSourceClass(ctx, source, class)
+	client := s.remoteClientForSourceClass(ctx, source, class)
 	remoteWork, _, err := s.resolveRemoteEdition(ctx, source, client, code)
 	return remoteWork, err
 }

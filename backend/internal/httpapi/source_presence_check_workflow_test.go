@@ -119,6 +119,7 @@ func presenceRemote(t *testing.T, healthy bool, codes ...string) *httptest.Serve
 }
 
 func TestSourcePresenceCheckRecordsSelectedLibraryWorksOnTheSource(t *testing.T) {
+	t.Parallel()
 	fixture := newSourcePresenceCheckFixture(t)
 	remote := presenceRemote(t, true, "RJ00000001")
 	fixture.exec(t, `INSERT INTO file_source (id, code, display_name, source_type, enabled) VALUES (1, 'example_local', 'Example Local', 'local', 1)`)
@@ -168,6 +169,7 @@ func TestSourcePresenceCheckRecordsSelectedLibraryWorksOnTheSource(t *testing.T)
 }
 
 func TestSourcePresenceCheckUnavailableSourceLeavesWorksUnrecorded(t *testing.T) {
+	t.Parallel()
 	fixture := newSourcePresenceCheckFixture(t)
 	fixture.exec(t, `INSERT INTO file_source (id, code, display_name, source_type, enabled) VALUES (1, 'example_local', 'Example Local', 'local', 1)`)
 	fixture.addRemoteSource(t, 2, true, presenceRemote(t, false).URL)
@@ -184,20 +186,24 @@ func TestSourcePresenceCheckUnavailableSourceLeavesWorksUnrecorded(t *testing.T)
 	if got := fixture.presence(t, 101, 2); got != "" {
 		t.Fatalf("unreachable source recorded presence %q", got)
 	}
-	var health, checkNode string
+	var health, failure, checkNode string
 	if err := fixture.db.QueryRow("SELECT health_status FROM file_source_endpoint WHERE file_source_id = 2").Scan(&health); err != nil {
+		t.Fatal(err)
+	}
+	if err := fixture.db.QueryRow("SELECT failure_code FROM workflow_run WHERE id = ?", queued.RunID).Scan(&failure); err != nil {
 		t.Fatal(err)
 	}
 	if err := fixture.db.QueryRow("SELECT status FROM workflow_node_run WHERE workflow_run_id = ? AND node_id = ?", queued.RunID, sourcePresenceCheckCheckNodeID).
 		Scan(&checkNode); err != nil {
 		t.Fatal(err)
 	}
-	if health != "unavailable" || checkNode != "skipped" {
-		t.Fatalf("health = %s, check node = %s; want unavailable and skipped", health, checkNode)
+	if health != "unavailable" || failure != "source_error" || checkNode != "skipped" {
+		t.Fatalf("health = %s, failure = %q, check node = %s; want unavailable, source_error, and skipped", health, failure, checkNode)
 	}
 }
 
 func TestSourcePresenceCheckValidatesOptionsAndKeepsOneRunPerSource(t *testing.T) {
+	t.Parallel()
 	fixture := newSourcePresenceCheckFixture(t)
 	remote := presenceRemote(t, true)
 	fixture.addRemoteSource(t, 1, true, remote.URL)
@@ -236,6 +242,7 @@ func TestSourcePresenceCheckValidatesOptionsAndKeepsOneRunPerSource(t *testing.T
 }
 
 func TestCreateSourcePresenceCheckRunRequiresSourcePermission(t *testing.T) {
+	t.Parallel()
 	fixture := newSourcePresenceCheckFixture(t)
 	fixture.addRemoteSource(t, 1, true, presenceRemote(t, true).URL)
 	post := func(body string, permissions ...string) *httptest.ResponseRecorder {
@@ -259,6 +266,7 @@ func TestCreateSourcePresenceCheckRunRequiresSourcePermission(t *testing.T) {
 }
 
 func TestSourcePresenceCheckTriggerStoresOptionsAndRequiresSourcePermission(t *testing.T) {
+	t.Parallel()
 	fixture := newSourcePresenceCheckFixture(t)
 	fixture.addRemoteSource(t, 1, true, presenceRemote(t, true).URL)
 	ownerID := insertWorkflowGraphAPIUser(t, fixture.db, "source-presence-owner")
@@ -325,6 +333,7 @@ func TestSourcePresenceCheckTriggerStoresOptionsAndRequiresSourcePermission(t *t
 }
 
 func TestRetireSourceHealthCheckMigrationKeepsRunHistory(t *testing.T) {
+	t.Parallel()
 	fixture := newSourcePresenceCheckFixture(t)
 	fixture.exec(t, `INSERT INTO workflow_definition (id, code, display_name, description, definition_json, scope, editable)
 		VALUES (90, 'source_health_check', 'Check source health', '', '{}', 'system', 0)`)

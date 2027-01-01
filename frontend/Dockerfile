@@ -1,4 +1,4 @@
-FROM node:24.22.1@sha256:6449e19d8184d84062525b6a7524def03146c2cb04a7f08b076680d0e8e4240a AS build
+FROM node:24.24.0@sha256:2eff7bfe375e165896a9398f15ec98647a1882909c9fb31fca16dd3e1dfe3624 AS build
 
 WORKDIR /src/frontend
 COPY frontend/package*.json frontend/.npmrc ./
@@ -7,7 +7,7 @@ COPY VERSION /src/VERSION
 COPY frontend/ ./
 RUN npm run build
 
-FROM nginx:1.31-alpine@sha256:fb4658584bd9a916ffb6f6e365f97c25cfdb2923801f551ea08356e695f14ff7
+FROM nginx:1.31-alpine@sha256:25a0ee122bb000ec1286aa01f6dd34c8e01fb1a2c730e723398c513093cdc2c8
 COPY --from=build /src/frontend/dist /usr/share/nginx/html
 COPY frontend/nginx.conf /etc/nginx/conf.d/default.conf
 COPY frontend/nginx-security.conf /etc/nginx/kikoto-security.conf

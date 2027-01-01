@@ -2,8 +2,9 @@ import { Minus, Plus, RotateCcw } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
-import { Badge } from "@/components/ui/badge";
+import { AiMarkBadge } from "@/components/ui/badge";
 import { FloatingSelect } from "@/components/ui/floating-select";
+import { Skeleton } from "@/components/ui/skeleton";
 import { lyricsLanguageLabelKey } from "@/lib/lyricsLanguage";
 import { cn } from "@/lib/tailwindClassNames";
 import { firstReachableLyricIndex, type ParsedLyrics } from "@/lib/timedLyrics";
@@ -16,13 +17,13 @@ const LYRICS_OFFSET_STEP_MS = 500;
 export function LyricsLoadingSkeleton() {
   const { t } = useTranslation();
   return (
-    <div className="space-y-4 p-5" aria-label={t("player.loadingLyrics")}>
-      <div className="h-3 w-24 animate-pulse rounded-full bg-foreground/10" />
+    <div className="skeleton-reveal space-y-4 p-5" aria-label={t("player.loadingLyrics")}>
+      <Skeleton className="h-3 w-24 rounded-full bg-foreground/10" />
       <div className="space-y-3 pt-2">
-        <div className="h-5 w-4/5 animate-pulse rounded-full bg-foreground/10" />
-        <div className="h-5 w-2/3 animate-pulse rounded-full bg-foreground/10" />
-        <div className="h-5 w-5/6 animate-pulse rounded-full bg-foreground/10" />
-        <div className="h-5 w-3/5 animate-pulse rounded-full bg-foreground/10" />
+        <Skeleton className="h-5 w-4/5 rounded-full bg-foreground/10" />
+        <Skeleton className="h-5 w-2/3 rounded-full bg-foreground/10" />
+        <Skeleton className="h-5 w-5/6 rounded-full bg-foreground/10" />
+        <Skeleton className="h-5 w-3/5 rounded-full bg-foreground/10" />
       </div>
     </div>
   );
@@ -249,9 +250,7 @@ function LyricsSourceSelector({
   const models = [active?.ai?.asrModel, active?.ai?.llmModel].filter(Boolean).join(", ");
   // Lyrics written by speech recognition or translation carry a mark naming their models.
   const aiMark = models ? (
-    <Badge variant="info" className="shrink-0 px-1.5 py-0 text-2xs" title={t("player.aiLyricsBy", { models })}>
-      {t("player.aiLyrics")}
-    </Badge>
+    <AiMarkBadge title={t("player.aiLyricsBy", { models })}>{t("player.aiLyrics")}</AiMarkBadge>
   ) : null;
   if (choices.length <= 1 && automatic)
     return (

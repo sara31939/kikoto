@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/yexca/kikoto/backend/internal/config"
+	"github.com/yexca/kikoto/backend/internal/localfs"
 	"github.com/yexca/kikoto/backend/internal/sqlutil"
 	"github.com/yexca/kikoto/backend/internal/storagepool"
 )
@@ -47,6 +48,7 @@ func libraryLayoutRequest(t *testing.T, server *Server, method, target, body str
 }
 
 func TestPrepareLibraryLayoutLeavesFreshInstallUnconfiguredWithScansOff(t *testing.T) {
+	t.Parallel()
 	db := openMigratedTestDB(t)
 	clearLibraryMode(t, db)
 	server := NewServer(db, config.Config{DataRoot: t.TempDir()})
@@ -76,6 +78,7 @@ func TestPrepareLibraryLayoutLeavesFreshInstallUnconfiguredWithScansOff(t *testi
 }
 
 func TestLibraryLayoutOffersLegacyWorkflowReviewOnlyForPreservedDefinitions(t *testing.T) {
+	t.Parallel()
 	db := openMigratedTestDB(t)
 	server := NewServer(db, config.Config{DataRoot: t.TempDir()})
 	checkReview := func(want bool) {
@@ -108,6 +111,7 @@ func TestLibraryLayoutOffersLegacyWorkflowReviewOnlyForPreservedDefinitions(t *t
 }
 
 func TestPrepareLibraryLayoutKeepsUpgradedInstanceStandard(t *testing.T) {
+	t.Parallel()
 	db := openMigratedTestDB(t)
 	clearLibraryMode(t, db)
 	if _, err := db.Exec("UPDATE schema_state SET last_successful_app_version = 'v0.6.1'"); err != nil {
@@ -130,6 +134,7 @@ func TestPrepareLibraryLayoutKeepsUpgradedInstanceStandard(t *testing.T) {
 }
 
 func TestPrepareLibraryLayoutSkipsOnboardingAfterReleaseThatOfferedIt(t *testing.T) {
+	t.Parallel()
 	for _, previous := range []string{"v0.7.0", "v0.8.2", "v0.0.0-dev"} {
 		t.Run(previous, func(t *testing.T) {
 			db := openMigratedTestDB(t)
@@ -152,6 +157,7 @@ func TestPrepareLibraryLayoutSkipsOnboardingAfterReleaseThatOfferedIt(t *testing
 }
 
 func TestPrepareLibraryLayoutKeepsFreshInstallOnboardingAcrossRestarts(t *testing.T) {
+	t.Parallel()
 	db := openMigratedTestDB(t)
 	clearLibraryMode(t, db)
 	server := NewServer(db, config.Config{DataRoot: t.TempDir()})
@@ -181,8 +187,9 @@ func TestPrepareLibraryLayoutKeepsFreshInstallOnboardingAcrossRestarts(t *testin
 }
 
 func TestLibraryLayoutRegistersPoolsAndRequiresMigrationForModeAndFetch(t *testing.T) {
+	t.Parallel()
 	dataRoot := t.TempDir()
-	for _, name := range []string{"disk1", "disk2", ".kikoto-staging", "RJ00000041 Example"} {
+	for _, name := range []string{"disk1", "disk2", ".kikoto-staging", "RJ00000041 Example", "#recycle", "@eaDir", "lost+found"} {
 		if err := os.MkdirAll(filepath.Join(dataRoot, name), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -195,6 +202,16 @@ func TestLibraryLayoutRegistersPoolsAndRequiresMigrationForModeAndFetch(t *testi
 	response, layout := libraryLayoutRequest(t, server, http.MethodGet, "/api/library/layout", "")
 	if response.Code != http.StatusOK || layout.Configured || strings.Join(layout.Candidates, ",") != "disk1,disk2" {
 		t.Fatalf("unconfigured layout = %d %+v", response.Code, layout)
+	}
+	for _, name := range []string{"#recycle", "@eaDir", "lost+found"} {
+		body := `{"mode":"pools","pools":["disk1","` + name + `"],"fetchPool":"disk1"}`
+		response, _ = libraryLayoutRequest(t, server, http.MethodPut, "/api/library/layout", body)
+		if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), "storage_pool_invalid") {
+			t.Fatalf("ignored directory as a pool: %d %s", response.Code, response.Body.String())
+		}
+		if _, err := os.Stat(filepath.Join(dataRoot, name, storagepool.MarkerName)); !os.IsNotExist(err) {
+			t.Fatalf("ignored directory %q received a pool marker: %v", name, err)
+		}
 	}
 	// A work folder is never a storage pool.
 	response, _ = libraryLayoutRequest(t, server, http.MethodPut, "/api/library/layout", `{"mode":"pools","pools":["disk1","RJ00000041 Example"],"fetchPool":"disk1"}`)
@@ -239,7 +256,67 @@ func TestLibraryLayoutRegistersPoolsAndRequiresMigrationForModeAndFetch(t *testi
 	}
 }
 
+func TestIgnoredStoragePoolIsOfflineAndCanBeMigratedOut(t *testing.T) {
+	t.Parallel()
+	const ignored = "@eaDir"
+	ctx := context.Background()
+	root := t.TempDir()
+	dir := filepath.Join(root, ignored)
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	db := openMigratedTestDB(t)
+	server := NewServer(db, config.Config{DataRoot: root})
+	if err := server.saveSettingValue(ctx, settingLibraryMode, storagepool.ModeStandard); err != nil {
+		t.Fatal(err)
+	}
+	var layoutErr libraryLayoutError
+	if _, err := server.buildLibraryMigrationPlan(ctx, libraryLayoutUpdate{
+		Mode: storagepool.ModePools, Pools: []string{ignored}, FetchPool: ignored,
+	}); !errors.As(err, &layoutErr) || layoutErr.code != "storage_pool_invalid" {
+		t.Fatalf("migration into an ignored directory: %v", err)
+	}
+
+	current, err := server.loadLibraryLayout(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := server.EnsureLocalSource(ctx); err != nil {
+		t.Fatal(err)
+	}
+	// An approved plan from a version where the directory was selectable
+	// still finishes its migration, including the final scan.
+	saveTestLibraryMigration(t, db, layoutMigrationPlan{
+		Current: current, Requested: libraryLayoutUpdate{Mode: storagepool.ModePools, Pools: []string{ignored}, FetchPool: ignored},
+	}, "copy")
+	if !server.Go(server.ResumeLibraryMigration) {
+		t.Fatal("could not resume the saved migration")
+	}
+	waitForTestLibraryMigration(t, server)
+
+	layout, err := server.libraryLayoutResponse(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(layout.Pools) != 1 || layout.Pools[0].Online || layout.Pools[0].Reason != storagepool.ReasonIgnored {
+		t.Fatalf("ignored pool availability = %+v", layout.Pools)
+	}
+	scope, err := server.localScanScope(ctx, root, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if scope.poolOnline(ignored) || scope.observes(ignored+"/RJ00000000") {
+		t.Fatalf("ignored pool is visible in the scan scope: %+v", scope)
+	}
+	// With no scannable pool the preview must not try to list the data root.
+	t.Cleanup(localfs.FailDirectoryReadsForTest(root))
+	if _, err := server.buildLibraryMigrationPlan(ctx, libraryLayoutUpdate{Mode: storagepool.ModeStandard}); err != nil {
+		t.Fatalf("migration out of an ignored directory with a matching marker: %v", err)
+	}
+}
+
 func TestFetchDestinationFollowsFetchPool(t *testing.T) {
+	t.Parallel()
 	dataRoot := t.TempDir()
 	db := openMigratedTestDB(t)
 	server := NewServer(db, config.Config{DataRoot: dataRoot})

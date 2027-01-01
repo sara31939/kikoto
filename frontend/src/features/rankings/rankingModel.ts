@@ -17,6 +17,14 @@ import {
   shownWorkOnSource,
   type ShownWorksSourceCheck,
 } from "@/lib/shownWorksSourceCheck";
+import type { WorkDetailIntent } from "@/lib/workDetailNavigation";
+
+/** What a ranked code opens: its work, or a remote list's source page, since the library may lack the code. */
+export function rankedWorkIntent(list: Pick<RankingList, "provider" | "sourceId">, code: string): WorkDetailIntent {
+  return list.provider === "remote_source" && list.sourceId !== null
+    ? { kind: "remote-only", sourceId: list.sourceId, remoteCode: code }
+    : { kind: "known", canonicalCode: code };
+}
 
 /** The filters above a ranking; each narrows the items of the shown snapshot. */
 export const RANKING_FILTERS = ["all", "new", "moved", "notInLibrary", "onSource"] as const;
@@ -294,15 +302,15 @@ export function rankingEntryFacts(
   };
 }
 
-/** The most recent pull of any list, or null when none was pulled. */
-export function latestRankingPull(lists: RankingList[]): string | null {
-  let latest: { value: string; time: number } | null = null;
+/** The soonest automatic pull of a shown ranking, or null when none is pulled automatically. */
+export function nextRankingPull(lists: RankingList[]): string | null {
+  let next: { value: string; time: number } | null = null;
   for (const list of lists) {
-    const time = parseServerTimestamp(list.lastPulledAt)?.getTime();
-    if (time !== undefined && list.lastPulledAt && (!latest || time > latest.time))
-      latest = { value: list.lastPulledAt, time };
+    if (!list.enabled || !list.autoRefresh || !list.nextPullAt) continue;
+    const time = parseServerTimestamp(list.nextPullAt)?.getTime();
+    if (time !== undefined && (!next || time < next.time)) next = { value: list.nextPullAt, time };
   }
-  return latest?.value ?? null;
+  return next?.value ?? null;
 }
 
 /** The list named by `list` in the location, when it is one of lists, else the first list. */

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { AudioLines, Check, FileText, Folder, Loader2, RefreshCw, Trash2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
+import { FailureNotice } from "@/components/failure/FailureNotice";
 import { Badge, type BadgeProps } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { DemoLyricsTaskNotice } from "@/components/DemoReadOnlyNotice";
@@ -127,7 +128,8 @@ export function TranscriptionPanel({
   const toast = useToast();
   const [services, setServices] = useState<ASRService[] | null>(demo ? demoASRServices : null);
   const [loadedTranscriptions, setTranscriptions] = useState<ASRTranscription[]>([]);
-  const [listState, setListState] = useState<"loading" | "ready" | "failed">(demo ? "ready" : "loading");
+  const [listError, setListError] = useState<unknown>(null);
+  const [servicesError, setServicesError] = useState<unknown>(null);
   const [serverOrigin, setServerOrigin] = useState<string | null>(null);
   const [filter, setFilter] = useState<TranscribeFilter>("noLyrics");
   const [selected, setSelected] = useState<ReadonlySet<number>>(new Set());
@@ -158,27 +160,27 @@ export function TranscriptionPanel({
       const result = await api.listASRTranscriptions(work.id);
       setTranscriptions(result.transcriptions);
       setServerOrigin(result.originLanguage);
-      setListState("ready");
+      setListError(null);
     } catch (error) {
-      setListState((current) => (current === "ready" ? current : "failed"));
-      toast.notify(toastFromError(error, t("asrTranscription.loadFailed")));
+      setListError(error);
     }
-  }, [demo, t, toast, work.id]);
+  }, [demo, work.id]);
+  const loadServices = useCallback(async () => {
+    setServicesError(null);
+    try {
+      const result = await api.listASRServices();
+      setServices(result);
+      setChoiceKey((current) => current || serviceModelChoices(result)[0]?.key || "");
+    } catch (error) {
+      setServicesError(error);
+    }
+  }, []);
 
   useEffect(() => {
     if (demo) return;
     void load();
-    api
-      .listASRServices()
-      .then((result) => {
-        setServices(result);
-        setChoiceKey((current) => current || serviceModelChoices(result)[0]?.key || "");
-      })
-      .catch((error) => {
-        setServices([]);
-        toast.notify(toastFromError(error, t("asrTranscription.servicesFailed")));
-      });
-  }, [demo, load, t, toast]);
+    void loadServices();
+  }, [demo, load, loadServices]);
 
   const active = transcriptions.some((item) => activeStates.has(item.state));
   useEffect(() => {
@@ -189,18 +191,9 @@ export function TranscriptionPanel({
 
   // Audio is rated from the work's metadata, so one check covers every track.
   const ratingTrack = audio[0]?.mediaItemId ?? 0;
-  const rating = useContentRating("work", async () => {
-    try {
-      return await api.precheckASRTranscription(work.id, ratingTrack);
-    } catch (error) {
-      toast.notify(
-        error instanceof ApiError && startRefusals.has(error.code)
-          ? { kind: "error", message: t(`asrTranscription.errors.${error.code}`) }
-          : toastFromError(error, t("contentRating.failed")),
-      );
-      throw error;
-    }
-  });
+  const rating = useContentRating("work", () => api.precheckASRTranscription(work.id, ratingTrack));
+  const refusalReason = (error: unknown) =>
+    error instanceof ApiError && startRefusals.has(error.code) ? t(`asrTranscription.errors.${error.code}`) : undefined;
 
   const filters: TranscribeFilter[] =
     origin === allLyricsLanguages ? ["noLyrics", "all"] : ["noLyrics", "noOrigin", "all"];
@@ -272,11 +265,8 @@ export function TranscriptionPanel({
       }
       setSelected(new Set());
     } catch (error) {
-      toast.notify(
-        error instanceof ApiError && startRefusals.has(error.code)
-          ? { kind: "error", message: t(`asrTranscription.errors.${error.code}`) }
-          : toastFromError(error, t("asrTranscription.startFailed")),
-      );
+      const failure = toastFromError(error, t("asrTranscription.startFailed"));
+      toast.notify({ ...failure, detail: refusalReason(error) ?? failure.detail });
     } finally {
       setSubmitting(null);
     }
@@ -304,7 +294,6 @@ export function TranscriptionPanel({
         await onPublished();
       } else {
         await api.discardASRTranscription(item.id);
-        toast.success(t("asrTranscription.discarded"));
       }
       setPreviewID(null);
     } catch (error) {
@@ -366,7 +355,14 @@ export function TranscriptionPanel({
     <>
       <DialogBody className="space-y-4">
         {demo && <DemoLyricsTaskNotice task="transcription" />}
-        <p className="text-sm text-muted-foreground">{t("asrTranscription.intro")}</p>
+        {servicesError !== null && (
+          <FailureNotice
+            size="line"
+            title={t("asrTranscription.servicesFailed")}
+            error={servicesError}
+            onRetry={() => void loadServices()}
+          />
+        )}
         {noService && (
           <p className="rounded-md border border-warning-border bg-warning-surface px-3 py-2 text-sm text-warning-foreground">
             {t("asrTranscription.noService")}
@@ -398,7 +394,7 @@ export function TranscriptionPanel({
             onCheck={rating.run}
           />
         </div>
-        <ContentRatingResult rating={rating} service={service} />
+        <ContentRatingResult rating={rating} service={service} reason={refusalReason(rating.error)} />
 
         {visible.length === 0 ? (
           <LyricsNote icon={<Check aria-hidden="true" />}>
@@ -472,157 +468,154 @@ export function TranscriptionPanel({
           </div>
         )}
 
-        <section aria-labelledby="asr-transcription-list" className="min-w-0 space-y-2 pt-2">
-          <div className="flex items-center justify-between gap-2">
-            <h4 id="asr-transcription-list" className="flex items-center gap-2 text-sm font-medium">
-              {t("asrTranscription.listTitle")}
-              {transcriptions.length > 0 && (
-                <span className="rounded-full bg-muted px-1.5 py-px text-2xs tabular-nums text-muted-foreground">
-                  {transcriptions.length}
-                </span>
-              )}
-              {awaitingReview > 0 && (
-                <Badge variant="warning" className="px-1.5 py-0 text-2xs">
-                  {t("asrTranscription.awaitingCount", { count: awaitingReview })}
-                </Badge>
-              )}
-            </h4>
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              aria-label={t("asrTranscription.refresh")}
-              title={t("asrTranscription.refresh")}
-              onClick={() => void load()}
-            >
-              <RefreshCw className="h-4 w-4" />
-            </Button>
-          </div>
-          {listState === "loading" ? (
-            <LyricsNote icon={<Loader2 className="animate-spin" aria-hidden="true" />}>
-              {t("asrTranscription.loading")}
-            </LyricsNote>
-          ) : listState === "failed" ? (
-            <p
-              role="alert"
-              className="rounded-lg border border-error-border bg-error-surface px-3 py-2.5 text-sm text-error-foreground"
-            >
-              {t("asrTranscription.loadFailed")}
-            </p>
-          ) : transcriptions.length === 0 ? (
-            <LyricsNote icon={<AudioLines aria-hidden="true" />}>{t("asrTranscription.empty")}</LyricsNote>
-          ) : (
-            <ul className="divide-y overflow-hidden rounded-lg border bg-card">
-              {transcriptions.map((item) => {
-                const reviewable = item.state === "ready" || item.state === "publishing";
-                const busy = busyID === item.id;
-                // The lyrics manager names a track by its file; a track no longer listed keeps the stored title.
-                const title = audioByID.get(item.audioMediaItemId)?.title ?? item.audioTitle;
-                const progress =
-                  activeStates.has(item.state) && item.durationMs > 0
-                    ? Math.min(100, Math.floor((item.progressMs / item.durationMs) * 100))
-                    : null;
-                return (
-                  <li key={item.id} className="px-3 py-2.5 sm:px-4">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <div className="min-w-0 flex-1 basis-56">
-                        <div className="truncate text-sm font-medium">{title}</div>
-                        <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
-                          <Badge variant={stateBadges[item.state]}>{t(`asrTranscription.states.${item.state}`)}</Badge>
-                          <span className="truncate">
-                            {t("asrTranscription.summary", {
-                              service: item.providerName,
-                              model: item.model,
-                              language:
-                                item.audioLanguage === item.language
-                                  ? languageName(item.language)
-                                  : t("asrTranscription.languageDirection", {
-                                      audio: languageName(item.audioLanguage),
-                                      lyrics: languageName(item.language),
-                                    }),
-                            })}
-                          </span>
-                          {progress !== null && <span className="tabular-nums">{progress}%</span>}
+        {(transcriptions.length > 0 || listError !== null) && (
+          <section aria-labelledby="asr-transcription-list" className="min-w-0 space-y-2 pt-2">
+            <div className="flex items-center justify-between gap-2">
+              <h4 id="asr-transcription-list" className="flex items-center gap-2 text-sm font-medium">
+                {t("asrTranscription.listTitle")}
+                {transcriptions.length > 0 && (
+                  <span className="rounded-full bg-muted px-1.5 py-px text-2xs tabular-nums text-muted-foreground">
+                    {transcriptions.length}
+                  </span>
+                )}
+                {awaitingReview > 0 && (
+                  <Badge variant="warning" className="px-1.5 py-0 text-2xs">
+                    {t("asrTranscription.awaitingCount", { count: awaitingReview })}
+                  </Badge>
+                )}
+              </h4>
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                aria-label={t("asrTranscription.refresh")}
+                title={t("asrTranscription.refresh")}
+                onClick={() => void load()}
+              >
+                <RefreshCw className="h-4 w-4" />
+              </Button>
+            </div>
+            {listError !== null && (
+              <FailureNotice
+                size="line"
+                title={t("asrTranscription.loadFailed")}
+                error={listError}
+                onRetry={() => void load()}
+              />
+            )}
+            {transcriptions.length > 0 && (
+              <ul className="divide-y overflow-hidden rounded-lg border bg-card">
+                {transcriptions.map((item) => {
+                  const reviewable = item.state === "ready" || item.state === "publishing";
+                  const busy = busyID === item.id;
+                  // The lyrics manager names a track by its file; a track no longer listed keeps the stored title.
+                  const title = audioByID.get(item.audioMediaItemId)?.title ?? item.audioTitle;
+                  const progress =
+                    activeStates.has(item.state) && item.durationMs > 0
+                      ? Math.min(100, Math.floor((item.progressMs / item.durationMs) * 100))
+                      : null;
+                  return (
+                    <li key={item.id} className="px-3 py-2.5 sm:px-4">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <div className="min-w-0 flex-1 basis-56">
+                          <div className="truncate text-sm font-medium">{title}</div>
+                          <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+                            <Badge variant={stateBadges[item.state]}>
+                              {t(`asrTranscription.states.${item.state}`)}
+                            </Badge>
+                            <span className="truncate">
+                              {t("asrTranscription.summary", {
+                                service: item.providerName,
+                                model: item.model,
+                                language:
+                                  item.audioLanguage === item.language
+                                    ? languageName(item.language)
+                                    : t("asrTranscription.languageDirection", {
+                                        audio: languageName(item.audioLanguage),
+                                        lyrics: languageName(item.language),
+                                      }),
+                              })}
+                            </span>
+                            {progress !== null && <span className="tabular-nums">{progress}%</span>}
+                          </div>
+                          {progress !== null && (
+                            <div className="mt-2 h-1 overflow-hidden rounded-full bg-muted" aria-hidden="true">
+                              <div
+                                className="h-full rounded-full bg-info transition-[width] duration-500"
+                                style={{ width: `${progress}%` }}
+                              />
+                            </div>
+                          )}
                         </div>
-                        {progress !== null && (
-                          <div className="mt-2 h-1 overflow-hidden rounded-full bg-muted" aria-hidden="true">
-                            <div
-                              className="h-full rounded-full bg-info transition-[width] duration-500"
-                              style={{ width: `${progress}%` }}
-                            />
+                        {reviewable && (
+                          <div className="flex shrink-0 flex-wrap items-center gap-1">
+                            {item.state === "ready" && (
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                aria-expanded={previewID === item.id}
+                                aria-label={t("asrTranscription.previewOf", { title })}
+                                onClick={() => setPreviewID((current) => (current === item.id ? null : item.id))}
+                              >
+                                <FileText className="h-4 w-4" />
+                                {t("asrTranscription.preview")}
+                              </Button>
+                            )}
+                            {item.state === "ready" && (
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                disabled={demo || busy}
+                                onClick={() => void act(item, "discard")}
+                              >
+                                <Trash2 className="h-4 w-4" />
+                                {t("asrTranscription.discard")}
+                              </Button>
+                            )}
+                            <Button size="sm" disabled={demo || busy} onClick={() => void act(item, "accept")}>
+                              {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Check className="h-4 w-4" />}
+                              {t("asrTranscription.accept")}
+                            </Button>
                           </div>
                         )}
                       </div>
-                      {reviewable && (
-                        <div className="flex shrink-0 flex-wrap items-center gap-1">
-                          {item.state === "ready" && (
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              aria-expanded={previewID === item.id}
-                              aria-label={t("asrTranscription.previewOf", { title })}
-                              onClick={() => setPreviewID((current) => (current === item.id ? null : item.id))}
-                            >
-                              <FileText className="h-4 w-4" />
-                              {t("asrTranscription.preview")}
-                            </Button>
-                          )}
-                          {item.state === "ready" && (
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              disabled={demo || busy}
-                              onClick={() => void act(item, "discard")}
-                            >
-                              <Trash2 className="h-4 w-4" />
-                              {t("asrTranscription.discard")}
-                            </Button>
-                          )}
-                          <Button size="sm" disabled={demo || busy} onClick={() => void act(item, "accept")}>
-                            {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Check className="h-4 w-4" />}
-                            {t("asrTranscription.accept")}
-                          </Button>
-                        </div>
+                      {item.state === "failed" && (
+                        <p className="mt-1 text-xs text-error-foreground">
+                          {t(
+                            `asrTranscription.failures.${knownFailures.has(item.failureCode ?? "") ? item.failureCode : "unknown"}`,
+                          )}{" "}
+                          {t("asrTranscription.retryHint")}
+                        </p>
                       )}
-                    </div>
-                    {item.state === "failed" && (
-                      <p className="mt-1 text-xs text-error-foreground">
-                        {t(
-                          `asrTranscription.failures.${knownFailures.has(item.failureCode ?? "") ? item.failureCode : "unknown"}`,
-                        )}{" "}
-                        {t("asrTranscription.retryHint")}
-                      </p>
-                    )}
-                    {item.state === "publishing" && (
-                      <p className="mt-1 text-xs text-warning-foreground">{t("asrTranscription.publishingHint")}</p>
-                    )}
-                    {previewID === item.id && (
-                      <LyricsPreview
-                        label={title}
-                        loadKey={`asr:${item.id}`}
-                        load={() =>
-                          demo
-                            ? Promise.resolve(
-                                demoLyricsText(
-                                  audioByID.get(item.audioMediaItemId)?.durationSeconds ?? null,
-                                  (number) => t("asrTranscription.demoCue", { number }),
-                                ),
-                              )
-                            : api.asrTranscriptionText(item.id)
-                        }
-                        durationSeconds={audioByID.get(item.audioMediaItemId)?.durationSeconds ?? null}
-                      />
-                    )}
-                  </li>
-                );
-              })}
-            </ul>
-          )}
-        </section>
+                      {item.state === "publishing" && (
+                        <p className="mt-1 text-xs text-warning-foreground">{t("asrTranscription.publishingHint")}</p>
+                      )}
+                      {previewID === item.id && (
+                        <LyricsPreview
+                          label={title}
+                          loadKey={`asr:${item.id}`}
+                          load={() =>
+                            demo
+                              ? Promise.resolve(
+                                  demoLyricsText(
+                                    audioByID.get(item.audioMediaItemId)?.durationSeconds ?? null,
+                                    (number) => t("asrTranscription.demoCue", { number }),
+                                  ),
+                                )
+                              : api.asrTranscriptionText(item.id)
+                          }
+                          durationSeconds={audioByID.get(item.audioMediaItemId)?.durationSeconds ?? null}
+                        />
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </section>
+        )}
       </DialogBody>
-      <DialogFooter className="justify-between">
-        {selection.length === 0 ? (
-          <span className="mr-auto text-xs text-muted-foreground">{t("asrTranscription.selectHint")}</span>
-        ) : (
+      <DialogFooter>
+        {selection.length > 0 && (
           <div className="mr-auto flex min-w-0 flex-1 flex-wrap items-end gap-2">
             <span className="flex h-[var(--control-height)] items-center text-sm font-medium" role="status">
               {t("asrTranscription.selectedCount", { count: selection.length })}
@@ -651,7 +644,9 @@ export function TranscriptionPanel({
                 ariaLabel={t("asrTranscription.model")}
                 triggerLabel={
                   services === null
-                    ? t("asrTranscription.loading")
+                    ? servicesError === null
+                      ? t("asrTranscription.loading")
+                      : undefined
                     : noService
                       ? t("asrTranscription.noServiceShort")
                       : noModel

@@ -1,4 +1,5 @@
 sample/
+.DS_Store
 
 # CodeGraph
 .codegraph/
@@ -18,6 +19,9 @@ config/*
 !config/remote-sources.example.yml
 
 demo/
+
+# Local-only agent notes.
+/AGENTS.local.md
 
 # Local-only values for the sensitive-change scan.
 .privacy-blocklist

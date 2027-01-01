@@ -6,13 +6,23 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/yexca/kikoto/backend/internal/config"
 	"github.com/yexca/kikoto/backend/internal/workflow"
 )
 
+func demoShowcaseRunCount() int {
+	count := len(demoShowcaseWorkflowCodes) + len(demoShowcaseInstanceWorkflowCodes)
+	for _, example := range demoShowcaseActivityExamples {
+		count += example.repeats
+	}
+	return count
+}
+
 func TestDemoFavoritesRefreshOnlyEligibleLocalAssociations(t *testing.T) {
+	t.Parallel()
 	db := openMigratedTestDB(t)
 	s := NewServer(db, config.Config{Mode: config.ModeDemo})
 	ctx := context.Background()
@@ -82,6 +92,7 @@ func TestDemoFavoritesRefreshOnlyEligibleLocalAssociations(t *testing.T) {
 }
 
 func TestDemoWorkflowAPIShowsOnlyExamples(t *testing.T) {
+	t.Parallel()
 	db := openMigratedTestDB(t)
 	s := NewServer(db, config.Config{Mode: config.ModeDemo})
 	if err := s.BootstrapDemo(context.Background()); err != nil {
@@ -119,7 +130,7 @@ func TestDemoWorkflowAPIShowsOnlyExamples(t *testing.T) {
 	if err := json.Unmarshal(response.Body.Bytes(), &page); err != nil {
 		t.Fatal(err)
 	}
-	wantRuns := len(demoShowcaseWorkflowCodes) + len(demoShowcaseActivityExamples)
+	wantRuns := demoShowcaseRunCount()
 	if page.Total != int64(wantRuns) {
 		t.Fatalf("visible run count = %d, want %d", page.Total, wantRuns)
 	}
@@ -156,8 +167,9 @@ func TestDemoWorkflowAPIShowsOnlyExamples(t *testing.T) {
 		want int64
 	}{
 		{name: "running", want: 1},
-		{name: "attention", want: 3},
-		{name: "history", want: int64(len(demoShowcaseWorkflowCodes))},
+		// Repeated failures of one task need attention once.
+		{name: "attention", want: 4},
+		{name: "history", want: int64(wantRuns - 5)},
 	} {
 		response = httptest.NewRecorder()
 		s.Routes().ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/workflow-runs?view="+view.name, nil))
@@ -182,7 +194,66 @@ func TestDemoWorkflowAPIShowsOnlyExamples(t *testing.T) {
 		WHERE run.trigger_reason = ? AND job.status = 'failed'`, demoShowcaseRunReason).Scan(&failedJobs); err != nil {
 		t.Fatal(err)
 	}
-	if runningJobs != 1 || failedJobs != 3 {
+	if runningJobs != 1 || failedJobs != 6 {
 		t.Fatalf("example job states: running = %d, failed = %d", runningJobs, failedJobs)
+	}
+}
+
+// Demo's Updates and Users tabs show samples, which a restart replaces
+// rather than adds to, and changing a sample user stays refused.
+func TestDemoShowsSampleUpdatesAndUsers(t *testing.T) {
+	t.Parallel()
+	s := newDemoAdmissionServer(t)
+	ctx := context.Background()
+	if err := s.ensureSystemWorkflowDefinitions(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := s.SeedDemoShowcase(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	response := httptest.NewRecorder()
+	s.Routes().ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/notifications/summary", nil))
+	var summary struct {
+		Bell struct {
+			NeedsAction, Running workflow.BellRuns
+			News                 workflow.BellNews
+		} `json:"bell"`
+	}
+	if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &summary) != nil {
+		t.Fatalf("notifications = %d %s", response.Code, response.Body.String())
+	}
+	kinds := map[string]int{}
+	for _, entry := range summary.Bell.NeedsAction.Items {
+		kinds[entry.Run.WorkflowCode+":"+entry.Run.Status]++
+	}
+	for _, item := range summary.Bell.News.Items {
+		kinds[item.Type]++
+	}
+	if summary.Bell.Running.Total == 0 || kinds["remote_work_fetch:failed"] != 1 || kinds["remote_fetch"] != 1 || kinds["subscription_release"] != 1 {
+		t.Fatalf("Demo bell = %v, running = %d", kinds, summary.Bell.Running.Total)
+	}
+
+	response = httptest.NewRecorder()
+	s.Routes().ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/users", nil))
+	var users []struct {
+		ID   int64  `json:"id"`
+		Role string `json:"role"`
+	}
+	if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &users) != nil {
+		t.Fatalf("users = %d %s", response.Code, response.Body.String())
+	}
+	roles := map[string]int{}
+	for _, user := range users {
+		roles[user.Role]++
+	}
+	if len(users) != 1+len(demoSampleUsers) || roles["super_admin"] == 0 || roles["admin"] == 0 {
+		t.Fatalf("Demo users = %+v", users)
+	}
+	response = httptest.NewRecorder()
+	s.Routes().ServeHTTP(response, httptest.NewRequest(http.MethodPatch, "/api/users/"+strconv.FormatInt(demoSampleUsers[0].ID, 10), strings.NewReader(`{"enabled":false}`)))
+	if response.Code != http.StatusForbidden || !strings.Contains(response.Body.String(), `"code":"demo_read_only"`) {
+		t.Fatalf("sample user change = %d %s", response.Code, response.Body.String())
 	}
 }

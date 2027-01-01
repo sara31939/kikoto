@@ -58,6 +58,7 @@ func cardFieldsOf(metadata dlsiteSnapshotMetadata) snapshotCardFields {
 }
 
 func TestDLsiteCardSummaryPreservesSnapshotCardFields(t *testing.T) {
+	t.Parallel()
 	code := testfixture.WorkCode(testfixture.PrefixRJ, 10)
 	originCode := testfixture.WorkCode(testfixture.PrefixRJ, 11)
 	for name, raw := range map[string]string{
@@ -156,6 +157,7 @@ func (fixture snapshotCardTestWorks) rawRows(t *testing.T) []library.RawWork {
 }
 
 func TestLibraryAndVoiceCardsMatchWithAndWithoutSnapshotCardSummary(t *testing.T) {
+	t.Parallel()
 	fixture := newSnapshotCardTestWorks(t)
 	for _, row := range fixture.rawRows(t) {
 		if row.CardSummary != "" || row.Snapshot == "" {
@@ -193,6 +195,7 @@ func TestLibraryAndVoiceCardsMatchWithAndWithoutSnapshotCardSummary(t *testing.T
 }
 
 func TestSnapshotCardSummaryIsInvalidatedWhenSnapshotContentChanges(t *testing.T) {
+	t.Parallel()
 	fixture := newSnapshotCardTestWorks(t)
 	if _, err := fixture.server.backfillSnapshotCardSummaries(context.Background(), 200); err != nil {
 		t.Fatal(err)
@@ -246,6 +249,7 @@ func TestSnapshotCardSummaryIsInvalidatedWhenSnapshotContentChanges(t *testing.T
 }
 
 func TestBackfillSnapshotCardSummariesIsBoundedAndRewritesOutdatedVersions(t *testing.T) {
+	t.Parallel()
 	fixture := newSnapshotCardTestWorks(t)
 	ctx := context.Background()
 	queued := func() int {
@@ -279,8 +283,8 @@ func TestBackfillSnapshotCardSummariesIsBoundedAndRewritesOutdatedVersions(t *te
 	if outdatedRows != 1 {
 		t.Fatalf("rows reading the raw snapshot for an outdated summary = %d, want 1", outdatedRows)
 	}
-	if written, err := fixture.server.backfillSnapshotCardSummaries(ctx, 200); err != nil || written != 1 {
-		t.Fatalf("outdated-version pass = %d, %v; want 1", written, err)
+	if !fixture.server.coordinateWorkflows(ctx, false) {
+		t.Fatal("the first pass did not queue the outdated summaries")
 	}
 	var outdated int
 	if err := fixture.db.QueryRow("SELECT COUNT(*) FROM metadata_snapshot_card_summary WHERE version <> ?", library.SnapshotCardSummaryVersion).Scan(&outdated); err != nil {
@@ -288,5 +292,17 @@ func TestBackfillSnapshotCardSummariesIsBoundedAndRewritesOutdatedVersions(t *te
 	}
 	if outdated != 0 || queued() != 0 {
 		t.Fatalf("after rewrite: %d outdated summaries, %d queued; want none", outdated, queued())
+	}
+
+	// Later passes still summarize what the triggers queue.
+	if _, err := fixture.db.Exec("UPDATE metadata_snapshot SET snapshot_json = json_set(snapshot_json, '$.example', 1)"); err != nil {
+		t.Fatal(err)
+	}
+	if queued() == 0 {
+		t.Fatal("changed snapshots were not queued")
+	}
+	fixture.server.coordinateWorkflows(ctx, true)
+	if queued() != 0 {
+		t.Fatalf("%d changed snapshots still queued after a later pass", queued())
 	}
 }

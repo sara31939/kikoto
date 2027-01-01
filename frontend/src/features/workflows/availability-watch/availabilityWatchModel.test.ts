@@ -1,5 +1,8 @@
+import { readFileSync } from "node:fs";
+
 import { describe, expect, it } from "vitest";
 
+import i18n from "@/i18n";
 import type { AvailabilityWatchTarget } from "@/lib/api";
 import { syntheticWorkCode } from "@/test-support/workCode";
 import {
@@ -9,7 +12,10 @@ import {
   parseWatchCodes,
   sortWatchTargets,
   watchTargetAllows,
+  watchTargetError,
   watchTargetGroup,
+  watchTargetHasFiles,
+  watchTargetKnownCode,
   watchTargetMatches,
 } from "./availabilityWatchModel";
 
@@ -40,6 +46,30 @@ function target(index: number, patch: Partial<AvailabilityWatchTarget> = {}): Av
 
 const available = (index: number, patch: Partial<AvailabilityWatchTarget> = {}) =>
   target(index, { state: "ready", availableSourceId: 1, availableCode: syntheticWorkCode("RJ", index), ...patch });
+
+describe("watchTargetError", () => {
+  it("words each code of the server in the UI language, and keeps the server's text without one", async () => {
+    const source = readFileSync(
+      new URL("../../../../../backend/internal/httpapi/availability_watch_check.go", import.meta.url),
+      "utf8",
+    );
+    const table = source.match(/availabilityWatchErrorCodes = map\[string\]string\{([\s\S]*?)\n\}/u)?.[1] ?? "";
+    const codes = [...table.matchAll(/: +"([a-z_]+)"/gu)].map((match) => match[1]);
+    expect(codes).toContain("source_unavailable");
+    await i18n.changeLanguage("ja");
+    try {
+      for (const lastErrorCode of codes) {
+        expect(watchTargetError({ lastError: "Example server text", lastErrorCode })).not.toBe("Example server text");
+      }
+    } finally {
+      await i18n.changeLanguage("en");
+    }
+    expect(watchTargetError({ lastError: "Example server text" })).toBe("Example server text");
+    expect(watchTargetError({ lastError: "Example server text", lastErrorCode: "example_new_code" })).toBe(
+      "Example server text",
+    );
+  });
+});
 
 describe("watchTargetGroup", () => {
   it("places each target in one group by availability, its runs, and the library", () => {
@@ -92,6 +122,30 @@ describe("watchTargetAllows", () => {
     expect(watchTargetAllows(available(3), "check")).toBe(false);
     expect(watchTargetAllows(target(4, { inLibrary: true }), "check")).toBe(false);
     expect(watchTargetAllows(available(3), "remove")).toBe(true);
+  });
+
+  it("keeps checking an available work whose source has no files, without Track or Fetch", () => {
+    const listed = available(1, { availableHasFiles: false });
+    expect(watchTargetGroup(listed)).toBe("available");
+    expect(watchTargetAllows(listed, "track")).toBe(false);
+    expect(watchTargetAllows(listed, "fetch")).toBe(false);
+    expect(watchTargetAllows(listed, "check")).toBe(true);
+    expect(watchTargetAllows({ ...listed, inLibrary: true }, "check")).toBe(false);
+    // A server that does not say offers files, as every source of it does.
+    expect(watchTargetHasFiles(available(2))).toBe(true);
+  });
+});
+
+describe("watchTargetKnownCode", () => {
+  it("opens the edition found, else the watched code, and nothing without a work", () => {
+    const [watched, found] = [syntheticWorkCode("RJ", 1), syntheticWorkCode("RJ", 2)];
+    const member = (code: string, title: string) => ({ code, title, language: "", canonical: false });
+    const listed = available(1, { availableHasFiles: false, availableCode: found });
+    expect(watchTargetKnownCode(listed)).toBeNull();
+    expect(watchTargetKnownCode({ ...listed, family: [member(watched, "Example"), member(found, "")] })).toBe(watched);
+    expect(watchTargetKnownCode({ ...listed, family: [member(watched, "Example"), member(found, "Example 2")] })).toBe(
+      found,
+    );
   });
 });
 

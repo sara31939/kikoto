@@ -1,6 +1,6 @@
-import { RefreshCw } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
+import { FailureNotice } from "@/components/failure/FailureNotice";
 import type { SourceVisibilityMode } from "@/components/source-visibility/sourceVisibility";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -8,11 +8,11 @@ import type { CompactWorkCardLayout } from "@/components/work-card/CompactWorkCa
 import { workCollectionClassName, workCollectionStyle } from "@/components/work-collection/WorkCollectionLayout";
 import { WorkCollectionLoadingState } from "@/components/work-collection/WorkCollectionLoadingState";
 import { WorkCollectionPagination } from "@/components/work-collection/WorkCollectionPagination";
-import { useDeferredBusy } from "@/hooks/useDeferredBusy";
 import { useMobileNavigationLayout } from "@/hooks/useMobileNavigationLayout";
 import type { ListeningStatus, SourcePresenceItem, Work } from "@/lib/api";
 import type { LibraryColumnSetting } from "@/lib/libraryBrowseState";
 
+import { LibraryDownloadedWorks, useLibraryDownloadedOnly } from "./LibraryDownloadedFilter";
 import { LibraryResultCount } from "./LibraryResultCount";
 import type { LocalLibraryScope } from "./libraryRoutes";
 import { LibraryWorkCard } from "./LibraryWorkCard";
@@ -65,7 +65,7 @@ export function LocalLibraryPanel({
   };
   /** Null until the first page loads. */
   resultCount: number | null;
-  loadError: string;
+  loadError: unknown;
   isLoading: boolean;
   onRetry: () => void;
   /** Score badges are on, but the loaded page could not be scored. */
@@ -95,13 +95,13 @@ export function LocalLibraryPanel({
   // Phones show the page beside the result count in the toolbar instead.
   const mobileNavigationLayout = useMobileNavigationLayout();
   // Until the first page answers, an empty list is not yet known to be empty.
-  // A fast answer replaces the blank directly; placeholders appear only when
-  // the wait is noticeable.
-  const firstPagePending = resultCount === null && !loadError;
-  const showSkeleton = useDeferredBusy(firstPagePending);
+  const failed = loadError !== null;
+  const firstPagePending = resultCount === null && !failed;
+  const downloadedOnly = useLibraryDownloadedOnly();
+  if (downloadedOnly.active) return <LibraryDownloadedWorks />;
   return (
     <div className="space-y-3">
-      {!loadError &&
+      {!failed &&
         !mobileNavigationLayout &&
         (pagination.totalPages > 1 ? (
           <WorkCollectionPagination {...pagination} placement="top" compactMobile compactTop />
@@ -109,26 +109,32 @@ export function LocalLibraryPanel({
           <LibraryResultCount value={resultCount} />
         ))}
       {recommendationBadgesUnavailable && (
-        <div role="status" className="flex items-center justify-between gap-3 text-sm text-muted-foreground">
-          <span>{t("library.recommendationBadgesUnavailable")}</span>
-          <Button variant="outline" size="sm" disabled={isLoading} onClick={onRetry}>
-            {t("common.retry")}
-          </Button>
-        </div>
+        <FailureNotice
+          size="line"
+          kind="temporary"
+          title={t("failure.recommendBadges")}
+          retrying={isLoading}
+          onRetry={onRetry}
+        />
       )}
-      {loadError && <LibraryLoadErrorCard message={loadError} onRetry={onRetry} />}
+      {failed && (
+        <FailureNotice
+          size={works.length === 0 ? "area" : "line"}
+          title={t("library.couldNotLoad")}
+          error={loadError}
+          onRetry={onRetry}
+        />
+      )}
       {works.length === 0 ? (
         firstPagePending ? (
-          showSkeleton && (
-            <WorkCollectionLoadingState
-              count={Math.min(pagination.pageSize, maxSkeletonCards)}
-              mobileColumns={mobileColumns}
-              desktopColumns={desktopColumns}
-              cardLayout={cardLayout}
-            />
-          )
+          <WorkCollectionLoadingState
+            count={Math.min(pagination.pageSize, maxSkeletonCards)}
+            mobileColumns={mobileColumns}
+            desktopColumns={desktopColumns}
+            cardLayout={cardLayout}
+          />
         ) : (
-          !loadError && <EmptyLibraryWorksCard scope={scope} filtered={filtered} onClear={onClearFilters} />
+          !failed && <EmptyLibraryWorksCard scope={scope} filtered={filtered} onClear={onClearFilters} />
         )
       ) : (
         <section
@@ -159,7 +165,7 @@ export function LocalLibraryPanel({
           ))}
         </section>
       )}
-      {!loadError && <WorkCollectionPagination {...pagination} placement="bottom" />}
+      {!failed && <WorkCollectionPagination {...pagination} placement="bottom" />}
     </div>
   );
 }
@@ -183,24 +189,6 @@ function EmptyLibraryWorksCard({
             {t("library.clearSearchAndFilters")}
           </Button>
         )}
-      </CardContent>
-    </Card>
-  );
-}
-
-function LibraryLoadErrorCard({ message, onRetry }: { message: string; onRetry: () => void }) {
-  const { t } = useTranslation();
-  return (
-    <Card className="border-destructive/35">
-      <CardContent className="flex flex-col gap-3 p-5 sm:flex-row sm:items-center sm:justify-between">
-        <div>
-          <div className="text-sm font-semibold text-destructive">{t("library.couldNotLoad")}</div>
-          <div className="mt-1 text-xs text-muted-foreground">{message}</div>
-        </div>
-        <Button variant="outline" size="sm" onClick={onRetry}>
-          <RefreshCw className="h-4 w-4" />
-          {t("common.retry")}
-        </Button>
       </CardContent>
     </Card>
   );

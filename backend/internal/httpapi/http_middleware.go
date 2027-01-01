@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/yexca/kikoto/backend/internal/library"
+	"github.com/yexca/kikoto/backend/internal/storage"
 )
 
 const maxJSONRequestBytes int64 = 1 << 20
@@ -92,15 +93,16 @@ func writeError(w http.ResponseWriter, err error) {
 	// its first-response budget, typically while waiting for a database
 	// connection. Either way the work can be retried.
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-		slog.Warn("http request interrupted", "error", err)
+		logRequestFailure(w, slog.LevelWarn, "http request interrupted", http.StatusServiceUnavailable, err)
 		writeAPIError(w, http.StatusServiceUnavailable, "service_unavailable", "request did not complete in time; please retry", true)
 		return
 	}
-	slog.Error("http request failed", "error", err)
 	if isDatabaseBusyError(err) {
+		logRequestFailure(w, slog.LevelError, "http request failed", http.StatusServiceUnavailable, err)
 		writeAPIError(w, http.StatusServiceUnavailable, "database_busy", "database is busy; please retry", true)
 		return
 	}
+	logRequestFailure(w, slog.LevelError, "http request failed", http.StatusInternalServerError, err)
 	writeAPIError(w, http.StatusInternalServerError, "internal_error", "internal server error", false)
 }
 
@@ -115,7 +117,7 @@ func writeUpstreamError(w http.ResponseWriter, err error) {
 		writeError(w, err)
 		return
 	}
-	slog.Error("upstream request failed", "error", err)
+	logRequestFailure(w, slog.LevelError, "upstream request failed", http.StatusBadGateway, err)
 	writeAPIError(w, http.StatusBadGateway, "upstream_unavailable", "remote source request failed", true)
 }
 
@@ -126,6 +128,21 @@ func writeUpstreamError(w http.ResponseWriter, err error) {
 // a private endpoint, a credential, or upstream detail.
 func writeAPIError(w http.ResponseWriter, status int, code string, message string, retryable bool) {
 	writeAPIErrorDetails(w, status, code, message, retryable, nil)
+}
+
+// writeAPIFailure is writeAPIError for a request that failed on err. The cause
+// goes to the server log only, named by the request, with details as further
+// attributes.
+func writeAPIFailure(w http.ResponseWriter, err error, status int, code string, message string, retryable bool, details ...any) {
+	level, line := slog.LevelError, "http request failed"
+	switch {
+	case errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded):
+		level, line = slog.LevelWarn, "http request interrupted"
+	case status == http.StatusBadGateway:
+		line = "upstream request failed"
+	}
+	logRequestFailure(w, level, line, status, err, details...)
+	writeAPIError(w, status, code, message, retryable)
 }
 
 // writeAPIErrorDetails answers with the shared error shape plus fields that
@@ -166,19 +183,7 @@ func jsonBodyErrorMessage(err error) string {
 }
 
 func isDatabaseBusyError(err error) bool {
-	if err == nil {
-		return false
-	}
-	for current := err; current != nil; current = errors.Unwrap(current) {
-		message := strings.ToLower(current.Error())
-		if strings.Contains(message, "database is locked") ||
-			strings.Contains(message, "database table is locked") ||
-			strings.Contains(message, "database is busy") ||
-			strings.Contains(message, "sqlite_busy") {
-			return true
-		}
-	}
-	return false
+	return storage.IsBusyError(err)
 }
 
 func mustJSON(value any) string {
@@ -231,7 +236,7 @@ func (s *Server) withCORS(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		if !allowed[origin] && !requestOriginMatches(r, origin) && !isMobileAppOrigin(origin) && !(s.cfg.IsDevelopment() && isLoopbackOrigin(origin)) {
+		if !allowed[origin] && !s.requestOriginMatches(r, origin) && !isMobileAppOrigin(origin) && (!s.cfg.IsDevelopment() || !isLoopbackOrigin(origin)) {
 			writeAPIError(w, http.StatusForbidden, "permission_denied", "origin not allowed", false)
 			return
 		}
@@ -240,7 +245,7 @@ func (s *Server) withCORS(next http.Handler) http.Handler {
 		w.Header().Set("Access-Control-Allow-Credentials", "true")
 		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Kikoto-Mobile, X-Kikoto-Metadata-Languages")
 		w.Header().Set("Access-Control-Allow-Methods", "GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS")
-		w.Header().Set("Access-Control-Expose-Headers", "X-Kikoto-Playback-Delivery")
+		w.Header().Set("Access-Control-Expose-Headers", "X-Kikoto-Playback-Delivery, "+requestIDHeader)
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)
 			return
@@ -268,16 +273,33 @@ func isMobileAppOrigin(origin string) bool {
 	}
 }
 
-func requestOriginMatches(r *http.Request, origin string) bool {
+func (s *Server) requestOriginMatches(r *http.Request, origin string) bool {
 	parsed, err := url.Parse(origin)
 	if err != nil || parsed.Host == "" {
 		return false
 	}
-	proto := "http"
+	return strings.EqualFold(parsed.Host, r.Host) && strings.EqualFold(parsed.Scheme, s.requestScheme(r))
+}
+
+// requestScheme is the scheme the browser used to reach Kikoto. Behind a
+// reverse proxy that terminates TLS the connection itself is plain HTTP, so
+// X-Forwarded-Proto is read, but only from a configured trusted proxy and only
+// its nearest value, which that proxy wrote.
+func (s *Server) requestScheme(r *http.Request) string {
 	if r.TLS != nil {
-		proto = "https"
+		return "https"
 	}
-	return strings.EqualFold(parsed.Host, r.Host) && strings.EqualFold(parsed.Scheme, proto)
+	if addr, ok := parseRemoteAddr(r.RemoteAddr); ok && s.isTrustedProxy(addr) {
+		values := r.Header.Values("X-Forwarded-Proto")
+		if len(values) > 0 {
+			hops := strings.Split(values[len(values)-1], ",")
+			switch proto := strings.ToLower(strings.TrimSpace(hops[len(hops)-1])); proto {
+			case "http", "https":
+				return proto
+			}
+		}
+	}
+	return "http"
 }
 
 func isLoopbackOrigin(origin string) bool {

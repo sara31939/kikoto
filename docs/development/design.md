@@ -38,6 +38,14 @@ Current implemented direction:
   - Google MD: Material 3 tones of Google palette colors, Blue as Original
     plus Green, Purple, and Orange: tone 40 with tone 100 text in light mode,
     tone 80 with tone 20 text in dark mode.
+- Custom, offered by every preset: the user picks a hue and the preset makes
+  its accent from it by the same rule its own accents follow, with the
+  preset's saturation, lightness, and text color in each mode. The lightness
+  moves away from the text only as far as the text needs to reach the
+  preset's minimum contrast: 4.5:1, or 3:1 for Apple's system-color
+  brightness. A hue therefore never yields unreadable accent text, and the
+  same hue looks native in each preset. The rules live beside the presets'
+  accents in `frontend/src/app/theme.ts`.
 - Light, dark, and system display modes remain independent from the preset.
 - Persistent mini player.
 
@@ -65,7 +73,14 @@ steps. The design contract includes:
   roles.
 - Primary and secondary action roles.
 - Separate success, warning, info, and error roles, each with a subtle surface,
-  readable foreground, and border treatment.
+  readable foreground, and border treatment. Info marks running work and
+  unsaved edits; it is a strength of the primary color, and its text leans
+  toward the foreground so it stays readable with any accent. A notice that
+  only describes the current view, such as a filter, a past ranking, or an
+  outcome, uses the muted surface and the normal text color. In a list, the
+  row shown in a side panel is tinted and a row with an unsaved edit carries
+  an info band, so a row can show both. Text a model wrote carries a quiet
+  outline mark with a sparkle, never a status color.
 - A destructive action role reserved for irreversible commands. Error feedback
   is not automatically a destructive action.
 - A scrim role that darkens what lies behind a dialog, and the edges of a
@@ -88,10 +103,11 @@ to the token contract before pages use them.
 
 Presets may vary primary actions, selected states, surface tonality, density,
 radius, elevation, typography, icon weight, and motion strength. A non-original
-palette only overrides primary actions, selected states, and focus rings.
-Semantic feedback does not follow the preset or palette: cyan is info, green is
-success, amber is warning, and red is error or destructive intent. Age-rating
-colors remain fixed across presets.
+palette, Custom included, only overrides primary actions, selected states,
+focus rings, and the roles drawn from the primary color: info and the places.
+Info follows the preset and palette through the primary color. The other
+semantic feedback does not: green is success, amber is warning, and red is
+error or destructive intent. Age-rating colors remain fixed across presets.
 
 Interactive controls use one state language across management and listening
 surfaces: visible hover on fine pointers, pressed feedback on every input type,
@@ -228,11 +244,22 @@ panel holds how the results are drawn: the display options, the
 recommendation score switch, and selecting remote works. A wide layout opens
 it as a popover and a phone as a sheet, and a choice leaves it open so several
 can be adjusted. Each setting shows in one place: the sort button names the
-order, and the filter button turns primary with the mark's icon (and on a wide
-layout its name) while a filter is set, so no chip restates either. A new
+order, and the filter button turns primary with the mark's icon and name while a
+filter is set, so no chip restates either. A new
 display setting joins the View panel instead of the toolbar. Favorites and
 the circle and voice actor works toolbars use the same sort control, so an
 order behaves the same on every collection.
+
+Every works toolbar keeps one sequence: search, the order, the filter, the
+page's own controls, and View at the end. Each function keeps one icon on all
+of them, and that icon stands for nothing else in a toolbar:
+
+| Function | Icon |
+| --- | --- |
+| View | Columns with a gear |
+| Filter | Narrowing lines, replaced by the mark's icon while a mark is set |
+| Source visibility | Eye |
+| An operation's run options | Sliders |
 
 The works of a circle or voice actor detail page have a toolbar of at most
 five controls: a circle's Works and Series tabs, the search field, the order,
@@ -295,6 +322,12 @@ Settings, System, and Cleanup pages share the [content column](#app-shell), sect
 field rhythm, and destructive-action placement. No form, table, or section
 defines its own width.
 
+A dialog whose content changes with a choice made inside it, such as a type,
+preset, method, or tab, keeps one height: it opens at a fixed height and its
+body scrolls, so the choice never moves under the pointer and the dialog does
+not jump while it is centered. A dialog that adds a service or source of
+several kinds lists the kinds in a rail beside the form.
+
 A page of operations lists them in sections like settings sections, one row
 each. At rest a row holds only what answers "what is this, does it run on its
 own, how is it, and can I start it": a name, a line naming its automatic
@@ -343,15 +376,52 @@ that their decision needs.
 
 ## Failure and Recovery
 
+Each failure is said once, in one place, and says what failed, why, and what
+to do. What it is decides the place:
+
+| What happened | Where it shows |
+| --- | --- |
+| Content did not load, or a form was refused | In place, with `FailureNotice` |
+| An action finished and the page does not show how | A toast |
+| A lasting condition: no connection, offline mode, maintenance | The one status bar at the top |
+| A background task ended | The notification bell |
+
 - Preserve the app shell and global player when a route or remote panel fails.
-- Render known local metadata before slower media or remote state.
+- Render known local metadata before slower media or remote state. When a
+  refresh fails, keep what is shown and mark only the part that failed.
 - Loading, empty, unavailable, permission, retryable, and terminal failure are
-  distinct states; do not collapse all of them into one toast.
-- A transient toast reports an event. A failure that still blocks the task needs
-  a persistent inline state with a Retry or recovery action.
-- User-facing errors are concise and sanitized; what stays in protected
+  distinct states; do not collapse all of them into one toast or one notice.
+- `FailureNotice` (`frontend/src/components/failure/`) shows every failure in
+  place: a title that names what failed, the reason, and Retry or another way
+  on. `area` stands in for content that did not load; `line` sits beside
+  content that did, or in a form or dialog. It offers Retry only where trying
+  again can help, so not for a missing permission or a missing item. Pages do
+  not build their own error blocks.
+- A failure shown in place raises no toast, and neither does a background
+  refresh that fails.
+- A toast for a failed action comes from `toastFromError(error, action)`: the
+  action that failed is the title, and the reason is the second line. A success
+  whose result the page shows, such as a new row or a changed switch, raises no
+  toast.
+- A failure's toast stays until it is closed. Others leave by themselves, and
+  wait while the pointer or keyboard focus is on them. Raising the same notice
+  again updates the one on screen.
+- A toast's one action sits on its own line under the message, so the message
+  keeps the toast's full width; its action and Dismiss stay 36 px tall.
+- Every toast sits on the popover surface in the normal text color; only its
+  icon and countdown bar take the success, warning, info, or error color.
+- `failureReason` (`frontend/src/lib/failure.ts`) turns an error into its
+  reason, from the stable error code and status. Raw browser messages and the
+  server's own diagnostics never reach the interface; what stays in protected
   diagnostics is listed in
   [Errors, Logs, and Diagnostics](security.md#errors-logs-and-diagnostics).
+- One failed request is not an outage. In the browser, the status bar reports
+  the server unreachable once a public route does not answer either, tries
+  again by itself, and leaves when the server is back. While it shows, no toast
+  or notice repeats the lost connection, and content that the outage kept from
+  loading loads by itself afterwards. The native shells show their own
+  connection, version, and offline bar in the same place, one at a time. An
+  offline storage pool is not an outage and stays with the works it affects.
 
 ## Semantic UI Boundaries
 
@@ -385,19 +455,23 @@ destinations and no administration controls:
 - The account panel behind the avatar opens with a compact profile (the
   handle only where it differs from the name) and closes with one row of About
   and Sign out. One row of three tiles opens For you, Discover, and Insights
-  on every layout. One list sits between them: Quick actions on phones, Tags
-  and Settings on every layout, below the sidebar breakpoint the sidebar's
+  on every layout. One list sits between them: Tags and Settings on every
+  layout, below the sidebar breakpoint the sidebar's
   other pages the bottom navigation does not carry and the Manage group behind
   one entry, Appearance on phones, Language, and the server connection in the
-  native shell.
-- The header shows the page title without a description. Its tray holds Quick
-  actions, Notifications, and Appearance, and the avatar carries no role text.
-- A phone header holds two actions, Notifications and the avatar, so a page
-  title such as the Library source menu keeps its width; Quick actions and
-  Appearance open from the account panel.
+  native shell. An entry with more inside expands in place, one at a time,
+  instead of opening a view that replaces the panel; on a phone the panel is a
+  bottom sheet.
+- The header shows the page title without a description. Its tray holds
+  Notifications and Appearance, and the avatar carries no role text.
+- A phone header holds two shell actions, Notifications and the avatar, so a
+  page title such as the Library source menu keeps its width; a browse page may
+  put its Search before them, as Library, Favorites, Circles, and Voice Actors
+  do. Appearance opens from the account panel.
 - A new destination or shell action joins an existing container (a sidebar
-  group, the account panel, or Quick actions) rather than adding a persistent
-  button, and Quick actions reaches every destination the viewer can open.
+  group or the account panel) rather than adding a persistent button. A
+  maintenance action belongs on the page whose state it repairs, such as
+  stale-run recovery on Needs attention.
 
 A page takes one of two widths, chosen by what it holds:
 
@@ -418,10 +492,10 @@ A page with several views or sections takes one of two forms, and the same form
 looks and works the same on every page:
 
 - The views of a page are tabs along the top: a hairline under the row and a
-  line under the open tab (Discover, Metadata, Workflows, Settings, System,
-  and Cleanup). The page's own controls may share the row at its end. Settings,
-  System, and Cleanup tabs carry an icon beside the name. A row too narrow to name every
-  such tab shows icons and names only the open one, and a row that still does
+  line under the open tab (Discover, Metadata, Workflows, Translation, Tags,
+  Settings, System, and Cleanup). The page's own controls may share the row at
+  its end. Every tab carries an icon beside its name. A row too narrow to name
+  every tab shows icons and names only the open one, and a row that still does
   not fit scrolls sideways.
 - An open-ended set of destinations, such as shelves, is a list beside the
   page, always with a text label (Favorites). Its entries are an icon, a name,
@@ -451,7 +525,8 @@ Desktop:
   sits beside the Directory on wide screens and follows it on narrower ones,
   and it scrolls with the page, so the cards after a long description stay
   reachable. Source info lists the selected source's actions inline at every
-  width.
+  width. Below them, one quiet line names the DLTree sources that list the
+  work and opens what each says; a work none of them lists has no line.
 - The Directory opens on its source tabs, or the name of its only source, with
   the source and name controls at the end of that row; it has no heading or
   summary line of its own. A folder has no Play all: opening a track plays the
@@ -459,9 +534,12 @@ Desktop:
   Only a folder whose first track is a video, which opens in the viewer
   instead, shows a quiet Play folder control in its contents toolbar; the
   Hero's action stays the page's one primary button.
-- The work detail Hero has one primary action: Resume when the work has saved
-  playback, otherwise Play for the folder the Directory opens on. When nothing
-  can play, its place says why instead of showing a disabled button. Mark,
+- The work detail Hero has one primary action: Pause or Resume while the
+  player holds the work, otherwise Resume when the work has saved
+  playback, or Play for the folder the Directory opens on. It is as wide as
+  its longest word in every state, so a change never moves the row, and while
+  the player buffers it turns its icon into a spinner and stays pressable. When
+  nothing can play, its place says why instead of showing a disabled button. Mark,
   your rating, and List are quiet controls beside it, without a border or a
   fill of their own. List keeps that look in and out of a list: beside its
   icon it names the list the work was added to most recently, with `+N` for
@@ -510,16 +588,16 @@ Mobile:
   none. The stat strip follows close below it, without the desktop hairline.
 - Work detail closes the Hero with its actions, on one horizontally
   scrollable row right above the Info and Directory row, after the credits,
-  tags, and stat strip: the primary action, sized to its label, then
-  Mark, your rating, List, and Manage as icons, with List naming its list as
-  on desktop. Each icon keeps a 44px touch area beyond its smaller face. The
-  Info and Directory switch is one slim underline row that ends with the
-  shown source's short name and the directory name toggles as icons; the
-  source opens a popover listing every source by name, then Check sources, so
-  the Directory has no source row of its own and needs no source visibility
-  choices. The Info tab shows the description,
-  Credits, and Source info, which lists the selected source's actions, in the
-  side column's order.
+  tags, and stat strip: the primary action, sized to its words, then
+  Mark, your rating, List, Download in the Android and iOS apps, and Manage
+  as icons, with List naming its list as on desktop. Each icon keeps a 44px
+  touch area beyond its smaller face. The Info and Directory switch is one
+  slim underline row that ends with the shown source's short name and the
+  directory name toggles as icons; the source opens a popover listing every
+  source by name, then Check sources, so the Directory has no source row of
+  its own and needs no source visibility choices. The Info tab shows the
+  description, Credits, and Source info, which lists the selected source's
+  actions, in the side column's order.
 - Circle and voice actor detail keep the summary's order, with the counts and
   the icon action row below the portrait and name. The works toolbar puts a
   circle's tabs on their own row, then one row with the result caption and
@@ -529,24 +607,53 @@ Mobile:
   row, with protocol and port below. Controls remain inside a 320px viewport
   without horizontal scrolling and retain at least 44px touch targets.
 - Viewport-bounded popovers or sheets for filters and source picking.
-- Phone browse toolbars keep search behind a Search icon, since it is used
-  less than the order and filters: Library, Favorites, Circles, Voice Actors,
-  and the works of a circle or voice actor. The icon opens the field above the
-  controls and focuses it; the field stays open while it holds a query,
-  including one restored from history or set by a link, and closing it clears
-  the query so a hidden field never narrows the results.
-- The phone Library puts its source menu and, after it, the result count and
-  page in the app header beside the app icon, so the toolbar is one row: the
-  labeled order with its reshuffle and the Quick mark filter, then Search,
-  Recently played, and View as icons. The order's name truncates
-  before the row overflows a 360px screen. Search conditions are part of the
-  query, so the field stays open while any is set.
-- The phone Circles and Voice Actors lists put the sideways-scrolling view
-  chips and, at the row's end, Search and page size on one row.
-- The phone Favorites shelf puts, below its shelf row, whose selected chip
-  names the open shelf in place of a header: the labeled sort with Search,
-  Filters, and the view utilities at the row's end, then the Quick mark chips
-  in a horizontally scrollable row.
+- The phone browse pages with a search keep it behind a Search icon, since it
+  is used less than the order and filters: Library, Favorites, Circles, Voice
+  Actors, and the works of a circle or voice actor. The icon opens the field
+  and focuses it; the field stays open while it holds a query, including one
+  restored from history or set by a link, and closing it clears the query so a
+  hidden field never narrows the results. The first four hold the icon in the
+  header, which turns into the field, ended by Cancel, while the shell's
+  actions step aside; the works of a circle or voice actor open the field above
+  the controls.
+- The header of a phone browse page reads as the page's title: beside the app
+  icon, the page name in the heading font, or the menu of what is open there
+  (the Library source, the Favorites shelf, the Record folder), then the
+  result count as a bare number, and Search before the shell's actions. The
+  current page shows in the bottom pagination alone. At the top of the page the
+  header has no surface of its own, so it and the toolbar read as one block; an
+  opaque surface returns once results scroll under it.
+- The phone Library toolbar is one frameless row: the labeled order with its
+  direction or reshuffle and the Quick mark filter as text, then Recently
+  played and View as icons. The order's name truncates before the row
+  overflows a 360px screen.
+- While Library's Search holds the header, the source menu and count move to
+  the start of the toolbar row in place of Recently played, so a query can
+  follow the viewer to another source. Search conditions are part of the query,
+  so the field stays open while any is set.
+- The phone Circles and Voice Actors toolbar is one frameless row: the view
+  chips as text, with a fill on the pressed one alone, and page size as an icon
+  at the row's end. The chips scroll sideways, fade at the row's end, and keep
+  the pressed one in view. A search moves the page name and count to the start
+  of the row.
+- The phone Favorites header names the open shelf, or the page for the shelf
+  of every favorite, and opens the shelf menu. The toolbar is one frameless
+  row: the labeled order and Filters as text, then View, whose sheet holds the
+  display options and selection. Filters opens one panel for the listening
+  status, with counts, and the resource, and names what is set in its place.
+  A search moves the shelf menu and count to the start of the row.
+- The phone Record header names the open folder and opens the path to it, from
+  the root down, with Details at the end; names show in full there. In a folder
+  the toolbar is one frameless row: the parent folder as the step up, then
+  Continue watching and the view as icons. The root draws no toolbar: its view
+  icon sits in the header, and Continue watching is a strip on the page.
+- On a phone, what a page repeats from elsewhere, such as Record's Continue
+  watching and Favorites, takes one line that scrolls sideways: small tiles
+  with one-line names, the next one cut at the screen's edge. A group heading
+  is its name and a bare count.
+- What only a pointer's hover reveals needs a resting form on a phone: a Record
+  audio row keeps its play mark in view, so it differs from a file that does
+  not open.
 - Text inputs, textareas, and selects use at least 16px text on coarse
   pointers so iOS WebKit never zooms into a focused control. The viewport keeps
   pinch zoom; fine-pointer layouts keep their compact control text.

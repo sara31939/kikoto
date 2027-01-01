@@ -1,5 +1,5 @@
+import { FailureNotice } from "@/components/failure/FailureNotice";
 import i18n from "@/i18n";
-import { LibraryOfflineNotice } from "@/components/library-offline/LibraryOfflineNotice";
 import { Button } from "@/components/ui/button";
 import { Check, ChevronDown, ChevronsDownUp, ChevronsUpDown, Languages, RefreshCw } from "lucide-react";
 import type { DirectoryRoutingRule, WorkDetail } from "@/lib/api";
@@ -26,6 +26,7 @@ import {
 } from "@/features/work-detail/directory/directoryNames";
 import { useOriginalFileNames } from "@/lib/originalFileNames";
 import { cn } from "@/lib/tailwindClassNames";
+import { deviceKey, localStore } from "@/lib/clientStorage";
 import { IconButton } from "@/components/ui/icon-button";
 import { buttonVariants } from "@/components/ui/button";
 import { createPortal } from "react-dom";
@@ -43,19 +44,10 @@ import {
 } from "@/features/work-detail/source/sourceTabVisibility";
 import { useSourceTabVisibility } from "@/features/work-detail/source/useSourceTabVisibility";
 
-export function DirectoryLoadErrorPanel({ message, onRetry }: { message: string; onRetry?: () => void }) {
+export function DirectoryLoadErrorPanel({ error, onRetry }: { error: unknown; onRetry?: () => void }) {
   return (
-    <div
-      className="min-h-[22rem] rounded-md border border-warning-border bg-warning-surface p-4 text-sm text-warning-foreground"
-      data-testid="directory-load-error"
-    >
-      <div className="font-medium">{i18n.t("libraryDetail.directoryUnavailable")}</div>
-      <p className="mt-1 text-warning-foreground/80">{message}</p>
-      {onRetry && (
-        <Button className="mt-3" variant="outline" size="sm" onClick={onRetry}>
-          <RefreshCw className="h-4 w-4" /> {i18n.t("common.retry")}
-        </Button>
-      )}
+    <div data-testid="directory-load-error">
+      <FailureNotice className="min-h-[22rem]" title={i18n.t("failure.directory")} error={error} onRetry={onRetry} />
     </div>
   );
 }
@@ -85,109 +77,34 @@ export function TrackedUnforkedPanel({
   );
 }
 
-export function LocalSourceStatePanel({
-  status,
-  offline = false,
-  remoteSources,
-  onSelectRemote,
-}: {
-  status: SourceTabInfo["status"];
-  /** The local files are on an offline storage pool rather than missing. */
-  offline?: boolean;
-  remoteSources: RemoteSourceAvailability[];
-  onSelectRemote: (remote: RemoteSourceAvailability) => void;
-}) {
-  const availableSources = remoteSources.filter((remote) => remoteSourceCanBrowse(remote.summary));
-  const fetchButtons = availableSources.map((remote) => (
-    <Button key={remote.source.id} variant="outline" size="sm" onClick={() => onSelectRemote(remote)}>
-      {i18n.t("detailActions.fetch")} {remote.source.displayName}
-    </Button>
-  ));
-  if (offline) {
-    return (
-      <div className="space-y-3">
-        <LibraryOfflineNotice />
-        {fetchButtons.length > 0 && <div className="flex flex-wrap gap-2">{fetchButtons}</div>}
-      </div>
-    );
-  }
-  return (
-    <div
-      className={`rounded-md border p-4 text-sm ${status === "unavailable" ? "border-error-border bg-error-surface text-error-foreground" : "border-warning-border bg-warning-surface text-warning-foreground"}`}
-    >
-      <div className="font-medium">{i18n.t("libraryDetail.localFilesUnavailable")}</div>
-      <div className="mt-3 flex flex-wrap gap-2">
-        {fetchButtons.length > 0 ? (
-          fetchButtons
-        ) : (
-          <Badge variant={status === "unavailable" ? "error" : "warning"}>
-            {status === "unavailable" ? i18n.t("detailActions.sourceUnavailable") : i18n.t("sources.title")}
-          </Badge>
-        )}
-      </div>
-    </div>
-  );
-}
-
 export function RemoteSourceStatePanel({ remote }: { remote: RemoteSourceAvailability }) {
-  const status = remoteSourceTabStatus(remote.summary);
-  return (
-    <div
-      className={`rounded-md border p-4 text-sm ${status.status === "unavailable" ? "border-error-border bg-error-surface text-error-foreground" : "border-warning-border bg-warning-surface text-warning-foreground"}`}
-    >
-      <div className="font-medium">
-        {remote.source.displayName} · {status.statusLabel}
-      </div>
-      {remote.summary.error && <div className="mt-1 text-xs opacity-80">{remote.summary.error}</div>}
-    </div>
-  );
-}
-
-export function NoSourceDirectoryPanel({
-  checking,
-  checkedAt,
-  remoteSources,
-  description,
-  onRefresh,
-}: {
-  checking: boolean;
-  checkedAt: string;
-  remoteSources: RemoteSourceAvailability[];
-  description?: string;
-  /** Asks the remote sources again; absent where none can have the work. */
-  onRefresh?: () => void;
-}) {
-  const availableSources = remoteSources.filter((remote) => remoteSourceCanBrowse(remote.summary));
-  return (
-    <div className="rounded-md border border-warning-border bg-warning-surface p-4 text-sm text-warning-foreground">
-      <div className="font-medium">{i18n.t("libraryDetail.noSourceLinked")}</div>
-      <p className="mt-1 text-warning-foreground/80">
-        {description ?? i18n.t("libraryDetail.noSourceDirectoryDescription")}
-      </p>
-      {availableSources.length > 0 && (
-        <div className="mt-3 flex flex-wrap gap-2">
-          {availableSources.map((remote) => (
-            <Badge key={remote.source.id} variant="outline">
-              {i18n.t("libraryDetail.sourceAvailable", { source: remote.source.displayName })}
-            </Badge>
-          ))}
+  const source = remote.source.displayName;
+  switch (remote.summary.status) {
+    case "error":
+      return (
+        <FailureNotice
+          kind="temporary"
+          title={i18n.t("failure.sourceCheck", { source })}
+          reason={i18n.t("failure.upstream")}
+        />
+      );
+    case "not_found":
+      return <FailureNotice kind="missing" title={i18n.t("failure.sourceLacksWork", { source })} />;
+    case "disabled":
+      return (
+        <FailureNotice
+          kind="missing"
+          title={i18n.t("failure.sourceDisabled", { source })}
+          reason={i18n.t("library.remoteSourceDisabledDescription")}
+        />
+      );
+    default:
+      return (
+        <div className="rounded-md border border-warning-border bg-warning-surface p-4 text-sm font-medium text-warning-foreground">
+          {source} · {remoteSourceTabStatus(i18n.t, remote.summary).statusLabel}
         </div>
-      )}
-      {onRefresh && (
-        <div className="mt-3 flex flex-wrap items-center gap-2">
-          <Button variant="outline" size="sm" onClick={onRefresh} disabled={checking}>
-            <RefreshCw className={`h-4 w-4 ${checking ? "animate-spin" : ""}`} />
-            {i18n.t("libraryDetail.refreshSources")}
-          </Button>
-          {!checking && checkedAt && (
-            <span className="text-xs text-warning-foreground/80">
-              {i18n.t("libraryDetail.checkedAt", { time: formatDateTime(checkedAt) })}
-            </span>
-          )}
-        </div>
-      )}
-    </div>
-  );
+      );
+  }
 }
 
 function SourceDirectoryContent({
@@ -212,7 +129,7 @@ function SourceDirectoryContent({
   currentLocationId: number | null;
   currentPlaybackKey: string | null;
   emptyLabel: string;
-  onPlayFolder?: (tracks: TreeTrack[], locationId: number) => void;
+  onPlayFolder?: (tracks: TreeTrack[], locationId: number, startPositionSeconds?: number) => void;
   onPlayNext?: (track: TreeTrack) => void;
   onAppendQueue?: (track: TreeTrack) => void;
   onPreview?: (request: FilePreviewRequest) => void;
@@ -283,24 +200,15 @@ function FullNamesToggle({ full, onToggle }: { full: boolean; onToggle: () => vo
   );
 }
 
-const fullNamesStorageKey = "kikoto:work-directory-full-names";
+const fullNamesStorageKey = deviceKey("kikoto:work-directory-full-names");
 
 /** Whether this device shows long directory names in full; the choice stays on this device. */
 function useFullDirectoryNames() {
-  const [full, setFull] = useState(() => {
-    try {
-      return localStorage.getItem(fullNamesStorageKey) === "true";
-    } catch {
-      return false;
-    }
-  });
+  const [full, setFull] = useState(() => localStore.read(fullNamesStorageKey) === "true");
   const toggle = () =>
     setFull((current) => {
-      try {
-        localStorage.setItem(fullNamesStorageKey, String(!current));
-      } catch {
-        // The choice still applies to this page view.
-      }
+      // Without storage the choice still applies to this page view.
+      localStore.write(fullNamesStorageKey, String(!current));
       return !current;
     });
   return [full, toggle] as const;
@@ -360,7 +268,7 @@ export function SourceDirectoryPanel({
   selectionModal?: ReactNode;
   loadingMessage?: string;
   emptyState?: ReactNode;
-  onPlayFolder?: (tracks: TreeTrack[], locationId: number) => void;
+  onPlayFolder?: (tracks: TreeTrack[], locationId: number, startPositionSeconds?: number) => void;
   onPlayNext?: (track: TreeTrack) => void;
   onAppendQueue?: (track: TreeTrack) => void;
   onPreview?: (request: FilePreviewRequest) => void;
@@ -794,10 +702,6 @@ function SourcePickerOption({
   );
 }
 
-export function DirectoryMessage({ message }: { message: string }) {
-  return <div className="mb-4 rounded-md border bg-background px-3 py-2 text-sm text-muted-foreground">{message}</div>;
-}
-
 /**
  * Tells a library manager that a work's files lie in several local folders or
  * editions, and opens the tools that bring them into one.
@@ -858,7 +762,10 @@ export function DirectoryOperationBanner({
       <div>
         <div className="font-medium">{i18n.t("libraryDetail.fileOperationInProgress")}</div>
         <div className="text-xs text-muted-foreground">
-          Workflow #{runId} · {status}
+          {i18n.t("libraryDetail.fileOperationRun", {
+            runId,
+            status: i18n.t(`workflowActivity.status.${status}`, status),
+          })}
         </div>
       </div>
       <Button size="sm" variant="outline" onClick={onOpen}>

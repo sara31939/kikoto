@@ -12,16 +12,20 @@ import {
   X,
 } from "lucide-react";
 
+import { FailureNotice } from "@/components/failure/FailureNotice";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import { segmentedItemClassName, segmentedListClassName } from "@/components/ui/segmented";
+import { Skeleton } from "@/components/ui/skeleton";
 import { type ImageZoom, ZoomableImage } from "@/components/zoomable-image";
 import { countTextLines, formatLyricsTime, lyricsView } from "@/features/work-detail/dialogs/textPreviewModel";
 import { WorkVideoPlayer } from "@/features/work-detail/media/WorkVideoPlayer";
 import type { VideoSubtitle } from "@/player/video/videoSubtitles";
 import { formatBytes } from "@/features/work-detail/media/mediaTreeModel";
+import { isWholeImagePreview } from "@/features/work-detail/media/workImageURLs";
+import { useThumbnailRetry } from "@/features/work-detail/media/useThumbnailRetry";
 import i18n from "@/i18n";
-import { ApiError, TextTooLargeError, api, assetURL, type TimedLyricsResult } from "@/lib/api";
+import { TextTooLargeError, api, assetURL, type TimedLyricsResult } from "@/lib/api";
 import { copyText } from "@/lib/clipboard";
 import { startLoad } from "@/lib/effectScope";
 import { cn } from "@/lib/tailwindClassNames";
@@ -37,11 +41,16 @@ export type FilePreviewState =
       kind: "image";
       url: string;
       canSetCover: boolean;
-      /** Local and cached images may load as filmstrip thumbnails; remote ones load only when shown. */
-      thumbnail?: boolean;
+      /** A local or cached image's server-made tile for the filmstrip; remote images load only when shown. */
+      thumbnailUrl?: string;
+      /** A local or cached image's screen-sized preview, shown until zooming in loads `url`. */
+      previewUrl?: string;
     })
   | (FilePreviewBase & {
       kind: "video";
+      /** The file's name without its extension, and the folder it is in. */
+      name: string;
+      folder: string;
       url: string;
       durationSeconds: number | null;
       canTranscode: boolean;
@@ -50,8 +59,15 @@ export type FilePreviewState =
     })
   | (FilePreviewBase & { kind: "text"; url?: string });
 
+/** Plays the sound of the videos among a request's files, in the global player with the folder as its queue. */
+export type VideoListening = {
+  /** The videos that have a sound to play. */
+  locationIds: ReadonlySet<number>;
+  play: (locationId: number, startPositionSeconds: number) => void;
+};
+
 /** A file to show and the sibling files the viewer can step through. */
-export type FilePreviewRequest = { items: FilePreviewState[]; index: number };
+export type FilePreviewRequest = { items: FilePreviewState[]; index: number; listening?: VideoListening };
 
 function samePreview(left: FilePreviewState, right: FilePreviewState) {
   return left.kind === right.kind && left.locationId === right.locationId && left.title === right.title;
@@ -160,30 +176,34 @@ export function FilePreviewDialog({
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [step, videoOpen]);
 
-  // Neighboring local images load ahead so stepping through a gallery feels immediate.
+  // Neighboring local images load ahead, as the previews the stage shows first,
+  // so stepping through a gallery feels immediate.
   useEffect(() => {
     for (const neighbor of [items[current - 1], items[current + 1]]) {
-      if (neighbor?.kind === "image" && neighbor.thumbnail) new Image().src = assetURL(neighbor.url);
+      if (neighbor?.kind !== "image" || !neighbor.thumbnailUrl) continue;
+      const image = new Image();
+      image.decoding = "async";
+      image.src = assetURL(neighbor.previewUrl || neighbor.url);
     }
   }, [current, items]);
 
   if (!preview) return null;
   if (preview.kind === "video") {
     const videos = items.filter((item) => item.kind === "video");
-    const position = Math.max(
-      videos.findIndex((item) => samePreview(item, preview)),
-      0,
-    );
-    const stepTo = (target: FilePreviewState | undefined) =>
-      target ? () => setIndex(items.findIndex((item) => samePreview(item, target))) : null;
+    const { listening } = request;
     return (
       <WorkVideoPlayer
-        key={`${preview.locationId}:${preview.url}`}
-        video={preview}
-        index={position}
-        total={Math.max(videos.length, 1)}
-        onPrevious={stepTo(videos[position - 1])}
-        onNext={stepTo(videos[position + 1])}
+        videos={videos}
+        index={videos.findIndex((item) => samePreview(item, preview))}
+        onSelect={(position) => setIndex(items.findIndex((item) => samePreview(item, videos[position])))}
+        onListen={
+          listening?.locationIds.has(preview.locationId)
+            ? (position) => {
+                onClose();
+                listening.play(preview.locationId, position);
+              }
+            : undefined
+        }
         onClose={onClose}
       />
     );
@@ -385,18 +405,27 @@ function ImageStage({
   onDetails: (details: string) => void;
 }) {
   const [status, setStatus] = useState<"loading" | "ready" | "error">("loading");
+  // A preview the server cannot make falls back to the image itself.
+  const [previewFailed, setPreviewFailed] = useState(false);
+  const showsPreview = Boolean(preview.previewUrl) && !previewFailed;
+  // The server answered the preview with the image itself, so zooming has nothing larger to load.
+  const [previewWhole, setPreviewWhole] = useState(false);
 
   const arrowClassName =
     "absolute top-1/2 hidden h-11 w-11 -translate-y-1/2 place-items-center rounded-full bg-background/60 text-foreground backdrop-blur transition-colors hover:bg-background/85 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:grid";
   return (
     <div className="dark relative flex min-h-0 flex-1 bg-black text-foreground">
       {status === "error" ? (
-        <div className="grid flex-1 place-items-center px-6 text-center text-sm text-muted-foreground" role="alert">
-          {i18n.t("libraryDetail.imageLoadFailed")}
-        </div>
+        <FailureNotice
+          className="flex-1 border-0 bg-transparent"
+          title={i18n.t("libraryDetail.imageLoadFailed")}
+          onRetry={() => setStatus("loading")}
+        />
       ) : (
         <ZoomableImage
-          src={assetURL(preview.url)}
+          key={showsPreview ? "preview" : "full"}
+          src={assetURL(showsPreview ? preview.previewUrl! : preview.url)}
+          detailSrc={showsPreview && !previewWhole ? assetURL(preview.url) : undefined}
           alt={preview.title}
           zoom={zoom}
           onZoomChange={onZoomChange}
@@ -404,13 +433,18 @@ function ImageStage({
           className="flex-1"
           fitClassName="p-2 sm:p-6"
           imageClassName={cn("transition-opacity duration-200", status === "ready" ? "opacity-100" : "opacity-0")}
-          onLoad={(image) => {
+          onLoad={(image, full) => {
             setStatus("ready");
-            onDetails(
-              i18n.t("libraryDetail.imageDimensions", { width: image.naturalWidth, height: image.naturalHeight }),
-            );
+            // A preview's dimensions are not the image's, unless the server sent the image itself.
+            const whole = full || isWholeImagePreview(image.naturalWidth, image.naturalHeight);
+            if (!full && whole) setPreviewWhole(true);
+            if (whole) {
+              onDetails(
+                i18n.t("libraryDetail.imageDimensions", { width: image.naturalWidth, height: image.naturalHeight }),
+              );
+            }
           }}
-          onError={() => setStatus("error")}
+          onError={() => (showsPreview ? setPreviewFailed(true) : setStatus("error"))}
         />
       )}
       {status === "loading" && (
@@ -462,7 +496,7 @@ function Filmstrip({
     <div className="app-scrollbar flex shrink-0 gap-1.5 overflow-x-auto overflow-y-hidden border-t bg-card px-3 pb-[max(0.5rem,var(--safe-area-bottom))] pt-2">
       {images.map((image) => {
         const selected = samePreview(image, current);
-        const thumbnail = image.kind === "image" && image.thumbnail ? image.url : "";
+        const thumbnail = image.kind === "image" ? (image.thumbnailUrl ?? "") : "";
         return (
           <button
             key={`${image.locationId}:${image.title}`}
@@ -477,19 +511,7 @@ function Filmstrip({
             title={image.title}
             onClick={() => onSelect(image)}
           >
-            {thumbnail ? (
-              <img
-                src={assetURL(thumbnail)}
-                alt=""
-                loading="lazy"
-                decoding="async"
-                className="h-full w-full object-cover"
-              />
-            ) : (
-              <span className="grid h-full w-full place-items-center text-muted-foreground">
-                <ImageIcon className="h-4 w-4" />
-              </span>
-            )}
+            <FilmstripThumbnail url={thumbnail} />
           </button>
         );
       })}
@@ -497,13 +519,25 @@ function Filmstrip({
   );
 }
 
-/** A text URL's failure as the viewer names it: the HTTP status or the size bound. */
-function textPreviewURLError(error: unknown) {
-  if (error instanceof ApiError) {
-    return new Error(i18n.t("libraryDetail.textPreviewHttpError", { status: error.status }));
+function FilmstripThumbnail({ url }: { url: string }) {
+  const thumbnail = useThumbnailRetry(url);
+  if (!thumbnail.src) {
+    return (
+      <span className="grid h-full w-full place-items-center text-muted-foreground">
+        <ImageIcon className="h-4 w-4" />
+      </span>
+    );
   }
-  if (error instanceof TextTooLargeError) return new Error(i18n.t("libraryDetail.textFileTooLarge"));
-  return error;
+  return (
+    <img
+      src={assetURL(thumbnail.src)}
+      alt=""
+      loading="lazy"
+      decoding="async"
+      className="h-full w-full object-cover"
+      onError={thumbnail.onError}
+    />
+  );
 }
 
 function TextReader({
@@ -516,36 +550,35 @@ function TextReader({
   onContent: (content: string | null) => void;
 }) {
   const [text, setText] = useState<string | null>(null);
-  const [error, setError] = useState("");
+  const [error, setError] = useState<unknown>(null);
+  const [attempt, setAttempt] = useState(0);
   const [view, setView] = useState<"lyrics" | "raw">("lyrics");
   const [timedLyrics, setTimedLyrics] = useState<TimedLyricsResult | null>(null);
   const lyrics = useMemo(() => lyricsView(timedLyrics), [timedLyrics]);
 
-  useEffect(
-    () =>
-      startLoad(
-        async (signal) => {
-          const content = preview.url
-            ? await api.getTextPreview(preview.url, signal).catch((error: unknown) => {
-                throw textPreviewURLError(error);
-              })
-            : (await api.getMediaText(preview.locationId, signal)).content;
-          // The server reads the text as timed lyrics; a failed read leaves it plain text.
-          const timed = await api.parseLyrics(content, signal).catch(() => null);
-          return { content, timed };
+  useEffect(() => {
+    setError(null);
+    return startLoad(
+      async (signal) => {
+        const content = preview.url
+          ? await api.getTextPreview(preview.url, signal)
+          : (await api.getMediaText(preview.locationId, signal)).content;
+        // The server reads the text as timed lyrics; a failed read leaves it plain text.
+        const timed = await api.parseLyrics(content, signal).catch(() => null);
+        return { content, timed };
+      },
+      {
+        onSuccess: (result) => {
+          setTimedLyrics(result.timed);
+          setText(result.content);
+          onContent(result.content);
+          onDetails(i18n.t("libraryDetail.lineCount", { count: countTextLines(result.content) }));
         },
-        {
-          onSuccess: (result) => {
-            setTimedLyrics(result.timed);
-            setText(result.content);
-            onContent(result.content);
-            onDetails(i18n.t("libraryDetail.lineCount", { count: countTextLines(result.content) }));
-          },
-          onError: (err) => setError(err instanceof Error ? err.message : i18n.t("libraryDetail.textPreviewFailed")),
-        },
-      ),
-    [onContent, onDetails, preview],
-  );
+        onError: setError,
+      },
+    );
+  }, [attempt, onContent, onDetails, preview]);
+  const tooLarge = error instanceof TextTooLargeError;
 
   const showLyrics = lyrics !== null && view === "lyrics";
   return (
@@ -573,10 +606,13 @@ function TextReader({
         </div>
       )}
       <div className="mx-auto w-full max-w-3xl px-5 py-6 sm:px-8">
-        {error ? (
-          <div className="text-sm text-muted-foreground" role="alert">
-            {error}
-          </div>
+        {error !== null ? (
+          <FailureNotice
+            title={i18n.t("libraryDetail.textPreviewFailed")}
+            error={error}
+            reason={tooLarge ? i18n.t("libraryDetail.textFileTooLarge") : undefined}
+            onRetry={tooLarge ? undefined : () => setAttempt((value) => value + 1)}
+          />
         ) : text === null ? (
           <TextPreviewSkeleton />
         ) : showLyrics ? (
@@ -619,14 +655,14 @@ function TextReader({
 
 function TextPreviewSkeleton() {
   return (
-    <div className="space-y-3" aria-label={i18n.t("libraryDetail.loadingTextPreview")}>
-      <div className="h-4 w-40 animate-pulse rounded bg-muted" />
+    <div className="skeleton-reveal space-y-3" aria-label={i18n.t("libraryDetail.loadingTextPreview")}>
+      <Skeleton className="h-4 w-40" />
       <div className="space-y-2">
-        <div className="h-4 w-full animate-pulse rounded bg-muted" />
-        <div className="h-4 w-11/12 animate-pulse rounded bg-muted" />
-        <div className="h-4 w-4/5 animate-pulse rounded bg-muted" />
-        <div className="h-4 w-10/12 animate-pulse rounded bg-muted" />
-        <div className="h-4 w-2/3 animate-pulse rounded bg-muted" />
+        <Skeleton className="h-4 w-full" />
+        <Skeleton className="h-4 w-11/12" />
+        <Skeleton className="h-4 w-4/5" />
+        <Skeleton className="h-4 w-10/12" />
+        <Skeleton className="h-4 w-2/3" />
       </div>
     </div>
   );

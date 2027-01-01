@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
-	"sort"
 	"strings"
 	"time"
 )
@@ -244,20 +243,6 @@ func presetWorkflowSpecByCode(code string) (presetWorkflowSpec, bool) {
 	return presetWorkflowSpec{}, false
 }
 
-func isPresetWorkflowCode(code string) bool {
-	_, ok := presetWorkflowSpecByCode(code)
-	return ok
-}
-
-func presetWorkflowCodes() []string {
-	codes := make([]string, 0, len(presetWorkflowSpecs))
-	for _, spec := range presetWorkflowSpecs {
-		codes = append(codes, spec.Code)
-	}
-	sort.Strings(codes)
-	return codes
-}
-
 func presetSystemWorkflowSpecs() []systemWorkflowSpec {
 	result := make([]systemWorkflowSpec, 0, len(presetWorkflowSpecs))
 	for _, spec := range presetWorkflowSpecs {
@@ -389,7 +374,7 @@ func (s *Server) validatePresetWorkflowSource(ctx context.Context, sourceID int6
 	if err != nil {
 		return err
 	}
-	if !source.Enabled || !isKikoeruSourceType(source.SourceType) {
+	if !source.Enabled || !sourceHasCatalog(source.SourceType) {
 		return fmt.Errorf("source is not an enabled compatible remote source")
 	}
 	return nil

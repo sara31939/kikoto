@@ -1,6 +1,6 @@
-.PHONY: backend-format backend-lint backend-lint-full backend-verify backend-vuln backend-test backend-test-container backend-coverage backend-vet backend-race backend-build backend-run frontend-install frontend-dev frontend-build frontend-coverage frontend-format frontend-lint frontend-docs frontend-i18n frontend-audit frontend-audit-signatures dependency-audit frontend-playwright-install frontend-e2e-smoke frontend-e2e android-sync android-test android-build ios-sync ios-build docker-build docker-up docker-down docker-status docker-logs smoke smoke-api smoke-up smoke-down smoke-status smoke-logs sensitive-check sensitive-check-test privacy-check ci-style ci-backend ci-frontend ci-local ci
+.PHONY: backend-format backend-lint backend-verify backend-vuln backend-test backend-test-container backend-coverage backend-vet backend-race backend-build backend-run frontend-install frontend-dev frontend-build frontend-coverage frontend-format frontend-lint frontend-docs frontend-i18n frontend-audit frontend-audit-signatures dependency-audit frontend-playwright-install frontend-e2e-smoke frontend-e2e android-sync android-test android-build ios-sync ios-test ios-build docker-build docker-up docker-down docker-status docker-logs smoke smoke-api smoke-up smoke-down smoke-status smoke-logs sensitive-check sensitive-check-test privacy-check ci-style ci-backend ci-frontend ci-local ci
 .PHONY: ci-plan ci-plan-test ci-results ci-backend-static ci-backend-coverage ci-backend-race ci-production production-smoke production-e2e
-.PHONY: backend-race-shard backend-race-durations go-test-shard-test
+.PHONY: backend-race-shard backend-race-parallel backend-race-durations go-test-shard-test
 .PHONY: frontend-e2e-container frontend-e2e-linux playwright-image-check
 .PHONY: pr-description-check pr-description-test
 .PHONY: actionlint ci-metrics ci-metrics-test
@@ -11,9 +11,21 @@ DOCKER_BUILD ?= $(DOCKER) build
 DOCKER_BUILD_ARGS ?=
 E2E_ARGS ?=
 RACE_SHARD ?= 1/1
+# The slices of make backend-race-parallel, the race slice count of CI.
+RACE_SLICES ?= 6
+# Packages each of those slices tests at once. Every package links a race test
+# binary, so the slices together keep about RACE_SLICES times this many alive.
+RACE_SLICE_PARALLELISM ?= 2
+# Parallel tests each of those packages runs at once, the default of a 4-CPU CI
+# runner. Media tests spawn ffprobe under a 5 s probe timeout, which more
+# concurrent tests across every slice can starve.
+RACE_TEST_PARALLELISM ?= 4
 RACE_EVENTS ?=
 RACE_RUN ?=
 RECOMMENDATION_PERF_ARGS ?=
+MUTATION_PACKAGES ?=
+MUTATION_BASE ?=
+MUTATION_SECONDS ?= 60
 GOLANGCI_LINT_VERSION ?= v2.13.1
 GOLANGCI_LINT_TIMEOUT ?= 5m
 GOLANGCI_LINT_PACKAGE := github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION)
@@ -23,10 +35,10 @@ NPX ?= npx
 NODE ?= node
 DOCKER ?= docker
 DOCKER_IMAGE ?= kikoto:dev
-GO_IMAGE ?= golang:1.26.12@sha256:32e4116251cf38ec753a68834050bf4c973d3fd6678ffc02a0d932d1bcd4b0f3
+GO_IMAGE ?= golang:1.26.12@sha256:805f66418d40714e1e2d270cf9f67d6e5e058bb059f0a39d3e51e924b27e33a8
 # Its tag follows @playwright/test in frontend/package-lock.json; make
 # playwright-image-check enforces that.
-PLAYWRIGHT_IMAGE ?= mcr.microsoft.com/playwright:v1.65.1-noble@sha256:1507cbfc550a63a6b7396791ca4f00df17beb56342d2447b3f106c306f525579
+PLAYWRIGHT_IMAGE ?= mcr.microsoft.com/playwright:v1.66.1-noble@sha256:6e51ecafc37cbc4a35e851b5610767561f89e7f0de7d2e91032b74a24f854199
 # Keep build contexts, .env lookup, mounts, and the project name rooted here.
 DOCKER_COMPOSE_DEV = $(DOCKER) compose --project-directory "$(CURDIR)" -f deploy/compose/dev.yml
 SMOKE_COMPOSE_PROJECT := kikoto-smoke
@@ -99,21 +111,14 @@ endif
 GOTOOLCHAIN ?= $(GO_MOD_TOOLCHAIN)
 export GOTOOLCHAIN
 
-ifeq ($(CI),true)
-GOLANGCI_LINT_BASE ?= HEAD^
-else
-GOLANGCI_LINT_BASE ?= HEAD
-endif
-
 backend-format:
 	cd backend && $(GO) run ../scripts/check-go-format.go . ../scripts
 
+# The whole backend is linted, and every issue is listed rather than the first
+# few of each kind.
 backend-lint:
 	cd backend && $(GO) run ../scripts/check-go-dropped-errors.go .
-	cd backend && $(GO) run $(GOLANGCI_LINT_PACKAGE) run --config=$(GOLANGCI_LINT_CONFIG) --new-from-rev=$(GOLANGCI_LINT_BASE) --timeout=$(GOLANGCI_LINT_TIMEOUT) --color=never ./...
-
-backend-lint-full:
-	cd backend && $(GO) run $(GOLANGCI_LINT_PACKAGE) run --config=$(GOLANGCI_LINT_CONFIG) --timeout=$(GOLANGCI_LINT_TIMEOUT) --color=never ./...
+	cd backend && $(GO) run $(GOLANGCI_LINT_PACKAGE) run --config=$(GOLANGCI_LINT_CONFIG) --max-issues-per-linter=0 --max-same-issues=0 --timeout=$(GOLANGCI_LINT_TIMEOUT) --color=never ./...
 
 backend-verify:
 	cd backend && $(GO) mod verify
@@ -138,7 +143,7 @@ playback-performance: frontend-build
 	$(NODE) scripts/run-browse-performance.mjs playback
 
 backend-test-container:
-	$(DOCKER) run --rm -v "$(CURDIR)/backend:/src" -w /src $(GO_IMAGE) $(GO) test ./...
+	$(DOCKER) run --rm -v "$(CURDIR):/src" -w /src/backend $(GO_IMAGE) $(GO) test ./...
 
 backend-coverage:
 	cd backend && $(GO) test -count=1 -covermode atomic -coverpkg ./... -coverprofile coverage.out ./...
@@ -191,6 +196,25 @@ frontend-i18n:
 duplicate-helper-check:
 	$(NODE) --test scripts/check-duplicate-helpers.test.mjs
 	$(NODE) scripts/check-duplicate-helpers.mjs
+
+# The app-local Capacitor plugins of both shells and the web app against
+# contract/native-plugins.json.
+.PHONY: native-plugins-check
+native-plugins-check:
+	$(NODE) --test scripts/check-native-plugins.test.mjs
+	$(NODE) scripts/check-native-plugins.mjs
+
+.PHONY: file-size-ratchet file-size-ratchet-lower
+
+# Production source files stay under 800 lines unless the baseline records
+# them, and a recorded file may only shrink. The lower target records smaller
+# sizes and drops files that fell under the limit.
+file-size-ratchet:
+	$(NODE) --test scripts/check-file-size.test.mjs
+	$(NODE) scripts/check-file-size.mjs
+
+file-size-ratchet-lower:
+	$(NODE) scripts/check-file-size.mjs --lower
 
 frontend-audit: frontend-install
 	cd frontend && $(NPM) audit --audit-level=moderate
@@ -265,6 +289,15 @@ IOS_BUILD_DIR := frontend/ios/App/build
 ios-sync: frontend-build
 	cd frontend && $(NPX) cap sync ios
 
+# Checks the iOS route policies against contract/native-routes.json. They need
+# only Foundation, so the check builds for macOS and starts no simulator.
+IOS_CONTRACT_TESTS := $(IOS_BUILD_DIR)/contract-tests
+IOS_CONTRACT_SOURCES := $(addprefix frontend/ios/App/App/,KikotoAssetRequestPolicy.swift KikotoOfflineRoots.swift KikotoOfflineTypes.swift) frontend/ios/ContractTests/main.swift
+ios-test:
+	mkdir -p $(IOS_BUILD_DIR)
+	xcrun swiftc -o $(IOS_CONTRACT_TESTS) $(IOS_CONTRACT_SOURCES)
+	$(IOS_CONTRACT_TESTS) contract/native-routes.json
+
 # Builds an unsigned device IPA on macOS with Xcode. Sideloading tools re-sign
 # it with the installing user's identity.
 ios-build: ios-sync
@@ -316,6 +349,19 @@ smoke-logs:
 sensitive-check:
 	$(NODE) scripts/check-sensitive.mjs
 
+# The checks every commit runs, in seconds: the formatting of the changed
+# files, the file-size budget, untranslated UI copy, and the privacy scan.
+# It installs nothing, so a running Vite server does not get in its way.
+.PHONY: commit-check commit-check-test
+commit-check:
+	GO="$(GO)" $(NODE) scripts/check-changed-format.mjs
+	$(NODE) scripts/check-file-size.mjs
+	$(NODE) scripts/check-ui-copy.mjs
+	$(NODE) scripts/check-sensitive.mjs
+
+commit-check-test:
+	$(NODE) --test scripts/check-changed-format.test.mjs
+
 .PHONY: helper-test
 helper-test:
 	powershell.exe -NoProfile -File scripts/test-kikoto-helper.ps1
@@ -357,7 +403,7 @@ ci-metrics:
 ci-metrics-test:
 	$(NODE) --test scripts/ci-metrics.test.mjs
 
-ci-style: frontend-format frontend-lint frontend-docs frontend-i18n duplicate-helper-check sensitive-check-test ci-plan-test go-test-shard-test playwright-image-check pr-description-test ci-metrics-test actionlint
+ci-style: frontend-format frontend-lint frontend-docs frontend-i18n duplicate-helper-check native-plugins-check file-size-ratchet sensitive-check-test commit-check-test ci-plan-test go-test-shard-test backend-mutation-test playwright-image-check pr-description-test ci-metrics-test actionlint
 
 .PHONY: backend-sql-ratchet backend-sql-ratchet-lower
 
@@ -384,12 +430,36 @@ backend-race-shard: export GO_TEST_JSON := $(if $(RACE_EVENTS),$(abspath $(RACE_
 backend-race-shard:
 	cd backend && $(NODE) ../scripts/go-test-shard.mjs $(RACE_SHARD) -race -timeout=20m
 
+# Every slice of the race suite at once in this checkout, for a workstation
+# with several cores; backend-race runs the suite in one process, where a
+# package whose tests run one after another keeps the run going on one core.
+# It builds the test binaries once first, so the slices do not compile the
+# same packages side by side, and holds each slice to RACE_SLICE_PARALLELISM
+# packages at a time, so the slices together stay within a workstation's
+# memory. Each slice's output appears when it ends: make backend-race-parallel
+backend-race-parallel:
+	cd backend && $(GO) test -race -run '^$$' ./... > /dev/null
+	$(MAKE) --no-print-directory -j$(RACE_SLICES) --output-sync=target $(addprefix backend-race-slice-,$(shell seq 1 $(RACE_SLICES)))
+
+backend-race-slice-%:
+	cd backend && $(NODE) ../scripts/go-test-shard.mjs $*/$(RACE_SLICES) -race -p=$(RACE_SLICE_PARALLELISM) -parallel=$(RACE_TEST_PARALLELISM) -timeout=20m
+
 # Records each test's race-detector duration, which the slices balance by, from
 # the events that the race slices of a successful CI run uploaded. Refresh it
 # when the slices report many unrecorded tests or finish far apart; it needs
 # the GitHub CLI: make RACE_RUN=<run id> backend-race-durations
 backend-race-durations:
 	$(NODE) scripts/go-test-shard.mjs record "$(RACE_RUN)" scripts/go-test-durations.json
+
+# Opt-in: the changes to a condition that the named packages' own tests do not
+# notice; survivors do not fail it. MUTATION_BASE keeps to the lines that differ
+# from a branch: make MUTATION_PACKAGES=./internal/storagepool backend-mutation
+.PHONY: backend-mutation backend-mutation-test
+backend-mutation:
+	GO="$(GO)" $(NODE) scripts/run-mutations.mjs --seconds=$(MUTATION_SECONDS) $(if $(MUTATION_BASE),--base=$(MUTATION_BASE)) $(MUTATION_PACKAGES)
+
+backend-mutation-test:
+	$(NODE) --test scripts/run-mutations.test.mjs
 
 ci-backend: ci-backend-static ci-backend-coverage ci-backend-race
 

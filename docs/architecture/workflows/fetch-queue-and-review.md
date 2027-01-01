@@ -4,27 +4,75 @@ How workflow jobs are ordered and recovered across a restart, how Fetch publishe
 
 ## Queue Ordering
 
-`workflow_job.priority` is persisted with each job. One embedded executor claims
-the highest-priority queued job, preserving FIFO order by creation time and id
-within a priority, and runs only one workflow job at a time. A submission is
-persisted as `queued` before it is claimed as `running`; later submissions wait
-in the same durable queue, including jobs from different workflow definitions
-and resource keys. Playback-triggered cache fills use the highest tier, direct
-user work such as manual workflows and cleanup uses the middle tier, and
-scheduled/background work uses the default tier. Priority does not preempt a
-job that is already running.
+`workflow_job.priority` is persisted with each job. A submission is persisted
+as `queued` before it is claimed as `running`, and every job waits in one
+durable queue, ordered by priority and then by creation time and id.
+Playback-triggered cache fills use the highest tier, direct user work such as
+manual workflows and cleanup uses the middle tier, and scheduled/background
+work uses the default tier. Priority does not preempt a job that is already
+running.
+
+The embedded executor runs up to three jobs at once, each on a job worker. A
+free worker claims the first queued job, in queue order, that the running
+jobs admit. A job holds scheduling keys while it runs, and two jobs that share
+a key never run at once:
+
+- `workflow:<code>`: one run of a workflow runs at a time, and a second run
+  waits for it.
+- `resource:<resource key>`: the resource the job was queued for, such as
+  `metadata:provider` for every job that asks the metadata provider, or
+  `remote:<origin>` for the Fetches, Tracks, and cache fills of one source.
+- `library:folders`: scans, the file index, deletions, cleanups, and folder
+  edits change, scan, or index library folders, and run one at a time.
+- `lane:bulk`: a job that writes the database in long batches, such as a
+  scan, the file index, a metadata sync, or a cleanup, runs beside no other
+  such job, because SQLite admits one writer at a time. A Fetch, cache fill,
+  Track, bulk source action, work metadata sync, transcription, translation,
+  or Record media details spends most of its time on the network, a model, or
+  a media probe and writes in short bursts, so it holds no `lane:bulk` key and
+  runs beside a bulk job.
+
+Jobs of one workflow, worker, and resource hold the same keys, so the first
+of them in queue order is the only one that could start. Scheduling reads only
+that first job of each, so a long queue of one kind, such as a bulk Fetch from
+one source, never hides the jobs of other workflows queued after it.
+
+Queueing a job wakes an idle job worker once the queueing transaction has
+committed, a worker that claims a job wakes the next one, and a worker whose
+job ended looks for another at once, so a job starts as soon as the running
+jobs admit it. A worker that finds nothing to claim, or whose claim fails,
+waits for a wake or for its poll every two seconds. The poll starts the jobs
+nothing wakes a worker for, such as a retry whose delay has passed.
+
+While a job and an API request both wait to write, the request writes first;
+[Concurrency](../../operations/database.md#concurrency) has the order.
+
+Database optimize and backup run only while no other job runs. While one of
+them waits, the jobs queued after it wait too, so later jobs cannot keep it
+from starting.
+
+A job that works in steps, such as a transcription, Translate with AI, or
+Record media details, gives up its job worker between steps when a queued job
+waits for that worker or for one of its keys, and continues from its
+checkpoint when it is claimed again.
 
 Each executor records its own result, but the runner settles the job when the
 executor returns. A transient source failure within the retry budget is
-requeued with a delay. A job still running under the executor's lease after
-any other exit, including an error or panic that recorded nothing, is marked
-failed and its run records a `job.result_missing` event, so one faulty exit
-path cannot hold the single-executor queue.
+requeued with a delay: a network failure or timeout, HTTP 429 or 5xx from a
+source, or an OpenList answer with code 429. An OpenList answer with code 500
+is not retried, because OpenList gives it for a missing path as well as for a
+storage that is down
+([OpenList Index](source-availability.md#openlist-index)). Neither is a
+sign-in OpenList refuses. A job still running under the executor's lease after any other exit,
+including an error or panic that recorded nothing, is marked failed and its
+run records a `job.result_missing` event, so one faulty exit path cannot hold
+a job worker or its keys.
 
 A short operation an API request queues, such as a local file deletion or a
-cache-limit cleanup, runs within the request only while its job is at the head
-of the queue, and otherwise waits for the executor. When the request ends
-before the operation records a result, as when its client disconnects, the job
+cache-limit cleanup, runs within the request only when the executor would start
+its job now, with every free job worker claiming a job in queue order, and
+otherwise wakes a job worker and waits for it. When the request ends before
+the operation records a result, as when its client disconnects, the job
 returns to the queue without spending a resume and its run records a
 `job.requeued_after_disconnect` event; the executor then runs it.
 
@@ -43,13 +91,16 @@ holds and that record decides whether a running job still has an executor.
 Heartbeats show recent activity but never expire a lease: a busy database or a
 long `VACUUM` can delay them while the job is still working. A lease is
 recorded before the claim that writes it and released only after its job is
-settled. The coordinator settles any running job whose lease is not held,
-such as a job whose own settlement write failed: a recoverable job with resume
-budget returns to the queue from its checkpoint and spends one resume
-(`job.orphan_requeued`), and any other job fails (`job.orphan_failed`).
+settled. Every two seconds the coordinator looks for running jobs whose lease
+is not held, without taking the database writer unless it finds one. It
+settles each one, such as a job whose own settlement write failed: a
+recoverable job with resume budget returns to the queue from its checkpoint
+and spends one resume (`job.orphan_requeued`), and any other job fails
+(`job.orphan_failed`).
 
-The manual **Recover stale workflow runs** command applies the same rule to the
-runs the user can see. It never touches a job whose executor is still running
+**Recover stale runs** on the Workflows page's Needs attention tab
+(`POST /api/workflow-runs/recover-stale`) applies the same rule to the runs
+the user can see. It never touches a job whose executor is still running
 or a queued job. It also returns a run left running beside a queued job to the
 queue (`run.requeued_stranded`), and fails a run with no queued or running job
 (`run.recovered_stale`). A run is repaired this way only when its jobs have not
@@ -60,12 +111,13 @@ changed for a minute.
 On `SIGTERM` or `SIGINT` the service stops claiming jobs, refuses new
 connections, and lets in-flight requests finish within
 `KIKOTO_SHUTDOWN_TIMEOUT_SECONDS`. Playback, live transcoding, HLS, remote
-playback, and workflow event streams only read and last as long as their
-client keeps them open, so they end as soon as the stop begins, including a
-response blocked on a paused player that stopped reading; a stream requested
-during the stop is refused as retryable `service_stopping`. Other requests,
-including every request that changes state, keep running; those still running
-after half of the timeout are cancelled. The database closes only after the
+playback, workflow event streams, and the server event stream only read and
+last as long as their client keeps them open, so they end as soon as the stop
+begins, including a response blocked on a paused player that stopped reading;
+a stream requested during the stop is refused as retryable
+`service_stopping`. Other requests, including every request that changes
+state, keep running; those still running after half of the timeout are
+cancelled. The database closes only after the
 job executor and other background work have returned.
 
 A running job interrupted by the stop is settled before exit. A recoverable job
@@ -96,13 +148,15 @@ archive moved before its review candidate was saved is recovered on retry.
 The completed manifest, retired remote-stream identities, node results, job
 lease release, and run result commit together. Rollback backups are removed
 only after that commit. Startup also repairs a completed manifest whose job or
-run result was left unfinished. Simple workflow result writes likewise commit
-their node, job, and run states in one transaction, so an interrupted write
-keeps the lease for the runner's settlement path. A run cancelled before its
-job records a result keeps its cancellation, as do its job and nodes. A Fetch
-is cancelled only until its publication starts placing files; a cancellation
-that arrives later leaves it to publish, register its files, succeed, and
-queue its follow-up.
+run result was left unfinished. Every other job likewise commits its node, job,
+and run states in one transaction, so an interrupted write keeps the lease for
+the runner's settlement path. A run cancelled before its job records a result
+keeps its cancellation, as do its job and nodes, and its trigger's last result
+stays as it was. State that is true whatever became of the run is still
+recorded, such as the folders a scan found or the files a cleanup deleted. A
+Fetch is cancelled only until its publication starts placing files; a
+cancellation that arrives later leaves it to publish, register its files,
+succeed, and queue its follow-up.
 
 ### Fetch Publication
 
@@ -116,6 +170,14 @@ never copied, moved, or rewritten: they keep their content, modification
 times, and hard links, a change made to them while the Fetch runs is kept,
 and a linked subfolder the Fetch does not write into does not stop it. New
 files appear one at a time rather than all at once.
+
+Publication holds the library folders (`media:cleanup`), as a scan, folder
+edit, or cleanup does, from its first placement until its files are
+registered and the folders it consolidated are archived, so none of them
+sees a target half published or half registered. A retry or startup recovery
+that finishes an interrupted publication holds them the same way. Staging and
+verification run without them, and the follow-up and the cache limit run
+after they are free.
 
 Each planned file's staged, target, and backup entries decide how its
 placement finishes, not what else the folder holds, so an interrupted
@@ -150,6 +212,13 @@ Unicode composition, because a library can sit on a filesystem that stores such
 names as one file. Two selected files whose targets differ only that way are a
 target conflict for the user to resolve. Verification requires every planned
 file to be its own file in staging and refuses to publish otherwise.
+
+A plan names each conflict by code: `targetConflictCode` for a file, with the
+file or path in the way in `targetConflictWith` or `targetBlocker`, and
+`fetchRoot.code` for the Fetch folder. The app words the code in its language
+and shows the server's English `targetConflictReason` or `message` only for a
+code it does not know. An Availability Watch target does the same with
+`lastErrorCode` and `lastError`.
 
 A remote track title is untrusted and is normalized once into the name the file
 is listed, planned, cached, and stored under: path separators and `.` or `..`

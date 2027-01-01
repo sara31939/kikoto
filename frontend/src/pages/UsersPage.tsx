@@ -2,10 +2,13 @@ import { FormEvent, useEffect, useMemo, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { ChevronLeft, ChevronRight, Lock, Plus, Save, Search, Trash2, UserCog } from "lucide-react";
 
+import { FailureNotice } from "@/components/failure/FailureNotice";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogBody, DialogFooter, DialogHeader } from "@/components/ui/dialog";
+import { Field } from "@/components/ui/field";
 import { Input, NativeSelect, otherCredentialFieldProps } from "@/components/ui/input";
+import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
 import { toastFromError, useToast } from "@/components/ui/toast";
 import { useLatestLoad } from "@/hooks/useLatestLoad";
@@ -71,7 +74,7 @@ export function UsersPage({
   const [userPage, setUserPage] = useState(1);
   const [isLoading, setIsLoading] = useState(true);
   const [hasLoaded, setHasLoaded] = useState(false);
-  const [loadError, setLoadError] = useState("");
+  const [loadError, setLoadError] = useState<unknown>(null);
   const [isSaving, setIsSaving] = useState(false);
   const [togglingUserId, setTogglingUserId] = useState<number | null>(null);
   const usersLoad = useLatestLoad();
@@ -92,7 +95,7 @@ export function UsersPage({
 
   const refresh = useStableCallback(() => {
     setIsLoading(true);
-    setLoadError("");
+    setLoadError(null);
     return usersLoad.run(() => api.listUsers(), {
       onSuccess: (nextUsers) => {
         setUsers(nextUsers);
@@ -101,10 +104,7 @@ export function UsersPage({
           current !== null && !nextUsers.some((user) => user.id === current) ? null : current,
         );
       },
-      onError: (err) => {
-        setLoadError(t("admin.loadFailed"));
-        toast.notify(toastFromError(err, t("admin.loadError")));
-      },
+      onError: setLoadError,
       onSettled: () => setIsLoading(false),
     });
   });
@@ -123,7 +123,6 @@ export function UsersPage({
       const created = await api.createUser(payload);
       setUsers((items) => [...items, created]);
       setIsCreateModalOpen(false);
-      toast.success(t("admin.created"));
     } catch (err) {
       toast.notify(toastFromError(err, t("admin.createFailed")));
     } finally {
@@ -153,9 +152,6 @@ export function UsersPage({
     setTogglingUserId(user.id);
     try {
       replaceUser(await api.updateUser(user.id, { enabled }));
-      toast.success(
-        t(enabled ? "admin.enabledToast" : "admin.disabledToast", { name: user.displayName || user.username }),
-      );
     } catch (err) {
       toast.notify(toastFromError(err, t("admin.saveFailed")));
     } finally {
@@ -169,7 +165,6 @@ export function UsersPage({
       await api.deleteUser(user.id);
       setUsers((items) => items.filter((item) => item.id !== user.id));
       setDetailUserId(null);
-      toast.success(t("admin.deleted"));
     } catch (err) {
       toast.notify(toastFromError(err, t("admin.deleteFailed")));
     } finally {
@@ -187,19 +182,8 @@ export function UsersPage({
         </header>
       )}
 
-      {loadError && (
-        <div
-          className="flex min-h-12 flex-wrap items-center justify-between gap-3 rounded-lg border border-error-border bg-error-surface px-3 py-2"
-          role="alert"
-        >
-          <span className="text-sm text-error-foreground">
-            {loadError}
-            {hasLoaded ? ` ${t("admin.existingDataShown")}` : ""}
-          </span>
-          <Button size="sm" variant="outline" onClick={() => void refresh()}>
-            {t("admin.retry")}
-          </Button>
-        </div>
+      {loadError !== null && (
+        <FailureNotice size="line" title={t("admin.loadFailed")} error={loadError} onRetry={() => void refresh()} />
       )}
 
       <div className="flex items-center gap-2">
@@ -226,7 +210,7 @@ export function UsersPage({
       <div className="overflow-hidden rounded-lg border bg-card" aria-busy={isLoading}>
         {initialLoading ? (
           <UserRowSkeletons />
-        ) : visibleUsers.length === 0 ? (
+        ) : !hasLoaded ? null : visibleUsers.length === 0 ? (
           <p className="px-4 py-10 text-center text-sm text-muted-foreground">
             {query.trim() ? t("admin.noMatches", { query: query.trim() }) : t("admin.noUsersFound")}
           </p>
@@ -444,16 +428,14 @@ function UserDetails({
               <span>{notice}</span>
             </p>
           )}
-          <label className="grid gap-1.5 text-sm font-medium">
-            {t("admin.displayName")}
+          <Field label={t("admin.displayName")} className="font-medium">
             <Input
               value={displayName}
               onChange={(event) => setDisplayName(event.target.value)}
               disabled={readOnly || (!isSuperAdmin && user.role === "super_admin")}
             />
-          </label>
-          <label className="grid gap-1.5 text-sm font-medium">
-            {t("admin.role")}
+          </Field>
+          <Field label={t("admin.role")} className="font-medium">
             <NativeSelect
               value={role}
               onChange={(event) => setRole(event.target.value as ManagedUser["role"])}
@@ -461,9 +443,8 @@ function UserDetails({
             >
               <RoleOptions isSuperAdmin={isSuperAdmin} />
             </NativeSelect>
-          </label>
-          <label className="grid gap-1.5 text-sm font-medium">
-            {t("admin.credentialField")}
+          </Field>
+          <Field label={t("admin.credentialField")} className="font-medium">
             <Input
               type="password"
               value={password}
@@ -474,7 +455,7 @@ function UserDetails({
               }
               {...otherCredentialFieldProps}
             />
-          </label>
+          </Field>
         </DialogBody>
         <DialogFooter>
           {permissions.canDelete ? (
@@ -541,21 +522,17 @@ function UserRowSkeletons() {
     <div className="divide-y">
       {Array.from({ length: 1 }, (_, index) => (
         <div key={index} className="flex min-h-14 items-center gap-3 px-3 py-2 max-sm:min-h-[3.75rem]">
-          <SkeletonLine className="h-9 w-9 rounded-full" />
+          <Skeleton reveal className="h-9 w-9 rounded-full" />
           <div className="min-w-0 flex-1 space-y-2">
-            <SkeletonLine className="h-4 w-32" />
-            <SkeletonLine className="h-3 w-20" />
+            <Skeleton reveal className="h-4 w-32" />
+            <Skeleton reveal className="h-3 w-20" />
           </div>
-          <SkeletonLine className="h-5 w-16 rounded-full" />
-          <SkeletonLine className="h-5 w-20 rounded-full" />
+          <Skeleton reveal className="h-5 w-16 rounded-full" />
+          <Skeleton reveal className="h-5 w-20 rounded-full" />
         </div>
       ))}
     </div>
   );
-}
-
-function SkeletonLine({ className = "" }: { className?: string }) {
-  return <div className={`animate-pulse rounded bg-muted ${className}`} />;
 }
 
 function UserCreateModal({
@@ -591,30 +568,26 @@ function UserCreateModal({
       />
       <form className="flex min-h-0 flex-1 flex-col" onSubmit={submit}>
         <DialogBody className="space-y-4">
-          <label className="grid gap-1.5 text-sm font-medium">
-            {t("admin.username")}
+          <Field label={t("admin.username")} className="font-medium">
             <Input
               value={username}
               onChange={(event) => setUsername(event.target.value)}
               {...otherCredentialFieldProps}
               required
             />
-          </label>
+          </Field>
 
-          <label className="grid gap-1.5 text-sm font-medium">
-            {t("admin.displayName")}
+          <Field label={t("admin.displayName")} className="font-medium">
             <Input value={displayName} onChange={(event) => setDisplayName(event.target.value)} />
-          </label>
+          </Field>
 
-          <label className="grid gap-1.5 text-sm font-medium">
-            {t("admin.role")}
+          <Field label={t("admin.role")} className="font-medium">
             <NativeSelect value={role} onChange={(event) => setRole(event.target.value as ManagedUser["role"])}>
               <RoleOptions isSuperAdmin={isSuperAdmin} />
             </NativeSelect>
-          </label>
+          </Field>
 
-          <label className="grid gap-1.5 text-sm font-medium">
-            {t("admin.credentialField")}
+          <Field label={t("admin.credentialField")} className="font-medium">
             <Input
               type="password"
               value={password}
@@ -623,7 +596,7 @@ function UserCreateModal({
               {...otherCredentialFieldProps}
               required
             />
-          </label>
+          </Field>
 
           <SwitchField
             label={t("admin.enabled")}

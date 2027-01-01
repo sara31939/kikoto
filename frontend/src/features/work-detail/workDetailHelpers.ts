@@ -3,8 +3,9 @@ import type { SourceTabInfo } from "@/features/work-detail/source/sourceContextM
 import type { TreeStats } from "@/features/work-detail/media/mediaTreeModel";
 import type { ListeningStatus, MediaItem, RemoteWorkDetail, SourcePresenceItem, WorkDetail } from "@/lib/api";
 import { openLibraryTagSearch, type LibraryTagSearchKind } from "@/lib/libraryTagSearch";
-import { parseServerTimestamp } from "@/lib/serverTimestamp";
-import i18n from "@/i18n";
+import { isLocalOffline } from "@/lib/localAvailability";
+import i18n, { currentUiLocale } from "@/i18n";
+import { formatDateTime as formatLocaleDateTime, formatNumber } from "@/i18n/format";
 import type { TFunction } from "i18next";
 
 export const emptyRemoteWorkPreview: RemoteWorkPreview = {
@@ -46,26 +47,41 @@ export function trackedPresenceForRemoteSource(work: WorkDetail | null, sourceID
   );
 }
 
+/**
+ * Whether nothing leads to the work's files. A local folder is a source even while its files are missing or its disk is
+ * offline. A tracked or remote source is one only while it has the work: the record of a check that did not find it, or
+ * of a source no longer tracked, stays behind with another availability.
+ */
 export function workHasNoSource(work: {
   sourcePresence?: SourcePresenceItem[] | null;
   availability?: string[];
   mediaItems?: MediaItem[];
 }) {
   const sourcePresence = work.sourcePresence ?? [];
-  const hasPresence = sourcePresence.some((item) => item.type && item.type !== "location" && item.type !== "remote");
+  const hasPresence = sourcePresence.some(
+    (item) =>
+      item.type === "local" ||
+      (item.type && item.type !== "location" && item.type !== "remote" && item.availability === "available"),
+  );
   if (hasPresence) return false;
   if (
     work.availability &&
     work.availability.some((item) => ["local", "cache", "cached", "remote"].includes(item.toLowerCase()))
   )
     return false;
-  if ((work.mediaItems ?? []).some((item) => item.locations.some((location) => location.availability === "available")))
-    return false;
-  return true;
+  return !(work.mediaItems ?? []).some((item) =>
+    item.locations.some((location) => location.availability === "available" || isLocalOffline(location.availability)),
+  );
 }
 
+/** A server time in the UI language, or the value itself when it names no time. */
 export function formatDateTime(value: string) {
-  return parseServerTimestamp(value)?.toLocaleString() ?? value;
+  return formatLocaleDateTime(value, currentUiLocale()) || value;
+}
+
+/** A count in the UI language. */
+export function formatCount(value: number) {
+  return formatNumber(value, currentUiLocale());
 }
 
 type DetailLanguage = {

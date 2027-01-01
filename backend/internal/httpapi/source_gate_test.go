@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -18,6 +19,7 @@ import (
 )
 
 func TestSourceRequestGateSerializesSameOrigin(t *testing.T) {
+	t.Parallel()
 	var active int32
 	var maximum int32
 	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -61,6 +63,7 @@ func TestSourceRequestGateSerializesSameOrigin(t *testing.T) {
 }
 
 func TestSourceQueuedCancellationAndPlaybackIsolation(t *testing.T) {
+	t.Parallel()
 	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/stream" {
 			w.WriteHeader(http.StatusOK)
@@ -109,7 +112,7 @@ func TestSourceQueuedCancellationAndPlaybackIsolation(t *testing.T) {
 		if !errors.Is(err, context.Canceled) {
 			t.Fatalf("queued cancellation error=%v", err)
 		}
-	case <-time.After(time.Second):
+	case <-time.After(testHangTimeout):
 		t.Fatal("queued request ignored cancellation")
 	}
 	_ = first.Body.Close()
@@ -130,6 +133,7 @@ func TestSourceQueuedCancellationAndPlaybackIsolation(t *testing.T) {
 }
 
 func TestSourceClientsReuseConnectionsAndInvalidateChangedPolicy(t *testing.T) {
+	t.Parallel()
 	var connections atomic.Int32
 	remote := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "ok") }))
 	remote.Config.ConnState = func(_ net.Conn, state http.ConnState) {
@@ -170,6 +174,7 @@ func TestSourceClientsReuseConnectionsAndInvalidateChangedPolicy(t *testing.T) {
 }
 
 func TestSourceRequestQueueRejectsOverflowAndDrainsOnCancellation(t *testing.T) {
+	t.Parallel()
 	lane := newSourceRequestGate().lane("https://source.example.invalid", sourceRequestInteractive)
 	release, err := lane.acquire(context.Background())
 	if err != nil {
@@ -207,13 +212,14 @@ func TestSourceRequestQueueRejectsOverflowAndDrainsOnCancellation(t *testing.T) 
 			if !errors.Is(err, context.Canceled) {
 				t.Fatalf("queued cancellation=%v", err)
 			}
-		case <-time.After(time.Second):
+		case <-time.After(testHangTimeout):
 			t.Fatal("cancelled queue did not drain")
 		}
 	}
 }
 
 func TestSourceRequestGatePacesCrawlAndDownloadLanes(t *testing.T) {
+	t.Parallel()
 	var requests int32
 	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		atomic.AddInt32(&requests, 1)
@@ -274,6 +280,7 @@ func TestSourceRequestGatePacesCrawlAndDownloadLanes(t *testing.T) {
 }
 
 func TestSourceRequestCancellationReleasesLane(t *testing.T) {
+	t.Parallel()
 	firstStarted := make(chan struct{})
 	var requests int32
 	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
@@ -319,6 +326,7 @@ func TestSourceRequestCancellationReleasesLane(t *testing.T) {
 }
 
 func TestSourceClientRejectsURLOutsideConfiguredOrigins(t *testing.T) {
+	t.Parallel()
 	var reached atomic.Bool
 	other := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
 		reached.Store(true)
@@ -344,7 +352,50 @@ func TestSourceClientRejectsURLOutsideConfiguredOrigins(t *testing.T) {
 	}
 }
 
+// A source's configured User-Agent replaces the one its client sets, on the
+// redirect hop too; without one the client's own is sent.
+func TestSourceClientSendsTheConfiguredUserAgent(t *testing.T) {
+	t.Parallel()
+	var mu sync.Mutex
+	seen := []string{}
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		seen = append(seen, r.UserAgent())
+		mu.Unlock()
+		if r.URL.Path == "/moved" {
+			http.Redirect(w, r, "/target", http.StatusFound)
+		}
+	}))
+	defer upstream.Close()
+	server := NewServer(openMigratedTestDB(t), config.Config{})
+	get := func(source remoteSourceForUse, path string) {
+		t.Helper()
+		request, err := http.NewRequest(http.MethodGet, upstream.URL+path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		request.Header.Set("User-Agent", "Kikoto/0.0.0 test client")
+		response, err := server.sourceHTTPClient(source, time.Second).Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = response.Body.Close()
+	}
+
+	get(remoteSourceForUse{ID: 1, Endpoint: fileSourceEndpoint{APIURL: upstream.URL}}, "/plain")
+	get(remoteSourceForUse{ID: 2, Endpoint: fileSourceEndpoint{APIURL: upstream.URL},
+		Config: fileSourceConfig{UserAgent: "Example Browser/1.0"}}, "/moved")
+
+	want := []string{"Kikoto/0.0.0 test client", "Example Browser/1.0", "Example Browser/1.0"}
+	mu.Lock()
+	defer mu.Unlock()
+	if strings.Join(seen, "|") != strings.Join(want, "|") {
+		t.Fatalf("User-Agents = %q, want %q", seen, want)
+	}
+}
+
 func TestSourcePolicyCompatibilityAllowsNewPublicOrigin(t *testing.T) {
+	t.Parallel()
 	source := remoteSourceForUse{Endpoint: fileSourceEndpoint{APIURL: "https://api.source.example.invalid"}}
 	policy, err := sourceOutboundPolicy(source, nil)
 	if err != nil {
@@ -360,6 +411,7 @@ func TestSourcePolicyCompatibilityAllowsNewPublicOrigin(t *testing.T) {
 }
 
 func TestSourceResourceKeyDoesNotRetainInvalidEndpointDetails(t *testing.T) {
+	t.Parallel()
 	value := sourceResourceKey("https://synthetic-user:synthetic-password@example.invalid/api")
 	if value != "remote:invalid" {
 		t.Fatalf("resource key = %q, want sanitized invalid marker", value)
@@ -367,6 +419,7 @@ func TestSourceResourceKeyDoesNotRetainInvalidEndpointDetails(t *testing.T) {
 }
 
 func TestSourceGateBoundsRetryAfterAndFailsFastWhileBlocked(t *testing.T) {
+	t.Parallel()
 	var requests atomic.Int32
 	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		if requests.Add(1) == 1 {
@@ -418,6 +471,7 @@ func TestSourceGateBoundsRetryAfterAndFailsFastWhileBlocked(t *testing.T) {
 }
 
 func TestSourceGateWaitsOutShortOriginBlockInPlace(t *testing.T) {
+	t.Parallel()
 	var requests atomic.Int32
 	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		if requests.Add(1) == 1 {

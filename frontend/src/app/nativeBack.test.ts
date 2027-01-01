@@ -1,10 +1,13 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { edgeSwipeStartsOnHorizontalGesture, handleNativeBack, type NativeBackTargets } from "@/app/nativeBack";
+import {
+  closeTopDocumentLayer,
+  edgeSwipeStartsOnHorizontalGesture,
+  handleNativeBack,
+  type NativeBackTargets,
+} from "@/app/nativeBack";
 
 type Layers = {
-  commandPalette?: boolean;
-  commandPaletteBusy?: boolean;
   login?: boolean;
   dialog?: boolean;
   player?: boolean;
@@ -14,11 +17,6 @@ type Layers = {
 function backTargets(layers: Layers) {
   const closed: string[] = [];
   const targets: NativeBackTargets = {
-    commandPalette: {
-      open: Boolean(layers.commandPalette),
-      busy: Boolean(layers.commandPaletteBusy),
-      close: () => closed.push("commandPalette"),
-    },
     login: { open: Boolean(layers.login), close: () => closed.push("login") },
     closeTopLayer: () => {
       if (layers.dialog) closed.push("dialog");
@@ -39,7 +37,6 @@ function backTargets(layers: Layers) {
 describe("handleNativeBack", () => {
   it("closes only the innermost layer, in the shared Android and iOS order", () => {
     const order: [Layers, string][] = [
-      [{ commandPalette: true, login: true, dialog: true, player: true, history: true }, "commandPalette"],
       [{ login: true, dialog: true, player: true, history: true }, "login"],
       [{ dialog: true, player: true, history: true }, "dialog"],
       [{ player: true, history: true }, "player"],
@@ -52,23 +49,48 @@ describe("handleNativeBack", () => {
     }
   });
 
-  it("keeps a busy command palette open and closes nothing behind it", () => {
-    const { targets, closed } = backTargets({
-      commandPalette: true,
-      commandPaletteBusy: true,
-      dialog: true,
-      history: true,
-    });
-
-    expect(handleNativeBack(targets)).toBe("commandPaletteBusy");
-    expect(closed).toEqual([]);
-  });
-
   it("reports the root without navigating when nothing can close", () => {
     const { targets, closed } = backTargets({});
 
     expect(handleNativeBack(targets)).toBe("root");
     expect(closed).toEqual([]);
+  });
+});
+
+describe("closeTopDocumentLayer", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  function openLayer(attribute: string) {
+    const keys: Event[] = [];
+    vi.stubGlobal(
+      "KeyboardEvent",
+      class extends Event {
+        readonly key: string;
+        constructor(type: string, init: EventInit & { key: string }) {
+          super(type, init);
+          this.key = init.key;
+        }
+      },
+    );
+    vi.stubGlobal("document", {
+      querySelector: (selector: string) => (selector.split(", ").includes(attribute) ? {} : null),
+      dispatchEvent: (event: Event) => keys.push(event),
+    });
+    return keys;
+  }
+
+  it("takes back for a confirmation dialog, with an Escape a layer above it can keep from it", () => {
+    const keys = openLayer("[role='alertdialog']");
+
+    expect(closeTopDocumentLayer()).toBe(true);
+    expect(keys).toMatchObject([{ key: "Escape", cancelable: true }]);
+  });
+
+  it("leaves back to the player and history while no layer is open", () => {
+    const keys = openLayer("[role='menu']");
+
+    expect(closeTopDocumentLayer()).toBe(false);
+    expect(keys).toEqual([]);
   });
 });
 

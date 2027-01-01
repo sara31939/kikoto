@@ -10,11 +10,19 @@ Playback is handled by a global browser audio player.
   media path. The server decides from the file's codec and container as
   FFprobe reports them, not from the file name, so an `.mp3` that holds FLAC
   plays or converts according to what the browser decodes.
-- When direct audio decoding fails and the file still exists, the player offers
-  compatibility playback for only the current track, the current queue, or all
-  future local and cached playback. Compatibility playback and audio in a
-  codec or container the browser does not play, such as WMA, AIFF, or Matroska
-  audio, stream as an HLS VOD playlist with the file's complete duration and
+- Local and cached audio has three playback modes in the player's More menu.
+  **Auto** plays what the server decides and names it: the original file or a
+  conversion. When the browser fails to decode the file and the file still
+  exists, Auto switches the track to **Compatible** and says so briefly.
+  **Compatible** always plays the server's conversion. **Direct** always plays
+  the original file as it is, without asking the server, for a browser or
+  device that plays more than the server expects; when the browser cannot
+  play it, the player says so and offers to return to Auto. Compatible and
+  Direct apply to the current track, the current queue, or all later local and
+  cached playback; only the last is remembered after a reload. A remote stream
+  or a downloaded copy always plays the file itself.
+- Compatible playback and audio in a codec or container the browser does not
+  play, such as WMA, AIFF, or Matroska audio, stream as an HLS VOD playlist with the file's complete duration and
   six-second 192 kbit/s AAC segments. One continuous FFmpeg encode produces
   the segments in order from where playback starts or seeks to, so even a
   multi-hour file starts within about a second and segment boundaries stay
@@ -26,10 +34,11 @@ Playback is handled by a global browser audio player.
   gets a complete MP3 conversion with duration and seeking information: first
   playback waits for it, and later requests reuse it with HTTP Range. Either
   way, seeking, Resume, and normal end-of-track queue advancement work. A
-  video file that needs conversion plays in the audio player the same way,
-  from its first audio stream without decoding the picture, with silence
-  after audio that ends before the video; a video without audio cannot play
-  there. A confirmed missing file does not
+  video file always plays in the audio player this way, from its first audio
+  stream without decoding the picture, so it keeps playing with a phone's
+  screen off, with silence after audio that ends before the video; a video
+  without audio cannot play there. Direct mode plays the video file itself,
+  which the browser may fail to play as audio or stop with the screen off. A confirmed missing file does not
   offer conversion: with **Switch sources on failure** enabled in Settings it
   continues through the normal source fallback order, and otherwise playback
   stops with a Retry action. A file whose library or storage pool goes offline
@@ -92,9 +101,10 @@ Playback is handled by a global browser audio player.
   natively, which keeps native fullscreen and AirPlay; other browsers, the
   Android app included, use hls.js, and a browser without it plays the
   playlist natively when it can.
-- A video with two or more audio tracks shows an **Audio track** menu at the
-  top of the player, which names each track by number and by the title, language, and
-  channel layout the file gives. Without a choice the viewer plays the track
+- A video with two or more audio tracks shows an **Audio track** menu in the
+  player's **Settings**, and under the picture on a phone held upright, which
+  names each track by number and by the title, language, and channel layout
+  the file gives. Without a choice the viewer plays the track
   the file flags as default, or the first track when none is flagged. Only
   the first track plays directly, because a browser playing a file itself
   chooses its audio; any other track, including a default track that is not
@@ -105,9 +115,10 @@ Playback is handled by a global browser audio player.
   track of a video.
 - Temporary video preparation failures receive bounded retries. A remaining
   failure keeps an inline Retry action. A direct file or copied video that the
-  browser fails to decode is prepared again as a transcode; that recovery and
-  explicit retries retain the playback position and whether the video was
-  paused.
+  browser fails to decode is prepared again as a transcode, as the video
+  player's [Playback mode](work-detail.md#current-behavior) menu also asks
+  by hand; that recovery, explicit retries, and the menu retain
+  the playback position and whether the video was paused.
 - Generated video segments are rebuildable cache data under
   `/cache/transcodes/hls`, copied video segments under
   `/cache/transcodes/hls-remux` for H.264 and `/cache/transcodes/hls-remux-hevc`
@@ -157,9 +168,10 @@ Playback is handled by a global browser audio player.
   make both binaries available on the backend process `PATH`.
 - Clicking a playable file queues naturally sorted playable files in the same
   folder and starts the selected file at zero.
-- Work detail leads with Resume when the work has a positive unfinished
-  cursor, and otherwise with Play, which queues the playable files of the
-  folder the Directory opens on and starts the first at zero.
+- Work detail leads with Pause or Resume for the player's own track while the
+  player holds the work. Otherwise it leads with Resume when the work has a
+  positive unfinished cursor, or with Play, which queues the playable files of
+  the folder the Directory opens on and starts the first at zero.
 - Playback continues across navigation.
 - Entering Work detail while a matching work is actively playing selects the
   current playback source and opens that track's folder. A paused queue, an
@@ -184,13 +196,13 @@ Playback is handled by a global browser audio player.
   points at the restored current track and is unfinished, that track continues
   from the saved position.
 - The player dock supports Mini, Compact, and full Now Playing states, queue
-  view, seeking, previous/next, skip controls, and playback mode. The full view
+  view, seeking, previous/next, skip controls, and repeat mode. The full view
   uses borderless transport glyphs, a thin scrubber with elapsed and remaining
   time, and the playback source between them. The source is a plain label
   unless **Quick source switching** is enabled in Settings and the track has
   more than one location; then it opens a menu of locations. Its secondary row holds lyrics,
-  screen lyrics, playback mode, sleep timer, and queue; playback speed and
-  compatibility scope share the More menu beside the title. The Compact bar
+  screen lyrics, repeat mode, sleep timer, and queue; playback speed and
+  playback mode share the More menu beside the title, as rows of buttons. The Compact bar
   adds a Next control.
 - The button in the top-right corner of the full view clears the whole queue,
   which also closes the player. It and **Clear** in the queue view both ask for
@@ -211,6 +223,13 @@ Playback is handled by a global browser audio player.
   the browser. The same values drive player buttons, keyboard shortcuts,
   browser Media Session actions, Android media controls, and the back and
   forward buttons and double taps of the video players.
+- Space plays and pauses, and the left and right arrows seek back and forward
+  by those values, except while typing in a text field or while a dialog or
+  menu is open. A control reached with Tab shows a focus ring and keeps the
+  keys it uses: a button keeps Space, and a slider, tab, or list keeps Space
+  and the arrows. A control that was clicked or tapped keeps neither: the key
+  controls playback and focus leaves the control. A seek bar reached with Tab
+  moves by the same backward and forward values.
 - Compact playback reserves page space on mobile and desktop so final actions
   are not covered. PWA update notices stack above the Compact dock.
 - Mobile full playback uses edge-to-edge safe areas on every side. Bottom
@@ -332,12 +351,15 @@ lyrics file is no longer available is skipped without being deleted.
 ## Cursor Boundary
 
 Explicit Resume applies persisted position. It targets the cursor's edition and
-media item, tries the saved location, and then uses current source priority. A
+media item, tries the saved location, and then uses current source priority. The
+work the player already holds continues from the player's own position instead. A
 reloaded queue also continues the cursor for its restored current track when
 that track is the cursor's media item, unless you have already played or sought
-in it. Direct track selection starts at zero. Switching or falling back to
-another location during active playback preserves the current in-memory time
-without rereading the cursor.
+in it. When the cursor is on another track, as after you continued the work on
+another device, Resume in work detail applies the cursor instead of starting the
+restored track over. Direct track selection starts at zero. Switching or falling
+back to another location during active playback preserves the current in-memory
+time without rereading the cursor.
 
 A track saves progress only after it has started playing or you have sought in
 it. Hiding the page, locking the device, pausing, or switching tracks before

@@ -33,6 +33,9 @@ type fileSourcePresenceCheckRun struct {
 	At             string `json:"at"`
 	CheckedWorks   int    `json:"checkedWorks"`
 	AvailableWorks int    `json:"availableWorks"`
+	// IndexIncompleteWorks counts works an incomplete source index could
+	// answer neither way: not found there, yet not missing.
+	IndexIncompleteWorks int `json:"indexIncompleteWorks"`
 }
 
 // sourcePresenceCheckAutomatic is one automatic check of a source: at startup,
@@ -60,7 +63,7 @@ type sourcePresenceCheckTrigger struct {
 // attachSourcePresenceChecks adds each checkable remote source's check.
 func (s *Server) attachSourcePresenceChecks(ctx context.Context, sources []fileSourceSummary) error {
 	for index := range sources {
-		if !isKikoeruSourceType(sources[index].SourceType) {
+		if !isRemoteSourceType(sources[index].SourceType) {
 			continue
 		}
 		check, err := s.loadSourcePresenceCheck(ctx, sources[index].ID)
@@ -86,13 +89,15 @@ func (s *Server) loadSourcePresenceCheck(ctx context.Context, sourceID int64) (f
 	switch {
 	case err == nil:
 		var summary struct {
-			Checked   int `json:"checked_works"`
-			Available int `json:"available_works"`
+			Checked    int `json:"checked_works"`
+			Available  int `json:"available_works"`
+			Incomplete int `json:"index_incomplete_works"`
 		}
 		// Tolerant: the counts only label the last run, and an unreadable
 		// summary must not hide the source's check settings.
 		_ = json.Unmarshal([]byte(summaryJSON), &summary)
 		run.CheckedWorks, run.AvailableWorks = summary.Checked, summary.Available
+		run.IndexIncompleteWorks = summary.Incomplete
 		check.LastRun = &run
 	case !errors.Is(err, sql.ErrNoRows):
 		return check, err

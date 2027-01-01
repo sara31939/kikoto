@@ -13,17 +13,19 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-
 import { CollectionPagination } from "@/components/collection/CollectionPagination";
+import { FailureNotice } from "@/components/failure/FailureNotice";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogFooter, DialogHeader } from "@/components/ui/dialog";
 import { FloatingSelect } from "@/components/ui/floating-select";
 import { Input } from "@/components/ui/input";
 import { segmentedItemClassName, segmentedListClassName } from "@/components/ui/segmented";
+import { Skeleton } from "@/components/ui/skeleton";
 import { toastFromError, useToast } from "@/components/ui/toast";
 import { dateTimeFormat, formatNumber } from "@/i18n/format";
 import { useLocale } from "@/i18n/LocaleProvider";
 import { createEffectScope, startLoad } from "@/lib/effectScope";
+import { openLinkInPlace } from "@/lib/linkNavigation";
 import { announceListeningHistoryCleared } from "@/lib/listeningHistoryEvents";
 import {
   listeningApi,
@@ -38,7 +40,6 @@ import {
 } from "@/lib/listeningApi";
 import { parseServerTimestamp } from "@/lib/serverTimestamp";
 import { cn } from "@/lib/tailwindClassNames";
-
 import { ListeningActivityChart } from "./ListeningActivityChart";
 import { ListeningBreakdownCard, type ListeningEntityLinkFactory } from "./ListeningBreakdownCard";
 import { ListeningCalendar } from "./ListeningCalendar";
@@ -59,17 +60,18 @@ import { ListeningRhythm } from "./ListeningRhythm";
 import { ListeningYearHighlights } from "./ListeningYearHighlights";
 import {
   ListeningWorkRow,
-  openLinkInPlace,
   type ListeningHistoryWorkLink,
   type ListeningHistoryWorkLinkFactory,
 } from "./ListeningWorkRow";
+import { ListeningStatisticCard } from "@/features/listening-history/ListeningStatisticCard";
 
 export type { ListeningEntityLinkFactory } from "./ListeningBreakdownCard";
-export { openLinkInPlace } from "./ListeningWorkRow";
 export type { ListeningHistoryWorkLink, ListeningHistoryWorkLinkFactory } from "./ListeningWorkRow";
 
 type LoadState<T> =
-  { status: "loading"; data: T | null } | { status: "ready"; data: T } | { status: "error"; data: T | null };
+  | { status: "loading"; data: T | null }
+  | { status: "ready"; data: T }
+  | { status: "error"; data: T | null; error: unknown };
 
 // The ranking opens with this many works; the rest of the server's ranking shows on request.
 const TOP_WORK_COUNT = 5;
@@ -171,7 +173,7 @@ export function ListeningHistoryPage({
     setStatistics((current) => ({ status: "loading", data: current.data }));
     return startLoad((signal) => listeningApi.statistics(range, signal), {
       onSuccess: (data) => setStatistics({ status: "ready", data }),
-      onError: () => setStatistics((current) => ({ status: "error", data: current.data })),
+      onError: (error) => setStatistics((current) => ({ status: "error", data: current.data, error })),
     });
   }, [range, statisticsToken]);
 
@@ -180,7 +182,7 @@ export function ListeningHistoryPage({
     setPastCalendar((current) => ({ status: "loading", data: current.data }));
     return startLoad((signal) => listeningApi.calendar(null, signal), {
       onSuccess: (data) => setPastCalendar({ status: "ready", data }),
-      onError: () => setPastCalendar((current) => ({ status: "error", data: current.data })),
+      onError: (error) => setPastCalendar((current) => ({ status: "error", data: current.data, error })),
     });
   }, [statisticsToken]);
 
@@ -191,11 +193,11 @@ export function ListeningHistoryPage({
     setYearStatistics((current) => ({ status: "loading", data: current.data }));
     scope.load((signal) => listeningApi.calendar(year, signal), {
       onSuccess: (data) => setYearCalendar({ status: "ready", data }),
-      onError: () => setYearCalendar((current) => ({ status: "error", data: current.data })),
+      onError: (error) => setYearCalendar((current) => ({ status: "error", data: current.data, error })),
     });
     scope.load((signal) => listeningApi.statistics(year as ListeningStatisticsRange, signal), {
       onSuccess: (data) => setYearStatistics({ status: "ready", data }),
-      onError: () => setYearStatistics((current) => ({ status: "error", data: current.data })),
+      onError: (error) => setYearStatistics((current) => ({ status: "error", data: current.data, error })),
     });
     return scope.cancel;
   }, [statisticsToken, year]);
@@ -204,7 +206,7 @@ export function ListeningHistoryPage({
     setProfile((current) => ({ status: "loading", data: current.data }));
     return startLoad((signal) => listeningApi.profile(range, signal), {
       onSuccess: (data) => setProfile({ status: "ready", data }),
-      onError: () => setProfile((current) => ({ status: "error", data: current.data })),
+      onError: (error) => setProfile((current) => ({ status: "error", data: current.data, error })),
     });
   }, [range, statisticsToken]);
 
@@ -212,7 +214,7 @@ export function ListeningHistoryPage({
     setBreakdown((current) => ({ status: "loading", data: current.data }));
     return startLoad((signal) => listeningApi.breakdown(range, rank, signal), {
       onSuccess: (data) => setBreakdown({ status: "ready", data }),
-      onError: () => setBreakdown((current) => ({ status: "error", data: current.data })),
+      onError: (error) => setBreakdown((current) => ({ status: "error", data: current.data, error })),
     });
   }, [range, rank, statisticsToken]);
 
@@ -223,7 +225,7 @@ export function ListeningHistoryPage({
       (signal) => listeningApi.history({ page, pageSize: LISTENING_HISTORY_PAGE_SIZE, query: debouncedQuery }, signal),
       {
         onSuccess: (data) => setHistory({ status: "ready", data }),
-        onError: () => setHistory((current) => ({ status: "error", data: current.data })),
+        onError: (error) => setHistory((current) => ({ status: "error", data: current.data, error })),
       },
     );
   }, [debouncedQuery, historyToken, page, recordsOpen]);
@@ -238,7 +240,6 @@ export function ListeningHistoryPage({
       setPage(1);
       setStatisticsToken((value) => value + 1);
       setHistoryToken((value) => value + 1);
-      toast.success(t("personal.history.cleared"));
     } catch (error) {
       toast.notify(toastFromError(error, t("personal.history.clearFailed")));
     } finally {
@@ -334,17 +335,21 @@ export function ListeningHistoryPage({
             }
           />
         ) : calendar.status === "error" ? (
-          <InlineRetry
-            message={t("personal.history.calendar.failed")}
+          <FailureNotice
+            size="line"
+            title={t("personal.history.calendar.failed")}
+            error={calendar.error}
             onRetry={() => setStatisticsToken((value) => value + 1)}
           />
         ) : (
-          <div className="h-48 animate-pulse rounded-lg bg-muted" />
+          <Skeleton reveal className="h-48 rounded-lg" />
         )}
         {calendarData && year && yearCalendar.status === "error" && (
           <div className="mt-3">
-            <InlineRetry
-              message={t("personal.history.calendar.failed")}
+            <FailureNotice
+              size="line"
+              title={t("personal.history.calendar.failed")}
+              error={yearCalendar.error}
               onRetry={() => setStatisticsToken((value) => value + 1)}
             />
           </div>
@@ -382,8 +387,10 @@ export function ListeningHistoryPage({
           </div>
         </div>
         {statistics.status === "error" && (
-          <InlineRetry
-            message={t("personal.history.statisticsFailed")}
+          <FailureNotice
+            size="line"
+            title={t("personal.history.statisticsFailed")}
+            error={statistics.error}
             onRetry={() => setStatisticsToken((value) => value + 1)}
           />
         )}
@@ -392,34 +399,38 @@ export function ListeningHistoryPage({
           className={cn("space-y-4 transition-opacity", refreshing && "opacity-60")}
         >
           <dl className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-            <Statistic
+            <ListeningStatisticCard
               icon={<Clock />}
               label={t("personal.history.totalTime")}
               value={stats ? formatDuration(stats.listenedSeconds) : null}
+              failed={statistics.status === "error"}
               detail={
                 perActiveDay > 0 ? t("personal.history.perActiveDay", { duration: formatDuration(perActiveDay) }) : null
               }
             />
-            <Statistic
+            <ListeningStatisticCard
               icon={<PlayCircle />}
               label={t("personal.history.plays")}
               value={stats ? formatNumber(stats.listenCount, resolvedLocale) : null}
+              failed={statistics.status === "error"}
               detail={perPlay > 0 ? t("personal.history.perPlay", { duration: formatDuration(perPlay) }) : null}
             />
-            <Statistic
+            <ListeningStatisticCard
               icon={<Disc3 />}
               label={t("personal.history.works")}
               value={stats ? formatNumber(stats.workCount, resolvedLocale) : null}
+              failed={statistics.status === "error"}
               detail={
                 stats && leaderSeconds > 0
                   ? t("personal.history.leaderShare", { percent: sharePercent(leaderSeconds, stats.listenedSeconds) })
                   : null
               }
             />
-            <Statistic
+            <ListeningStatisticCard
               icon={<CalendarDays />}
               label={t("personal.history.activeDays")}
               value={stats ? formatNumber(stats.activeDays, resolvedLocale) : null}
+              failed={statistics.status === "error"}
               detail={activeDayDetail}
               meter={activeDayPercent ?? undefined}
             />
@@ -505,7 +516,7 @@ export function ListeningHistoryPage({
                     {stats.hours && <ListeningHours hours={stats.hours} formatDuration={formatDuration} />}
                   </div>
                 ) : (
-                  <div className="h-48 animate-pulse rounded-lg bg-muted" />
+                  <Skeleton reveal className="h-48 rounded-lg" />
                 )}
               </section>
             </div>
@@ -518,8 +529,10 @@ export function ListeningHistoryPage({
           {t("personal.history.profile.heading")}
         </ReportSectionHeading>
         {profile.status === "error" && (
-          <InlineRetry
-            message={t("personal.history.profile.failed")}
+          <FailureNotice
+            size="line"
+            title={t("personal.history.profile.failed")}
+            error={profile.error}
             onRetry={() => setStatisticsToken((value) => value + 1)}
           />
         )}
@@ -530,7 +543,7 @@ export function ListeningHistoryPage({
           {profile.data ? (
             <ListeningProfileCard profile={profile.data} formatDuration={formatDuration} />
           ) : (
-            profile.status === "loading" && <div className="h-64 animate-pulse rounded-xl border bg-muted/60" />
+            profile.status === "loading" && <Skeleton reveal className="h-64 rounded-xl border bg-muted/60" />
           )}
         </div>
       </section>
@@ -555,8 +568,10 @@ export function ListeningHistoryPage({
           </div>
         </div>
         {breakdown.status === "error" && (
-          <InlineRetry
-            message={t("personal.history.breakdown.failed")}
+          <FailureNotice
+            size="line"
+            title={t("personal.history.breakdown.failed")}
+            error={breakdown.error}
             onRetry={() => setStatisticsToken((value) => value + 1)}
           />
         )}
@@ -578,7 +593,7 @@ export function ListeningHistoryPage({
               />
             ) : (
               breakdown.status === "loading" && (
-                <div key={kind} className="h-64 animate-pulse rounded-xl border bg-muted/60" />
+                <Skeleton key={kind} reveal className="h-64 rounded-xl border bg-muted/60" />
               )
             ),
           )}
@@ -655,8 +670,10 @@ export function ListeningHistoryPage({
                 )}
               </div>
               {history.status === "error" && (
-                <InlineRetry
-                  message={t("personal.history.loadFailed")}
+                <FailureNotice
+                  size="line"
+                  title={t("personal.history.loadFailed")}
+                  error={history.error}
                   onRetry={() => setHistoryToken((value) => value + 1)}
                 />
               )}
@@ -728,7 +745,7 @@ export function ListeningHistoryPage({
               <a
                 href={timeZoneLink.href}
                 className="rounded-sm font-medium text-foreground underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                onClick={(event) => openLinkInPlace(event, timeZoneLink)}
+                onClick={(event) => openLinkInPlace(event, timeZoneLink.open)}
               >
                 {t("personal.history.changeTimeZone")}
               </a>
@@ -781,57 +798,6 @@ function ReportSectionHeading({
         {children}
       </h2>
       <span className="text-xs text-muted-foreground">{t(`personal.history.ranges.${range}`)}</span>
-    </div>
-  );
-}
-
-/** A report total with an optional derived figure and a meter for a share. */
-function Statistic({
-  icon,
-  label,
-  value,
-  detail,
-  meter,
-}: {
-  icon: ReactNode;
-  label: string;
-  value: string | null;
-  detail?: string | null;
-  /** A percentage shown as a thin meter under the value. */
-  meter?: number;
-}) {
-  return (
-    <div className="theme-card-surface flex min-w-0 flex-col gap-1 rounded-xl border bg-card px-4 py-3">
-      <div className="flex min-w-0 items-center gap-2">
-        <span className="shrink-0 text-primary [&>svg]:h-4 [&>svg]:w-4" aria-hidden="true">
-          {icon}
-        </span>
-        <dt className="truncate text-xs text-muted-foreground">{label}</dt>
-      </div>
-      <dd className="truncate text-xl font-semibold">
-        {value ?? <span className="inline-block h-6 w-20 animate-pulse rounded bg-muted align-middle" />}
-      </dd>
-      {meter !== undefined && (
-        <dd className="h-1 overflow-hidden rounded-full bg-primary/15" aria-hidden="true">
-          <span className="block h-full rounded-full bg-primary" style={{ width: `${meter}%` }} />
-        </dd>
-      )}
-      <dd className="min-h-4 truncate text-2xs text-muted-foreground">{detail}</dd>
-    </div>
-  );
-}
-
-function InlineRetry({ message, onRetry }: { message: string; onRetry: () => void }) {
-  const { t } = useTranslation();
-  return (
-    <div
-      role="alert"
-      className="flex items-center justify-between gap-3 rounded-lg border border-error-border bg-error-surface px-3 py-2 text-sm text-error-foreground"
-    >
-      <span>{message}</span>
-      <Button size="sm" variant="outline" onClick={onRetry}>
-        {t("common.retry")}
-      </Button>
     </div>
   );
 }

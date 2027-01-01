@@ -37,6 +37,7 @@ import {
   playableFiles,
   type TreeTrack,
 } from "@/features/work-detail/media/mediaTreeModel";
+import { useThumbnailRetry } from "@/features/work-detail/media/useThumbnailRetry";
 import { useDismissiblePopover } from "@/hooks/useDismissiblePopover";
 import i18n from "@/i18n";
 import { assetURL } from "@/lib/api";
@@ -45,7 +46,7 @@ import { type LyricsChoice, lyricsChoiceDisplayLabel } from "@/player/lyricsMatc
 import { lyricsLanguageLabelKey } from "@/lib/lyricsLanguage";
 import { preferredLyricsMediaItemID, useLibraryPlayer } from "@/player/PlayerProvider";
 
-export type DirectoryPlayFolder = (tracks: TreeTrack[], locationId: number) => void;
+export type DirectoryPlayFolder = (tracks: TreeTrack[], locationId: number, startPositionSeconds?: number) => void;
 
 export type DirectoryFileHandlers = {
   onPlayFolder?: DirectoryPlayFolder;
@@ -115,7 +116,14 @@ function openFile(
   previewSiblings: FilePreviewState[],
 ) {
   if (state.preview && file.kind === "video") {
-    handlers.onPreview?.(filePreviewRequest(state.preview, previewSiblings));
+    const { onPlayFolder } = handlers;
+    handlers.onPreview?.({
+      ...filePreviewRequest(state.preview, previewSiblings),
+      listening: onPlayFolder && {
+        locationIds: new Set(tracks.map((track) => track.locationId)),
+        play: (locationId, position) => onPlayFolder(tracks, locationId, position),
+      },
+    });
     return;
   }
   if (state.canPlay) {
@@ -373,10 +381,9 @@ export function DirectoryImageTile({
   previewSiblings: FilePreviewState[];
   onPreview?: (request: FilePreviewRequest) => void;
 }) {
-  const [thumbnailFailed, setThumbnailFailed] = useState(false);
   const name = fileLabel(file, useDirectoryOriginalNames());
   const preview = previewForFile(file);
-  const thumbnail = thumbnailFailed ? "" : imageThumbnailURL(file);
+  const thumbnail = useThumbnailRetry(imageThumbnailURL(file));
   const canPreview = Boolean(preview && onPreview);
   return (
     <button
@@ -391,14 +398,14 @@ export function DirectoryImageTile({
       }}
     >
       <span className="relative block aspect-square w-full overflow-hidden rounded-md border bg-muted">
-        {thumbnail ? (
+        {thumbnail.src ? (
           <img
-            src={assetURL(thumbnail)}
+            src={assetURL(thumbnail.src)}
             alt=""
             loading="lazy"
             decoding="async"
             className="h-full w-full object-cover transition-transform duration-300 motion-safe:group-hover:scale-[1.03]"
-            onError={() => setThumbnailFailed(true)}
+            onError={thumbnail.onError}
           />
         ) : (
           <span className="grid h-full w-full place-items-center text-muted-foreground">

@@ -1,4 +1,4 @@
-import { Settings2, X } from "lucide-react";
+import { BellRing, ListTree, Loader2, Radar, Settings2, TrendingUp, X, type LucideIcon } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
@@ -8,6 +8,7 @@ import { Dialog, DialogBody } from "@/components/ui/dialog";
 import { MobileSheet } from "@/components/ui/mobile-sheet";
 import { segmentedItemClassName, segmentedListClassName } from "@/components/ui/segmented";
 import { SubNavTabs } from "@/components/ui/sub-nav";
+import { ListedOnlySwitch } from "@/components/work-collection/ListedOnlySwitch";
 import { ShownWorksActionMenu, ShownWorksActionStatus } from "@/components/work-collection/ShownWorksActions";
 import {
   discoverCardLayout,
@@ -15,7 +16,18 @@ import {
   useWorkCollectionLayout,
   WorkCollectionDisplayPicker,
 } from "@/components/work-collection/WorkCollectionLayout";
-import { openWorkDetail } from "@/app/workDetailNavigation";
+import { openWorkDetail, type WorkDetailIntent } from "@/lib/workDetailNavigation";
+import {
+  LISTED_PAGE_SIZES,
+  LISTED_SEARCH_KEYS,
+  ListedSourcePicker,
+  ListedView,
+  listedPageSize as readListedPageSize,
+  listedSearch,
+  listedStateFromSearch,
+  useListedSummary,
+  type ListedState,
+} from "@/features/listed";
 import { RankingSettings } from "@/features/rankings/RankingSettings";
 import {
   DEFAULT_RANKING_ORDER,
@@ -36,6 +48,7 @@ import { ReleaseFeed } from "@/features/subscriptions/ReleaseFeed";
 import { SubscriptionManager } from "@/features/subscriptions/SubscriptionManager";
 import {
   canonicalSubscriptionSearch,
+  listedOnlyFromSearch,
   RELEASE_FEED_DAY_OPTIONS,
   releaseFeedDayCount,
   releaseFeedPageFromSearch,
@@ -64,18 +77,24 @@ import { useMobileNavigationLayout } from "@/hooks/useMobileNavigationLayout";
 import i18n from "@/i18n";
 import { api } from "@/lib/api";
 import { NAVIGATION_EVENT, requestHistoryScrollRestoration } from "@/lib/browserHistory";
+import { deviceKey, localStore } from "@/lib/clientStorage";
 import type { RankingOrder } from "@/lib/rankingApi";
 import { cn } from "@/lib/tailwindClassNames";
 import { openWorkflowPath, openWorkflowRun } from "@/lib/workflowLinks";
 
-const feedDaysStorageKey = "kikoto:release-feed-days";
+const feedDaysStorageKey = deviceKey("kikoto:release-feed-days");
+const listedPageSizeStorageKey = deviceKey("kikoto:listed-page-size");
+
+/** The same glyphs as the workflows that fill each view. */
+const viewIcons: Record<SubscriptionView, LucideIcon> = {
+  releases: BellRing,
+  rankings: TrendingUp,
+  listed: ListTree,
+  watch: Radar,
+};
 
 function readFeedDays(): ReleaseFeedDayCount {
-  try {
-    return releaseFeedDayCount(localStorage.getItem(feedDaysStorageKey));
-  } catch {
-    return releaseFeedDayCount(null);
-  }
+  return releaseFeedDayCount(localStore.read(feedDaysStorageKey));
 }
 
 function patchedLocation(patch: Record<string, string | null>) {
@@ -103,26 +122,19 @@ function pushSearch(patch: Record<string, string | null>) {
   window.dispatchEvent(new Event(NAVIGATION_EVENT));
 }
 
-/** Opens a ranked code: its work, or a remote list's source page for a code the library lacks. */
-function openRankedWork(code: string, remoteSourceId: number | null) {
-  if (remoteSourceId === null) {
-    openWorkCodeRoute(code);
-    return;
-  }
-  openWorkDetail(
-    { kind: "remote-only", sourceId: remoteSourceId, remoteCode: code },
-    {
-      returnTo: `${window.location.pathname}${window.location.search}${window.location.hash}`,
-      returnLabel: i18n.t("common.back"),
-    },
-  );
+function openRankedWork(work: WorkDetailIntent) {
+  openWorkDetail(work, {
+    returnTo: `${window.location.pathname}${window.location.search}${window.location.hash}`,
+    returnLabel: i18n.t("common.back"),
+  });
 }
 
 /**
  * Discover, where to find what to listen to next (`/discover`). New releases
  * shows new works from subscribed circles, series, and voice actors, grouped
- * by day; Rankings the tracked rankings with how they changed; and Watch the
- * shared Availability Watch pool. All three lay their cards out alike, in one
+ * by day; Rankings the tracked rankings with how they changed; Listed, while a
+ * list source is enabled, the works those sources list; and Watch the shared
+ * Availability Watch pool. All of them lay their cards out alike, in one
  * display choice kept apart from the Library's and shared with For you, under
  * one toolbar whose Actions, Display options, and Settings keep their places.
  * The subscriptions with their refresh schedule, the tracked rankings, and the
@@ -168,6 +180,12 @@ export function SubscriptionsPage({
   const [feedPage, setFeedPage] = useState(() => releaseFeedPageFromSearch(window.location.search));
   const [feedDays, setFeedDays] = useState(readFeedDays);
   const feedRef = useRef<HTMLDivElement | null>(null);
+  const listed = useListedSummary(true);
+  const [listedState, setListedState] = useState(() => listedStateFromSearch(window.location.search));
+  const [listedOnly, setListedOnly] = useState(() => listedOnlyFromSearch(window.location.search));
+  const [listedPageSize, setListedPageSize] = useState(() =>
+    readListedPageSize(localStore.read(listedPageSizeStorageKey)),
+  );
   const layout = useWorkCollectionLayout(undefined, DISCOVER_LAYOUT_STORE);
   const cardLayout = discoverCardLayout(
     mobile ? layout.mobileCardMode : layout.desktopCardMode,
@@ -176,8 +194,12 @@ export function SubscriptionsPage({
   );
   const panels = SUBSCRIPTION_PANELS.filter((item) => item !== "watch" || canRunWorkflows);
   const activePanel = panel && panels.includes(panel) ? panel : panel ? "subscriptions" : null;
-  const views = SUBSCRIPTION_VIEWS.filter((item) => item !== "watch" || canRunWorkflows);
-  const activeView = views.includes(view) ? view : "releases";
+  const views = SUBSCRIPTION_VIEWS.filter(
+    (item) => (item !== "watch" || canRunWorkflows) && (item !== "listed" || listed.available),
+  );
+  // A Listed address waits for the list sources' answer before it falls back to New releases.
+  const listedPending = view === "listed" && !listed.loaded;
+  const activeView = views.includes(view) || listedPending ? view : "releases";
   // The Watch view and the watch's settings share one watch and its poll.
   const watchState = useAvailabilityWatch(canRunWorkflows && (activeView === "watch" || activePanel === "watch"));
   const [watchTargetId, setWatchTargetId] = useState<number | null>(null);
@@ -240,6 +262,8 @@ export function SubscriptionsPage({
       setRankingCompare(rankingCompareFromSearch(window.location.search));
       setRankingAt(rankingAtFromSearch(window.location.search));
       setRankingOrder(rankingOrderFromSearch(window.location.search));
+      setListedState(listedStateFromSearch(window.location.search));
+      setListedOnly(listedOnlyFromSearch(window.location.search));
     };
     window.addEventListener(NAVIGATION_EVENT, sync);
     window.addEventListener("popstate", sync);
@@ -261,7 +285,9 @@ export function SubscriptionsPage({
     setRankingAt(null);
     setRankingOrder(null);
     setWatchTargetId(null);
+    setListedState(listedStateFromSearch(""));
     replaceSearch({
+      ...Object.fromEntries(LISTED_SEARCH_KEYS.map((key) => [key, null])),
       view: next === "releases" ? null : next,
       page: null,
       list: null,
@@ -271,6 +297,39 @@ export function SubscriptionsPage({
       sort: null,
     });
   };
+  // The Listed view's state is all in the address; a push is a history entry of its own.
+  const changeListedState = (next: ListedState, history: "push" | "replace") => {
+    const location = `${window.location.pathname}${listedSearch(window.location.search, next)}`;
+    if (history === "push") {
+      window.history.pushState(requestHistoryScrollRestoration(window.history.state, window.scrollY), "", location);
+    } else {
+      window.history.replaceState(window.history.state, "", location);
+    }
+    setListedState(next);
+  };
+  const changeListedPageSize = (value: number) => {
+    const size = readListedPageSize(value);
+    setListedPageSize(size);
+    // The choice lasts for this visit when local storage is unavailable.
+    localStore.write(listedPageSizeStorageKey, String(size));
+    changeListedState({ ...listedState, page: 1, newPage: 1 }, "replace");
+  };
+  const listedOnlyFilter = listed.available
+    ? {
+        on: listedOnly,
+        onChange: (on: boolean) => {
+          setListedOnly(on);
+          setFeedPage(1);
+          replaceSearch({ listedOnly: on ? "1" : null, page: null });
+        },
+      }
+    : null;
+  // Opening Listed records the visit, which clears the new-listings dot.
+  const markListedSeen = listed.markSeen;
+  const listedOpen = activeView === "listed" && listed.available;
+  useEffect(() => {
+    if (listedOpen && !readOnly) void markListedSeen();
+  }, [listedOpen, markListedSeen, readOnly]);
   // A chip opens in the order last chosen on it, named in the location.
   const changeRankingList = (next: number) => {
     const list = rankings.overview?.lists.find((item) => item.id === next);
@@ -312,11 +371,8 @@ export function SubscriptionsPage({
   const changeFeedDays = (value: number) => {
     const days = releaseFeedDayCount(value);
     setFeedDays(days);
-    try {
-      localStorage.setItem(feedDaysStorageKey, String(days));
-    } catch {
-      // The choice lasts for this visit when local storage is unavailable.
-    }
+    // The choice lasts for this visit when local storage is unavailable.
+    localStore.write(feedDaysStorageKey, String(days));
     changeFeedPage(1);
   };
   // The feed page's works can have their metadata synced and their sources
@@ -355,7 +411,11 @@ export function SubscriptionsPage({
   const settings = activePanel && (
     <div className="flex min-h-0 flex-col gap-4">
       <div className="flex items-center justify-between gap-1">
-        <div role="tablist" aria-label={t("subscriptions.settings")} className={segmentedListClassName()}>
+        <div
+          role="tablist"
+          aria-label={t("subscriptions.settings")}
+          className={segmentedListClassName("w-full sm:w-fit")}
+        >
           {panels.map((item) => (
             <button
               key={item}
@@ -364,7 +424,7 @@ export function SubscriptionsPage({
               id={`subscriptions-tab-${item}`}
               aria-selected={activePanel === item}
               aria-controls="subscriptions-settings-panel"
-              className={segmentedItemClassName(activePanel === item)}
+              className={segmentedItemClassName(activePanel === item, "grow justify-center px-2 sm:grow-0 sm:px-3")}
               onClick={() => showPanel(item)}
             >
               {t(`subscriptions.panels.${item}`)}
@@ -426,6 +486,7 @@ export function SubscriptionsPage({
               items={views.map((item) => ({
                 value: item,
                 label: t(`subscriptions.views.${item}`),
+                icon: viewIcons[item],
                 id: `subscriptions-view-${item}`,
                 controls: "subscriptions-view-panel",
                 suffix:
@@ -440,15 +501,35 @@ export function SubscriptionsPage({
                     >
                       <span className="sr-only">{t("subscriptions.views.rankingsUnseen")}</span>
                     </span>
+                  ) : item === "listed" && (listed.summary?.newUnseen ?? 0) > 0 ? (
+                    <span
+                      className="h-2 w-2 shrink-0 rounded-full bg-primary"
+                      title={t("subscriptions.views.listedUnseen")}
+                    >
+                      <span className="sr-only">{t("subscriptions.views.listedUnseen")}</span>
+                    </span>
                   ) : undefined,
               }))}
               trailing={
                 <>
+                  {activeView === "listed" && listed.summary && (
+                    <ListedSourcePicker
+                      summary={listed.summary}
+                      source={listedState.source}
+                      onChange={(source) =>
+                        changeListedState({ ...listedState, source, batch: null, newPage: 1, page: 1 }, "replace")
+                      }
+                    />
+                  )}
+                  {activeView === "releases" && listedOnlyFilter && <ListedOnlySwitch filter={listedOnlyFilter} />}
                   {/* Every view keeps the same three controls in place. */}
                   {activeView === "releases" ? (
                     <ShownWorksActionMenu actions={feedActions} requests={feedActionRequests} />
                   ) : activeView === "rankings" ? (
                     <ShownWorksActionMenu actions={rankingActions} requests={rankingActionRequests} />
+                  ) : activeView === "listed" ? (
+                    // Listed works are mostly outside the library, so the actions on shown works do not apply.
+                    <ShownWorksActionMenu actions={feedActions} requests={{}} />
                   ) : (
                     <WatchPoolActionMenu
                       watch={watchState.watch}
@@ -478,7 +559,13 @@ export function SubscriptionsPage({
                             value: (count: number) => t("subscriptions.feed.daysPerPageValue", { count }),
                           },
                         }
-                      : {})}
+                      : activeView === "listed"
+                        ? {
+                            pageSize: listedPageSize,
+                            pageSizeOptions: LISTED_PAGE_SIZES,
+                            onPageSizeChange: changeListedPageSize,
+                          }
+                        : {})}
                   />
                   <Button
                     variant="toolbar"
@@ -510,6 +597,31 @@ export function SubscriptionsPage({
                 preselect={watchPreselect}
                 onOpenRun={openRun}
               />
+            ) : activeView === "listed" ? (
+              <section className="min-w-0" aria-label={t("subscriptions.views.listed")}>
+                {listed.summary ? (
+                  <ListedView
+                    summary={listed.summary}
+                    state={listedState}
+                    layout={{
+                      cardLayout,
+                      mobileColumns: layout.mobileColumns,
+                      desktopColumns: layout.desktopColumns,
+                      pageSize: listedPageSize,
+                    }}
+                    demo={readOnly}
+                    canWatch={!readOnly && canRunWorkflows && canManageSchedule}
+                    canMark={canMark}
+                    onStateChange={changeListedState}
+                    onOpenWork={(code) => openWorkCodeRoute(code)}
+                  />
+                ) : (
+                  <div className="flex items-center gap-2 py-10 text-sm text-muted-foreground" role="status">
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                    {t("common.loading")}
+                  </div>
+                )}
+              </section>
             ) : activeView === "releases" ? (
               <section className="min-w-0 space-y-4" aria-label={t("subscriptions.feed.label")}>
                 <ShownWorksActionStatus actions={feedActions} onOpenRun={openRun} />
@@ -535,6 +647,7 @@ export function SubscriptionsPage({
                   }
                   sourceCheck={feedActions.sourceCheck}
                   reloadKey={feedReload}
+                  listedOnly={Boolean(listedOnlyFilter?.on)}
                   onOpenWork={(code) => openWorkCodeRoute(code)}
                   onPageChange={changeFeedPage}
                   onLoaded={(page) => setUnread(page.unreadCount)}
@@ -557,6 +670,7 @@ export function SubscriptionsPage({
                   canWatch={!readOnly && canRunWorkflows && canManageSchedule}
                   actions={rankingActions}
                   reloadKey={rankingReload}
+                  listedOnly={listedOnlyFilter}
                   cardLayout={cardLayout}
                   mobileColumns={layout.mobileColumns}
                   desktopColumns={layout.desktopColumns}

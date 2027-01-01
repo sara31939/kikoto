@@ -4,12 +4,11 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"github.com/yexca/kikoto/backend/internal/contentpolicy"
 	"github.com/yexca/kikoto/backend/internal/personal"
+	"github.com/yexca/kikoto/backend/internal/searchtext"
 	"github.com/yexca/kikoto/backend/internal/sqlutil"
-	"net"
 	"strconv"
 	"strings"
 	"time"
@@ -386,7 +385,7 @@ func scanVoiceSummaryRow(scanner voiceSummaryScanner) (voiceSummary, error) {
 }
 
 func filterVoiceSummaries(items []voiceSummary, query string, filter string, tagFilter string) []voiceSummary {
-	needle := strings.ToLower(strings.TrimSpace(query))
+	needle := searchtext.Fold(query)
 	filter = strings.ToLower(strings.TrimSpace(filter))
 	filtered := make([]voiceSummary, 0, len(items))
 	for _, item := range items {
@@ -423,23 +422,21 @@ func filterVoiceSummariesByUserState(items []voiceSummary, filter string, tagFil
 }
 
 func voiceSummaryMatchesQuery(item voiceSummary, needle string) bool {
-	if needle == "" || strings.Contains(strings.ToLower(item.DisplayName), needle) || strings.Contains(strconv.FormatInt(item.PersonID, 10), needle) {
+	if needle == "" || searchtext.Contains(item.DisplayName, needle) || strings.Contains(strconv.FormatInt(item.PersonID, 10), needle) {
 		return true
 	}
-	for _, alias := range item.Aliases {
-		if strings.Contains(strings.ToLower(alias), needle) {
-			return true
-		}
+	if anyValueContains(item.Aliases, needle) {
+		return true
 	}
 	for _, tag := range item.UserTags {
-		if strings.Contains(strings.ToLower(tag.Name), needle) {
+		if searchtext.Contains(tag.Name, needle) {
 			return true
 		}
 	}
 	if item.LatestWork == nil {
 		return false
 	}
-	return strings.Contains(strings.ToLower(item.LatestWork.PrimaryCode), needle) || strings.Contains(strings.ToLower(item.LatestWork.Title), needle)
+	return strings.Contains(strings.ToLower(item.LatestWork.PrimaryCode), needle) || searchtext.Contains(item.LatestWork.Title, needle)
 }
 
 func voiceSummaryHasTag(item voiceSummary, tagFilter string) bool {
@@ -584,7 +581,7 @@ func (s *Server) loadVoiceUserTagsBatch(ctx context.Context, userID int64) (map[
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	result := map[int64][]voiceUserTag{}
 	for rows.Next() {
 		var personID int64
@@ -676,7 +673,7 @@ func (s *Server) loadVoiceWorkRows(ctx context.Context, userID int64, personID i
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	// The caller's enrichment issues further queries, so the cursor releases
 	// its pooled connection before this returns.
 	workRows := []voiceWorkRow{}
@@ -978,36 +975,4 @@ func mergeVoiceSourceStats(left []circleSourceStat, right []circleSourceStat) []
 		result = append(result, item)
 	}
 	return result
-}
-
-func voiceRemoteSourceErrorStatus(err error, ctxErr error) (string, string) {
-	if errors.Is(err, context.DeadlineExceeded) || errors.Is(ctxErr, context.DeadlineExceeded) {
-		return "timeout", "Remote source timed out."
-	}
-	var netErr net.Error
-	if errors.As(err, &netErr) && netErr.Timeout() {
-		return "timeout", "Remote source timed out."
-	}
-	var syntaxErr *json.SyntaxError
-	if errors.As(err, &syntaxErr) {
-		return "invalid_response", "Remote source returned an invalid response."
-	}
-	var typeErr *json.UnmarshalTypeError
-	if errors.As(err, &typeErr) {
-		return "invalid_response", "Remote source returned an invalid response."
-	}
-	message := strings.ToLower(err.Error())
-	switch {
-	case strings.Contains(message, "api url is not configured"):
-		return "misconfigured", "Remote source API endpoint is not configured."
-	case strings.Contains(message, "connection refused"),
-		strings.Contains(message, "no such host"),
-		strings.Contains(message, "network is unreachable"),
-		strings.Contains(message, "server misbehaving"):
-		return "unavailable", "Remote source is unavailable."
-	case strings.Contains(message, "remote source returned http"):
-		return "unavailable", "Remote source is unavailable."
-	default:
-		return "error", "Remote source is unavailable."
-	}
 }

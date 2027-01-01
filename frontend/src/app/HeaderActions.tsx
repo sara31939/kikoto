@@ -1,26 +1,29 @@
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { LogIn, Zap } from "lucide-react";
+import { LogIn } from "lucide-react";
 
-import { AppearanceControls } from "@/app/AppearanceControls";
+import { AppearanceControls, AppearanceModeSwitch } from "@/app/AppearanceControls";
 import { AccountPanel, type AccountDestination } from "@/app/header/AccountPanel";
 import { HeaderPopover, PopoverHeader, trayButtonClass } from "@/app/header/HeaderPopover";
 import type { LanguageControl } from "@/app/header/LanguageControls";
 import { NotificationCenter } from "@/app/header/NotificationCenter";
 import { UserAvatar, userDisplayName } from "@/app/header/UserAvatar";
 import { useServerConnection } from "@/app/header/useServerConnection";
-import type { PageID } from "@/app/navigation";
 import {
+  applyThemeHue,
   applyThemeMode,
   applyThemePalette,
   applyThemePreset,
+  getStoredThemeHue,
   getStoredThemeMode,
   getStoredThemePalette,
   getStoredThemePreset,
+  storeThemeHue,
   storeThemeMode,
   storeThemePalette,
   storeThemePreset,
   THEME_CHANGE_EVENT,
+  THEME_HUE_CHANGE_EVENT,
   THEME_PALETTE_CHANGE_EVENT,
   THEME_PRESET_CHANGE_EVENT,
   type ThemeMode,
@@ -31,7 +34,9 @@ import {
 import { ThemeTrigger } from "@/app/ThemeTrigger";
 import { useMetadataDisplayLanguage } from "@/features/maintenance/useMetadataDisplayLanguage";
 import { Button } from "@/components/ui/button";
+import { MobileSheet } from "@/components/ui/mobile-sheet";
 import type { CurrentUser } from "@/lib/api";
+import type { PageID } from "@/lib/appPages";
 import { cx } from "@/lib/classNames";
 import { isNativeApp } from "@/lib/serverConfig";
 import type { UiLocale } from "@/i18n";
@@ -49,7 +54,6 @@ type HeaderActionsProps = {
   onOpenLogin: () => void;
   onOpenPage: (id: PageID) => void;
   onOpenPath: (path: string, state?: unknown) => void;
-  onOpenCommandPalette: () => void;
   onLocaleChange: (locale: UiLocale) => Promise<void>;
 };
 
@@ -60,15 +64,10 @@ const accountTriggerCurrentClass: Record<AccountDestination["placement"], string
   wide: "lg:bg-primary/10 lg:ring-1 lg:ring-primary/30",
 };
 
-const appleShortcuts = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
-const commandShortcutLabel = appleShortcuts ? "⌘K" : "Ctrl K";
-const commandShortcutKeys = appleShortcuts ? "Meta+K" : "Control+K";
-
 // Phones show Notifications and the account avatar; the account panel opens
-// Quick actions and Appearance there. Wider screens group Quick actions,
-// Notifications, and Appearance in a tray before the avatar. Quick actions stays
-// an icon so it is not mistaken for the library search field. Languages and the
-// native server connection live in the account panel on every screen size.
+// Appearance there. Wider screens group Notifications and Appearance in a tray
+// before the avatar. Languages and the native server connection live in the
+// account panel on every screen size.
 export function HeaderActions({
   user,
   canView,
@@ -78,7 +77,6 @@ export function HeaderActions({
   onOpenLogin,
   onOpenPage,
   onOpenPath,
-  onOpenCommandPalette,
   onLocaleChange,
 }: HeaderActionsProps) {
   const { t } = useTranslation();
@@ -87,11 +85,12 @@ export function HeaderActions({
   const [themeMode, setThemeMode] = useState<ThemeMode>(() => getStoredThemeMode());
   const [themePreset, setThemePreset] = useState<ThemePreset>(() => getStoredThemePreset());
   const [themePalette, setThemePalette] = useState<ThemePalette>(() => getStoredThemePalette());
+  const [themeHue, setThemeHue] = useState<number | null>(() => getStoredThemeHue());
   const [themeOpen, setThemeOpen] = useState(false);
   const [userOpen, setUserOpen] = useState(false);
   const [mobileAccountOpen, setMobileAccountOpen] = useState(false);
   const [localeBusy, setLocaleBusy] = useState(false);
-  const [localeError, setLocaleError] = useState("");
+  const [localeError, setLocaleError] = useState<unknown>(null);
   const server = useServerConnection(user);
   const locale = useLocale();
   // Every signed-in user chooses an own metadata language; anonymous visitors
@@ -106,11 +105,11 @@ export function HeaderActions({
   const changeLocale = async (next: UiLocale) => {
     if (localeBusy || next === locale.preference) return;
     setLocaleBusy(true);
-    setLocaleError("");
+    setLocaleError(null);
     try {
       await onLocaleChange(next);
-    } catch {
-      setLocaleError(t("appearance.saveFailed"));
+    } catch (error) {
+      setLocaleError(error);
     } finally {
       setLocaleBusy(false);
     }
@@ -134,6 +133,16 @@ export function HeaderActions({
     storeThemePalette(themePalette);
   }, [themePalette]);
 
+  // A custom hue follows the preset's rule, so a preset change derives it again.
+  useEffect(() => {
+    applyThemeHue(themePreset, themeHue);
+  }, [themePreset, themeHue]);
+
+  const changeThemeHue = (hue: number) => {
+    setThemeHue(hue);
+    storeThemeHue(hue);
+  };
+
   useEffect(() => {
     const syncTheme = (event: Event) => setThemeMode((event as CustomEvent<ThemeMode>).detail ?? getStoredThemeMode());
     window.addEventListener(THEME_CHANGE_EVENT, syncTheme);
@@ -154,8 +163,14 @@ export function HeaderActions({
     return () => window.removeEventListener(THEME_PALETTE_CHANGE_EVENT, syncPalette);
   }, []);
 
+  useEffect(() => {
+    const syncHue = (event: Event) => setThemeHue((event as CustomEvent<number>).detail ?? getStoredThemeHue());
+    window.addEventListener(THEME_HUE_CHANGE_EVENT, syncHue);
+    return () => window.removeEventListener(THEME_HUE_CHANGE_EVENT, syncHue);
+  }, []);
+
   const language: LanguageControl = {
-    localePreference: locale.preference,
+    activeLocale: locale.resolvedLocale,
     onLocaleChange: changeLocale,
     localeBusy,
     localeError,
@@ -163,7 +178,7 @@ export function HeaderActions({
       ? {
           value: metadataDisplayLanguage.value,
           busy: metadataDisplayLanguage.busy,
-          failed: metadataDisplayLanguage.failed,
+          error: metadataDisplayLanguage.error,
           onChange: metadataDisplayLanguage.change,
         }
       : undefined,
@@ -179,14 +194,17 @@ export function HeaderActions({
       mode={themeMode}
       preset={themePreset}
       palette={themePalette}
+      hue={themeHue}
       onModeChange={setThemeMode}
       onPresetChange={setThemePreset}
       onPaletteChange={setThemePalette}
+      onHueChange={changeThemeHue}
     />
   );
 
-  // One panel serves both triggers; `close` belongs to the popover it is in. The phone
-  // panel also holds Quick actions and Appearance, which its header has no buttons for.
+  // One panel serves both triggers; `close` belongs to the surface it is in. The phone
+  // panel also holds Appearance, which its header has no button for: the mode on the
+  // entry itself, style and color expanding below it.
   const accountPanel = (close: () => void, phone: boolean) => (
     <AccountPanel
       user={user}
@@ -198,15 +216,26 @@ export function HeaderActions({
         close();
         onOpenPage(id);
       }}
-      onOpenQuickActions={
+      appearance={
         phone
-          ? () => {
-              close();
-              onOpenCommandPalette();
+          ? {
+              modeSwitch: <AppearanceModeSwitch mode={themeMode} onModeChange={setThemeMode} />,
+              content: (
+                <AppearanceControls
+                  includeMode={false}
+                  mode={themeMode}
+                  preset={themePreset}
+                  palette={themePalette}
+                  hue={themeHue}
+                  onModeChange={setThemeMode}
+                  onPresetChange={setThemePreset}
+                  onPaletteChange={setThemePalette}
+                  onHueChange={changeThemeHue}
+                />
+              ),
             }
           : undefined
       }
-      appearance={phone ? { detail: t(`appearance.${themeMode}`), content: appearanceControls } : undefined}
       onLogout={() => {
         close();
         onLogout();
@@ -225,18 +254,6 @@ export function HeaderActions({
   return (
     <div className="flex shrink-0 items-center gap-0.5 sm:gap-2">
       <div className="contents sm:flex sm:items-center sm:gap-0.5 sm:rounded-full sm:border sm:bg-background/70 sm:p-0.5">
-        <Button
-          variant="ghost"
-          size="icon"
-          aria-label={t("header.quickActions")}
-          aria-keyshortcuts={commandShortcutKeys}
-          title={`${t("header.quickActions")} (${commandShortcutLabel})`}
-          className={cx(trayButtonClass, "max-sm:hidden")}
-          onClick={onOpenCommandPalette}
-        >
-          <Zap className="h-4 w-4" />
-        </Button>
-
         {user && <NotificationCenter user={user} canView={canView} readOnly={readOnly} onOpenPath={onOpenPath} />}
 
         {/* Phones open Appearance from the account panel. */}
@@ -265,37 +282,38 @@ export function HeaderActions({
 
       <span aria-hidden="true" className="hidden h-5 w-px bg-border sm:block" />
 
+      {/* Phones open the account panel as a bottom sheet, within reach of the thumb. */}
       <div className="sm:hidden">
-        <HeaderPopover
-          open={mobileAccountOpen}
-          onOpenChange={openAccount(setMobileAccountOpen)}
-          trigger={
-            user ? (
-              <Button
-                variant="ghost"
-                size="icon"
-                aria-label={t("account.accountMenu")}
-                title={t("account.accountMenu")}
-                className={cx("relative h-11 w-11 rounded-full aria-expanded:bg-muted", currentClass)}
-              >
-                <UserAvatar user={user} className="h-8 w-8 text-xs" />
-              </Button>
-            ) : (
-              <Button
-                variant="ghost"
-                size="icon"
-                aria-label={t("account.signIn")}
-                title={t("account.signIn")}
-                className={cx(trayButtonClass, currentClass)}
-              >
-                <LogIn className="h-4 w-4" />
-              </Button>
-            )
-          }
-          ariaLabel={t("account.account")}
-        >
-          <div className="w-[min(20rem,calc(100vw-1rem))]">{accountPanel(() => setMobileAccountOpen(false), true)}</div>
-        </HeaderPopover>
+        {user ? (
+          <Button
+            variant="ghost"
+            size="icon"
+            aria-label={t("account.accountMenu")}
+            title={t("account.accountMenu")}
+            aria-haspopup="dialog"
+            aria-expanded={mobileAccountOpen}
+            className={cx("relative h-11 w-11 rounded-full aria-expanded:bg-muted", currentClass)}
+            onClick={() => openAccount(setMobileAccountOpen)(!mobileAccountOpen)}
+          >
+            <UserAvatar user={user} className="h-8 w-8 text-xs" />
+          </Button>
+        ) : (
+          <Button
+            variant="ghost"
+            size="icon"
+            aria-label={t("account.signIn")}
+            title={t("account.signIn")}
+            aria-haspopup="dialog"
+            aria-expanded={mobileAccountOpen}
+            className={cx(trayButtonClass, currentClass)}
+            onClick={() => openAccount(setMobileAccountOpen)(!mobileAccountOpen)}
+          >
+            <LogIn className="h-4 w-4" />
+          </Button>
+        )}
+        <MobileSheet open={mobileAccountOpen} onOpenChange={setMobileAccountOpen} ariaLabel={t("account.account")}>
+          {accountPanel(() => setMobileAccountOpen(false), true)}
+        </MobileSheet>
       </div>
 
       <div className="hidden sm:block">

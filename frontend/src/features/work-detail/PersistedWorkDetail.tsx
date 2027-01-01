@@ -15,7 +15,7 @@ import type { WorkPreview } from "@/features/work-detail/workDetailShared";
 import { useWorkPlaybackCursor } from "@/features/work-detail/media/useWorkPlaybackCursor";
 import { treeStats } from "@/features/work-detail/media/mediaTreeModel";
 import i18n from "@/i18n";
-import { openDetailTagSearch, workHasNoSource } from "@/features/work-detail/workDetailHelpers";
+import { openDetailTagSearch } from "@/features/work-detail/workDetailHelpers";
 import { heroPlayback as heroPlaybackFor } from "@/features/work-detail/heroPlaybackModel";
 import {
   detailHeroModel,
@@ -26,14 +26,10 @@ import { useTranslation } from "react-i18next";
 import { useEffect, useMemo, useState } from "react";
 import type { FilePreviewRequest } from "@/features/work-detail/dialogs/FilePreviewDialog";
 import { FileDisplayNamesDialog } from "@/features/work-detail/dialogs/FileDisplayNamesDialog";
-import { TranslateWithAIDialog } from "@/features/work-detail/translation/TranslateWithAIDialog";
 import { UserTagRow, type UserTagRowLayout } from "@/components/UserTagRow";
 import { resolveMetadataVariant } from "@/features/work-detail/metadataPresentationModel";
 import { toastFromError, useToast } from "@/components/ui/toast";
-import {
-  type MediaCleanupCompletion,
-  useMediaCleanupWorkflow,
-} from "@/features/work-detail/workflows/useMediaCleanupWorkflow";
+import { useManagedCleanup } from "@/features/work-detail/workflows/useManagedCleanup";
 import { useMetadataSyncWorkflow } from "@/features/work-detail/workflows/useMetadataSyncWorkflow";
 import { WorkMetadataRefreshControl, type MetadataEditorSection } from "@/features/work-detail/metadata";
 import type { ClientPrincipalID } from "@/lib/clientStorageScope";
@@ -41,6 +37,7 @@ import { useAuth } from "@/auth/AuthProvider";
 import { isLocalOffline } from "@/lib/localAvailability";
 import { isCustomWorkCode } from "@/lib/workCode";
 import { openWorkflowRun } from "@/lib/workflowLinks";
+import { useWorkListings } from "@/features/work-detail/source/useWorkListings";
 import { useWorkSourceContext } from "@/features/work-detail/source/useWorkSourceContext";
 import { useSourceTrackingActions } from "@/features/work-detail/source/useSourceTrackingActions";
 import { useMediaTree } from "@/features/work-detail/media/useMediaTree";
@@ -54,11 +51,10 @@ import {
 import { useRemoteFetchWorkspace } from "@/features/work-detail/workflows/useRemoteFetchWorkspace";
 import { useFolderEditWorkflow } from "@/features/work-detail/folder-edit/useFolderEditWorkflow";
 import { invalidateCachedWorkMedia, setCachedWorkMedia } from "@/features/work-detail/media/workMediaCache";
-import { PageHeaderBackAction } from "@/app/pageHeader";
+import { PageHeaderBackAction } from "@/components/pageHeader";
 import { Card, CardContent } from "@/components/ui/card";
-import { FetchComposeDialog } from "@/features/work-detail/folder-edit/FetchComposeDialog";
+import { LazyTranslateWithAIDialog, usePreloadManagementDialogs } from "@/features/work-detail/lazyManagementDialogs";
 import type { FetchComposeTarget } from "@/features/work-detail/folder-edit/folderEditModel";
-import { LazyRemoteFetchWorkspaceDialog } from "@/features/work-detail/workflows/LazyRemoteFetchWorkspaceDialog";
 import { useDirectoryRoutingRules } from "@/features/work-detail/directory/useDirectoryRoutingRules";
 import { usePersistedWorkPlayback } from "@/features/work-detail/media/usePersistedWorkPlayback";
 import {
@@ -73,6 +69,7 @@ import {
   persistedMediaTreeInput,
   persistedSourceInfo,
   persistedWorkDetailPresentation,
+  workShowsNoSource,
 } from "@/features/work-detail/persistedWorkDetailModel";
 import {
   type PersistedDetailActionsProps,
@@ -82,6 +79,7 @@ import {
 import { PersistedDirectoryPanel } from "@/features/work-detail/PersistedDirectoryPanel";
 import {
   PersistedDirectoryManagerOverlay,
+  PersistedFetchOverlay,
   PersistedFolderEditOverlay,
   PersistedFilePreviewOverlay,
   PersistedLyricsManagerOverlay,
@@ -132,7 +130,7 @@ export function PersistedWorkDetailController({
   work: WorkDetail | null;
   workPreview: WorkPreview | null;
   mediaLoading: boolean;
-  mediaError: string;
+  mediaError: unknown;
   sources: LibrarySource[];
   initialSourceIntent: DetailSourceIntent;
   initialTrackedSourceID: number | null;
@@ -183,7 +181,6 @@ export function PersistedWorkDetailController({
     selectedRemoteTreeError,
     selectedRemoteSourceID,
     selectedRemoteWorkCode,
-    isCheckingSources,
     sourceCheckedAt,
     refreshAvailability,
   } = sourceContext;
@@ -220,9 +217,12 @@ export function PersistedWorkDetailController({
   });
   const { activeEdition, activeEditionCode, editionLoadingCode, editionError } = editions;
   useEffect(() => setSelectedMetadataVariantKey(""), [principalID, work?.id]);
+  const localDirectoryWork = activeEdition ?? work;
+  const listings = useWorkListings(customWork ? "" : (localDirectoryWork?.primaryCode ?? code));
   const tracking = useSourceTrackingActions({
     work,
     sourceContext,
+    listings,
     onWorkReload,
     onWorksChanged,
     onUntrackStart: playbackRouting.disable,
@@ -230,7 +230,6 @@ export function PersistedWorkDetailController({
   const metadataSync = useMetadataSyncWorkflow({ work, blocked: tracking.isBusy, onWorkReload, onWorksChanged });
   const isSyncingDetail = metadataSync.isSubmitting || tracking.isBusy;
   const metadataSyncBusy = metadataSync.isBusy || tracking.isBusy;
-  const localDirectoryWork = activeEdition ?? work;
   const activeMetadataVariant = resolveMetadataVariant(work?.metadataPresentation, selectedMetadataVariantKey);
   const playbackDisplayTitle = activeMetadataVariant?.title ?? work?.title;
   const playbackCoverUrl = work?.coverUrl || workPreview?.coverUrl || "";
@@ -238,7 +237,6 @@ export function PersistedWorkDetailController({
     persistedMediaTreeInput({
       mediaLoading: mediaLoading || editionLoadingCode !== "",
       localDirectoryWork: editionLoadingCode ? null : localDirectoryWork,
-      work,
       selectedTrackedForked,
       selectedTrackedSourceID,
       selectedSource,
@@ -251,8 +249,7 @@ export function PersistedWorkDetailController({
   const autoRoutePath = usePlaybackRoutePath(playbackRouting, tree);
   const directoryStats = useMemo(() => treeStats(tree), [tree]);
   const canEditFolders = !auth.demoMode && auth.hasPermission("downloads:manage");
-  // Demo opens the file workspace, display names, and Translate with AI for
-  // inspection; each saves and sends nothing.
+  // Demo opens the file workspace, display names, and Translate with AI for inspection; each saves nothing.
   const canOpenFolderWorkspace = auth.demoMode || canEditFolders;
   // Display names are shared metadata, edited by whoever edits the library's metadata.
   const canEditFileNames = auth.demoMode || auth.hasPermission("library:write");
@@ -344,20 +341,15 @@ export function PersistedWorkDetailController({
     }
     await onWorksChanged();
   };
-  const mediaCleanup = useMediaCleanupWorkflow({
-    onAccepted: files.closeManager,
-    onCompleted: async ({ workForgotten, partial }: MediaCleanupCompletion) => {
-      // Leave first: refreshing the library drops the forgotten work, and the
-      // detail would otherwise reload into its not-found state.
-      if (workForgotten && !partial) {
-        onBack();
-        await onWorksChanged();
-        return;
-      }
-      // Reload the detail and its media cache before the library refresh can
-      // reopen the work from media cached before the deletion.
-      await reloadShownEdition();
-    },
+  const { mediaCleanup, registration } = useManagedCleanup({
+    files,
+    canForgetWork,
+    canEditFolders,
+    localDirectoryWork,
+    principalID,
+    onBack,
+    onWorksChanged,
+    reloadShownEdition,
   });
   const folderEditWorkflow = useFolderEditWorkflow({
     onCompleted: async () => {
@@ -366,14 +358,13 @@ export function PersistedWorkDetailController({
       await reloadShownEdition();
     },
   });
-  const workHasNoLinkedSource = Boolean(work && workHasNoSource(work));
-  const showNoSourceDirectory = workHasNoLinkedSource && !selectedRemoteSource && !selectedTrackedPresence;
+  const showNoSourceDirectory = workShowsNoSource(work, remoteSources, selectedRemoteSource, selectedTrackedPresence);
   const directoryDescription = persistedDirectoryDescription({
     selectedTrackedPresence,
     selectedTrackedForked,
     selectedSource,
     selectedRemoteSource,
-    workHasNoLinkedSource,
+    showNoSourceDirectory,
   });
   const isDetailLoading = !work;
   const actionMode = persistedDetailActionMode(
@@ -392,8 +383,15 @@ export function PersistedWorkDetailController({
     selectedRemoteDetail,
     selectedRemoteTreeError,
     selectedRemoteTreeLoading,
-    mediaError: mediaError || editionError,
+    mediaError: mediaError ?? editionError,
     isDirectoryLoading,
+  });
+
+  usePreloadManagementDialogs({
+    detailShown: Boolean(work) && !showDirectorySkeleton,
+    folders: canOpenFolderWorkspace,
+    lyrics: canManageLyrics,
+    translation: canTranslate,
   });
 
   const saveWorkUserTags = async (tags: string[]) => {
@@ -411,7 +409,6 @@ export function PersistedWorkDetailController({
     work,
     localDirectoryWork,
     selectedRemoteDetail,
-    playbackCursor,
     hasResumableCursor,
     displayTitle: playbackDisplayTitle,
     coverUrl: playbackCoverUrl,
@@ -560,25 +557,13 @@ export function PersistedWorkDetailController({
 
   const personalTags = persistedPersonalTags(work, saveWorkUserTags);
   const fetchSelectionModal = (
-    <>
-      <LazyRemoteFetchWorkspaceDialog workspace={fetchWorkspace} />
-      {composeFetch && (
-        <FetchComposeDialog
-          // A different edition or source is a different Fetch.
-          key={`${composeFetch.sourceId}:${composeFetch.remoteCode}`}
-          fetch={composeFetch}
-          onClose={() => setComposeFetch(null)}
-          onApplied={async () => {
-            setComposeFetch(null);
-            await onWorksChanged();
-          }}
-          onOpenStandardFetch={() => {
-            setComposeFetch(null);
-            openStandardFetch();
-          }}
-        />
-      )}
-    </>
+    <PersistedFetchOverlay
+      workspace={fetchWorkspace}
+      compose={composeFetch}
+      onComposeClose={() => setComposeFetch(null)}
+      onComposeApplied={onWorksChanged}
+      onOpenStandardFetch={openStandardFetch}
+    />
   );
   const activeSourceLabel = persistedActiveSourceLabel(selectedTrackedPresence, selectedSource);
   const sourceInfo = persistedSourceInfo({
@@ -591,6 +576,7 @@ export function PersistedWorkDetailController({
     fallbackDurationSeconds: hero.durationSeconds,
   });
   const heroPlayback = heroPlaybackFor({
+    player: { ...player, matchesWork: playbackRouting.matchesWork },
     root: tree,
     routingRules: directoryRoutingRules,
     loading: playbackCursorLoading || showDirectorySkeleton,
@@ -657,17 +643,16 @@ export function PersistedWorkDetailController({
     onEditFileNames: canEditFileNames && hasLocalFiles ? () => setFileNamesOpen(true) : undefined,
     onTranslateWithAI: canTranslate ? () => setTranslateOpen(true) : undefined,
   };
-  const heroActions = <PersistedHeroActions {...detailActionProps} />;
-  const sourceActions = <PersistedMediaActions {...detailActionProps} />;
   const directoryPanel = (
     <PersistedDirectoryPanel
+      listings={listings}
       activeEdition={activeEdition}
       description={directoryDescription}
       tabs={sourceTabs}
       activeKey={resolvedActiveSourceKey}
       trackedPresenceOptions={trackedPresenceOptions}
       selectedTrackedPresenceKey={selectedTrackedPresenceKey}
-      checkingSources={isCheckingSources}
+      checkingSources={tracking.checkingSources}
       checkedAt={sourceCheckedAt}
       root={tree}
       directoryRoutingRules={directoryRoutingRules}
@@ -713,13 +698,12 @@ export function PersistedWorkDetailController({
       onPreview={setPreview}
     />
   );
-  const displayTranslations = persistedDisplayTranslations(localDirectoryWork, selectedRemoteDetail);
   const presentation = persistedWorkDetailPresentation({
     hero,
     work,
     activeMetadataVariant,
     sourceInfo,
-    displayTranslations,
+    displayTranslations: persistedDisplayTranslations(localDirectoryWork, selectedRemoteDetail),
     activeEditionCode: editionLoadingCode || activeEditionCode,
     selectedRemoteDetail,
     personalTags,
@@ -739,8 +723,9 @@ export function PersistedWorkDetailController({
       compact={isCompactDetailLayout}
       mobileTab={mobileDetailTab}
       onMobileTabChange={setMobileDetailTab}
-      actions={heroActions}
-      sourceActions={sourceActions}
+      actions={<PersistedHeroActions {...detailActionProps} />}
+      sourceActions={<PersistedMediaActions {...detailActionProps} />}
+      listings={listings}
       directory={directoryPanel}
       onBack={onBack}
     >
@@ -772,32 +757,9 @@ export function PersistedWorkDetailController({
         manage={{
           folders: files.workspaceFolders.length > 1 ? files.workspaceFolders : [],
           onSelectFolder: files.selectWorkspaceFolder,
-          // Forgetting a work removes it entirely, which one of several folders must not do.
-          forget:
-            canForgetWork && files.workspaceFolders.length <= 1
-              ? {
-                  targets: files.forgetTargets,
-                  deleting: mediaCleanup.isBusy,
-                  onConfirm: mediaCleanup.submit,
-                  registration:
-                    canEditFolders && localDirectoryWork && files.workspaceFolder
-                      ? {
-                          target: {
-                            workId: localDirectoryWork.id,
-                            code: localDirectoryWork.primaryCode,
-                            folderId: files.workspaceFolder.id,
-                            root: files.workspaceFolder.rootPath,
-                          },
-                          onRemoved: (ids: number[]) => {
-                            for (const id of ids) invalidateCachedWorkMedia(id, principalID);
-                            files.closeManager();
-                            onBack();
-                            void onWorksChanged().catch(() => toast.error(t("fileWorkspace.refreshAfterRemoval")));
-                          },
-                        }
-                      : undefined,
-                }
-              : undefined,
+          deleteFolder: files.folderDeletion(mediaCleanup, canForgetWork),
+
+          registration,
           onManageLyrics: files.manageLyrics,
           onManageFolderLyrics: files.manageFolderLyrics,
           // Comparing files reads the library, which the server allows only to users who manage its files.
@@ -851,7 +813,7 @@ export function PersistedWorkDetailController({
         onTranslateWithAI={canTranslate ? () => setTranslateOpen(true) : undefined}
       />
       {translateOpen && work && (
-        <TranslateWithAIDialog
+        <LazyTranslateWithAIDialog
           work={work}
           mediaWork={localDirectoryWork}
           demo={auth.demoMode}

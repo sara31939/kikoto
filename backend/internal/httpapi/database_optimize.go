@@ -71,14 +71,13 @@ func (s *Server) enqueueDatabaseOptimize(ctx context.Context, actorUserID int64)
 		LIMIT 1
 	`, databaseOptimizeWorkflowCode).Scan(&existing.RunID, &existing.Status, &existing.JobID)
 	if err == nil {
-		return existing, tx.Commit()
+		return existing, commitJoinedRun(ctx, tx, existing.RunID)
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
 		return databaseOptimizeQueuedResult{}, err
 	}
-	definitionID, err := workflow.EnsureDefinition(ctx, tx, databaseOptimizeWorkflowCode, databaseOptimizeDisplayName,
-		"Compact the SQLite database, refresh query planner statistics, and truncate the write-ahead log.",
-		map[string]any{"nodes": []map[string]string{{"id": "optimize", "type": "optimize_database", "displayName": "Compact database"}}})
+	spec := databaseOptimizeWorkflowSpec()
+	definitionID, err := workflow.EnsureDefinition(ctx, tx, spec.Code, spec.Name, spec.Description, map[string]any{"nodes": spec.Nodes})
 	if err != nil {
 		return databaseOptimizeQueuedResult{}, err
 	}
@@ -105,7 +104,7 @@ func (s *Server) enqueueDatabaseOptimize(ctx context.Context, actorUserID int64)
 	if err != nil {
 		return databaseOptimizeQueuedResult{}, err
 	}
-	if err := tx.Commit(); err != nil {
+	if err := s.workflowStore.CommitQueuedJob(tx); err != nil {
 		return databaseOptimizeQueuedResult{}, err
 	}
 	return databaseOptimizeQueuedResult{RunID: runID, JobID: jobID, Status: "queued"}, nil
@@ -114,7 +113,7 @@ func (s *Server) enqueueDatabaseOptimize(ctx context.Context, actorUserID int64)
 func (s *Server) executeDatabaseOptimizeJob(ctx context.Context, job workflowJobRecord) error {
 	var payload databaseOptimizePayload
 	if err := decodeWorkflowJobPayload(job.PayloadJSON, &payload); err != nil {
-		s.failJobOrLog(ctx, job, err.Error())
+		s.failJobOrLog(ctx, job, err)
 		return err
 	}
 	result, err := s.compactDatabase(ctx)
@@ -122,7 +121,7 @@ func (s *Server) executeDatabaseOptimizeJob(ctx context.Context, job workflowJob
 		return err
 	}
 	if err != nil {
-		s.failJobOrLog(context.WithoutCancel(ctx), job, "database optimization failed: "+err.Error())
+		s.failJobAsOrLog(context.WithoutCancel(ctx), job, err, "database optimization failed: "+err.Error())
 		return err
 	}
 	return s.finishDatabaseOptimizeJob(context.WithoutCancel(ctx), job, payload, result)
@@ -148,32 +147,28 @@ func (s *Server) compactDatabase(ctx context.Context) (databaseOptimizeResult, e
 	return databaseOptimizeResult{BeforeBytes: before, AfterBytes: after}, nil
 }
 
+// finishDatabaseOptimizeJob records the optimization's result. The file was
+// rewritten even if the run was cancelled after VACUUM returned, so it is
+// audited either way.
 func (s *Server) finishDatabaseOptimizeJob(ctx context.Context, job workflowJobRecord, payload databaseOptimizePayload, result databaseOptimizeResult) error {
-	output := mustJSON(map[string]any{
+	output := map[string]any{
 		"before_bytes": result.BeforeBytes, "after_bytes": result.AfterBytes, "reclaimed_bytes": max(result.BeforeBytes-result.AfterBytes, 0),
-	})
+	}
 	tx, err := beginTxWithDatabaseBusyRetry(ctx, s.db)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	for _, step := range []struct {
-		query string
-		args  []any
-	}{
-		{"UPDATE workflow_node_run SET status = 'succeeded', output_json = ?, finished_at = CURRENT_TIMESTAMP WHERE id = ? AND status IN ('queued', 'running')", []any{output, job.NodeRunID}},
-		{`UPDATE workflow_job SET status = 'succeeded', progress_current = progress_total, locked_by = '', locked_at = NULL,
-			heartbeat_at = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND status = 'running'`, []any{job.ID}},
-		{"UPDATE workflow_run SET status = 'succeeded', summary_json = ?, finished_at = CURRENT_TIMESTAMP WHERE id = ? AND status IN ('queued', 'running')", []any{output, job.RunID}},
-		// The file was rewritten even if the run was cancelled after VACUUM
-		// returned, so the audit entry is recorded unconditionally.
-		{`INSERT INTO audit_log (actor_user_id, action, target_type, target_id, detail_json)
-			VALUES ((SELECT id FROM user_account WHERE id = ?), 'database.optimize', 'database', '', ?)`,
-			[]any{payload.RequestedByUserID, mustJSON(result)}},
-	} {
-		if _, err := tx.ExecContext(ctx, step.query, step.args...); err != nil {
-			return err
-		}
+	if _, err := workflow.FinishJobTx(ctx, tx, job.lease(), workflow.JobResult{
+		Status: "succeeded", Nodes: []workflow.NodeResult{{NodeRunID: job.NodeRunID, Output: output}},
+		Progress: &workflow.JobProgress{Current: 1, Total: 1}, Summary: output,
+	}); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO audit_log (actor_user_id, action, target_type, target_id, detail_json)
+		VALUES ((SELECT id FROM user_account WHERE id = ?), 'database.optimize', 'database', '', ?)`,
+		payload.RequestedByUserID, mustJSON(result)); err != nil {
+		return err
 	}
 	return tx.Commit()
 }
@@ -182,4 +177,15 @@ func (s *Server) finishDatabaseOptimizeJob(ctx context.Context, job workflowJobR
 // committed scan, metadata sync or media publication.
 func (s *Server) refreshQueryPlannerStatistics(ctx context.Context) {
 	s.statistics.Request(context.WithoutCancel(ctx))
+}
+
+// databaseOptimizeWorkflowSpec defines the database optimization workflow,
+// which is registered when its first run is queued.
+func databaseOptimizeWorkflowSpec() systemWorkflowSpec {
+	return systemWorkflowSpec{
+		Code:        databaseOptimizeWorkflowCode,
+		Name:        databaseOptimizeDisplayName,
+		Description: "Compact the SQLite database, refresh query planner statistics, and truncate the write-ahead log.",
+		Nodes:       []map[string]string{{"id": "optimize", "type": "optimize_database", "displayName": "Compact database"}},
+	}
 }

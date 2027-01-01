@@ -2,6 +2,7 @@ import { History, Loader2, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
+import { FailureNotice } from "@/components/failure/FailureNotice";
 import { AnchoredPopover } from "@/components/ui/anchored-popover";
 import { Button } from "@/components/ui/button";
 import { MobileSheet, MobileSheetBody, MobileSheetHeader } from "@/components/ui/mobile-sheet";
@@ -41,9 +42,9 @@ export function RecentlyPlayedPicker({
     <div className="relative shrink-0" ref={anchorRef}>
       <Button
         type="button"
-        variant="toolbar"
+        variant={phone ? "quiet" : "toolbar"}
         size="icon-sm"
-        className={cn(size === "md" && "h-10 w-10")}
+        className={cn((phone || size === "md") && "h-10 w-10")}
         title={title}
         aria-label={title}
         aria-haspopup="dialog"
@@ -86,19 +87,26 @@ export function RecentlyPlayedPicker({
 function RecentlyPlayedWorks({ onOpen }: { onOpen: (work: Work) => void }) {
   const { t } = useTranslation();
   const [works, setWorks] = useState<Work[] | null>(null);
-  const [failed, setFailed] = useState(false);
+  const [loadError, setLoadError] = useState<unknown>(null);
+  const [attempt, setAttempt] = useState(0);
 
-  useEffect(
-    () =>
-      startLoad((signal) => api.listRecentlyPlayedWorks(RECENTLY_PLAYED_LIMIT, signal), {
-        onSuccess: (result) => setWorks(result.works),
-        onError: () => setFailed(true),
-      }),
-    [],
-  );
+  useEffect(() => {
+    setLoadError(null);
+    return startLoad((signal) => api.listRecentlyPlayedWorks(RECENTLY_PLAYED_LIMIT, signal), {
+      onSuccess: (result) => setWorks(result.works),
+      onError: setLoadError,
+    });
+  }, [attempt]);
 
-  if (failed && !works) {
-    return <p className="px-2 py-6 text-center text-sm text-muted-foreground">{t("library.recentlyPlayedFailed")}</p>;
+  if (loadError !== null) {
+    return (
+      <FailureNotice
+        size="line"
+        title={t("library.recentlyPlayedFailed")}
+        error={loadError}
+        onRetry={() => setAttempt((value) => value + 1)}
+      />
+    );
   }
   if (!works) {
     return (

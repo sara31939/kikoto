@@ -612,7 +612,7 @@ func (s *Server) workFolderEditCandidates(ctx context.Context, family map[int64]
 			item = workFolderEditItem{RemoteCode: code}
 			item.remoteWorkSavePlanItem = remoteWorkSavePlanItem{
 				ItemKey: fmt.Sprintf("remote:%d:%s:%s", tree.source.ID, code, relative), Path: relative, Kind: file.Kind,
-				SizeBytes: file.SizeBytes, SourceKind: "remote", SourcePath: firstNonEmpty(file.DownloadURL, file.StreamURL),
+				SizeBytes: file.SizeBytes, SourceKind: "remote", SourcePath: firstNonBlankTrimmed(file.DownloadURL, file.StreamURL),
 				RemoteSourceID: tree.source.ID, RemoteSourceCode: tree.source.Code, RemoteSourceName: tree.source.DisplayName,
 				RemotePath: file.Path,
 			}
@@ -737,15 +737,11 @@ func (s *Server) resolveWorkFolderEditItem(item *remoteWorkSavePlanItem, decisio
 			if item.SizeBytes != nil && size == *item.SizeBytes {
 				item.Action, item.Status = "skip", "local_exists"
 			} else {
-				item.TargetConflict = true
-				item.TargetConflictReason = "target exists with a different size"
-				item.Action, item.Status = "conflict", "target_conflict"
+				markTargetConflict(item, targetConflictDifferentSize, "target exists with a different size")
 			}
 		}
 	case !errors.Is(statErr, os.ErrNotExist):
-		item.TargetConflict = true
-		item.TargetConflictReason = "target could not be checked"
-		item.Action, item.Status = "conflict", "target_conflict"
+		markTargetConflict(item, targetConflictUnchecked, "target could not be checked")
 	}
 	applyRemoteFetchTargetState(item, seenTargets, "multiple selected files resolve to the same target path: ")
 	if err := s.applyRemoteFetchConflictDecision(item, blockedTargetDecision(*item, decision), targetRoot, seenTargets); err != nil {
@@ -882,7 +878,7 @@ func (s *Server) enqueueWorkFolderEdit(ctx context.Context, workID int64, payloa
 		RunID: runID, JobID: jobID, WorkID: plan.WorkID, PrimaryCode: plan.PrimaryCode, Status: "queued",
 		SaveRoot: plan.SaveRoot, Plan: plan.Summary, RequestID: payload.RequestID,
 	}
-	if err := tx.Commit(); err != nil {
+	if err := s.workflowStore.CommitQueuedJob(tx); err != nil {
 		return workFolderEditResult{}, err
 	}
 	return result, nil

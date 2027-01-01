@@ -50,7 +50,7 @@ test("optional local badge failure preserves cards and playback while scoring re
   await page.getByRole("button", { name: "Collapse player", exact: true }).click();
 
   await setRecommendationScores(page, true);
-  const failure = page.getByRole("status").filter({ hasText: "Recommendation badges are temporarily unavailable." });
+  const failure = page.getByRole("alert").filter({ hasText: "Recommendation badges could not be loaded." });
   await expect(failure).toBeVisible();
   await expect(page.getByTestId("work-card")).toHaveCount(1);
   await expect(page.getByText(work.title, { exact: true })).toBeVisible();
@@ -99,15 +99,14 @@ test("recommendation preparation failure retains loaded cards and retries withou
   await expect(audio).toHaveJSProperty("paused", false);
   await page.getByRole("button", { name: "Collapse player", exact: true }).click();
   await chooseLibrarySort(page, "Recommended");
-  await expect(page.getByText("Recommendation preparation is temporarily unavailable.", { exact: true })).toBeVisible();
+  const failure = page.getByRole("alert").filter({ hasText: "Library could not be loaded." });
+  await expect(failure).toContainText("It is not available right now.");
   await expect(page.getByTestId("work-card")).toHaveCount(1);
   await expect(page.getByRole("button", { name: /^Explain recommendation score/ })).toHaveCount(0);
   await expect(audio).toHaveJSProperty("paused", false);
   recovered = true;
   await page.getByRole("button", { name: "Retry", exact: true }).click();
-  await expect(page.getByText("Recommendation preparation is temporarily unavailable.", { exact: true })).toHaveCount(
-    0,
-  );
+  await expect(failure).toHaveCount(0);
   await expect(page.getByTestId("work-card")).toHaveCount(1);
   await expect(page.getByRole("button", { name: "Explain recommendation score 66", exact: true })).toBeVisible();
   await expect(audio).toHaveJSProperty("paused", false);
@@ -130,7 +129,7 @@ test("explanations use the server query context and telemetry records the algori
     await route.fulfill({ json: affinityBreakdown });
   });
   await showFullWorkCards(page);
-  await page.goto("/");
+  await page.goto("/?sort=recommend");
   await page.getByRole("button", { name: "Explain recommendation score 66", exact: true }).click();
   await expect(page.getByText("heuristic-v6", { exact: true })).toBeVisible();
   expect(explanationRequests).toHaveLength(1);
@@ -160,7 +159,7 @@ test("an expired context recovers the original session's affinity without rankin
     }
   });
   await showFullWorkCards(page);
-  await page.goto("/");
+  await page.goto("/?sort=recommend");
   await page.getByRole("button", { name: "Explain recommendation score 66", exact: true }).click();
   const dialog = page.getByRole("dialog");
   await expect(dialog.getByText("Affinity score", { exact: true })).toBeVisible();
@@ -197,7 +196,7 @@ test("demo explanations label the simulated score and reshuffling keeps the scor
   };
   await page.route("**/api/works/1/recommendation?**", (route) => route.fulfill({ json: breakdown }));
   await showFullWorkCards(page);
-  await page.goto("/");
+  await page.goto("/?sort=recommend");
   await page.getByRole("button", { name: "Explain recommendation score 72", exact: true }).click();
   const dialog = page.getByRole("dialog");
   await expect(dialog.getByText("Demo score, randomly generated", { exact: true })).toBeVisible();

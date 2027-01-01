@@ -8,24 +8,18 @@ import { AnchoredPopover } from "@/components/ui/anchored-popover";
 import { CompactWorkCardShell, type CompactWorkCardLayout } from "@/components/work-card/CompactWorkCard";
 import { sourcePresenceBadges } from "@/components/work-card/sourceBadges";
 import { WorkRatingControl } from "@/components/work-card/WorkRatingControl";
-import {
-  dlsiteTagBadges,
-  userTagBadges,
-  WorkCardActionButton,
-  WorkCardDLsiteAction,
-  WorkCardFooter,
-  WorkCardListButton,
-  WorkCardQuickMarkButton,
-  WorkCardShell,
-  type WorkCardViewModel,
-} from "@/components/work-card/WorkCardShell";
+import { WorkCardActionButton, WorkCardDLsiteAction, WorkCardFooter } from "@/components/work-card/WorkCardActions";
+import { WorkCardListButton } from "@/components/work-card/WorkCardListButton";
+import { dlsiteTagBadges, userTagBadges, type WorkCardViewModel } from "@/components/work-card/workCardModel";
+import { WorkCardQuickMarkButton } from "@/components/work-card/WorkCardQuickMark";
+import { WorkCardShell } from "@/components/work-card/WorkCardShell";
 import i18n from "@/i18n";
 import type { ListeningStatus, SourcePresenceItem, Work } from "@/lib/api";
 import { openCircleRoute, openCircleSeriesRoute } from "@/lib/circleNavigationState";
 import { hasPlaybackHistory } from "@/lib/playbackHistory";
 
 import { libraryCoverSourceBadges } from "./libraryCoverSources";
-import type { LocalLibraryScope } from "./libraryRoutes";
+import { localWorkRoute, type LocalLibraryScope } from "./libraryRoutes";
 import { progressPercent, recentProgressLabel } from "./recentPlayback";
 
 export const LibraryWorkCard = memo(function LibraryWorkCard({
@@ -83,6 +77,7 @@ export const LibraryWorkCard = memo(function LibraryWorkCard({
     <Shell
       layout={layout ?? "row"}
       work={view}
+      href={localWorkRoute(work, coverSourceScope)}
       onOpen={() => onOpen(work)}
       onRecommendationOpen={() => onRecommendationOpen(work)}
       onCircleOpen={(externalId) => openCircleRoute(externalId)}

@@ -21,6 +21,7 @@ import {
   workFixture,
   worksPageFixture,
 } from "./fixtures/api";
+import { libraryViewButton, openLibraryView } from "./fixtures/library-view";
 
 const baseWork = workFixture({
   title: "Favorite work 1",
@@ -251,7 +252,7 @@ test("@desktop bulk list changes stay pending until applied and leave untouched 
   await page.setViewportSize({ width: 1600, height: 900 });
   await page.goto("/favorites");
 
-  await page.getByRole("button", { name: "Select works", exact: true }).click();
+  await (await openLibraryView(page)).getByRole("button", { name: "Select works" }).click();
   await page.getByRole("checkbox", { name: "Select all on this page", exact: true }).click();
   await page.getByRole("button", { name: "Change lists (24)", exact: true }).click();
   const picker = page.getByRole("dialog", { name: "24 selected works" });
@@ -368,10 +369,9 @@ test("@desktop favorites puts shelves in a named list beside search and work con
   await expect(shelves.getByRole("button", { name: /^Circles/ })).toHaveCount(0);
   await expect(search).toBeVisible();
   await expect(filterButton).toHaveAccessibleName("Filters");
-  await expect(page.getByRole("button", { name: "Sort: Marked or added" })).toBeVisible();
-  await expect(
-    page.getByRole("button", { name: "Display options (Grid view · Columns: Auto · Items per page: 24)" }),
-  ).toBeVisible();
+  const sortButton = page.getByRole("button", { name: "Sort: Marked or added" });
+  await expect(sortButton).toBeVisible();
+  await expect(libraryViewButton(page)).toBeVisible();
   // A wide shelf puts its one-line header, search, and every work control in one row.
   const heading = page.getByRole("heading", { name: "All Favorites", level: 2 });
   await expect(page.locator("header").filter({ has: heading })).toContainText("Page 1 of 2");
@@ -382,7 +382,12 @@ test("@desktop favorites puts shelves in a named list beside search and work con
   expect(searchBox).not.toBeNull();
   expect(filterBox).not.toBeNull();
   expect(searchBox!.x).toBeGreaterThan(headingBox!.x + headingBox!.width);
-  expect(searchBox!.x + searchBox!.width).toBeLessThanOrEqual(filterBox!.x);
+  // The order, the filter, and View follow search, as in every works toolbar.
+  const sortBox = (await sortButton.boundingBox())!;
+  const viewBox = (await libraryViewButton(page).boundingBox())!;
+  expect(searchBox!.x + searchBox!.width).toBeLessThanOrEqual(sortBox.x);
+  expect(sortBox.x + sortBox.width).toBeLessThanOrEqual(filterBox!.x);
+  expect(filterBox!.x + filterBox!.width).toBeLessThanOrEqual(viewBox.x);
   const middle = (box: { y: number; height: number }) => box.y + box.height / 2;
   expect(Math.abs(middle(filterBox!) - middle(headingBox!))).toBeLessThan(8);
   await expect(page.getByRole("button", { name: "Previous page" })).toHaveCount(1);
@@ -409,12 +414,9 @@ test("@desktop favorites puts shelves in a named list beside search and work con
   await page.keyboard.press("Escape");
   await expect(filters).toHaveCount(0);
 
-  await page.getByRole("button", { name: "Select works", exact: true }).click();
-  await expect(page.getByRole("button", { name: "Exit selection", exact: true })).toHaveAttribute(
-    "aria-pressed",
-    "true",
-  );
-  await page.getByRole("button", { name: "Exit selection", exact: true }).click();
+  await (await openLibraryView(page)).getByRole("button", { name: "Select works" }).click();
+  await (await openLibraryView(page)).getByRole("button", { name: "Cancel selection" }).click();
+  await expect(page.getByRole("button", { name: "Exit selection mode", exact: true })).toHaveCount(0);
 
   // The list always names its shelves and has no label toggles.
   await expect(shelves.getByRole("button", { name: /^Study/ })).toBeVisible();
@@ -525,69 +527,55 @@ test("@desktop Edit lists edits, adds, and deletes lists in one dialog", async (
   await expect(listManager).toHaveCount(0);
 });
 
-test("mobile favorites stacks the shelf row, the control row with a search icon, and Quick mark chips", async ({
-  page,
-}) => {
+test("mobile favorites names the open shelf in the header above one row of controls", async ({ page }) => {
   await mockFavorites(page);
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto("/favorites");
 
-  // Search opens from its icon; the Quick mark filters stay on show as chips.
-  const search = page.getByPlaceholder("Search title, code, circle, tag, or creator");
-  await expect(search).toHaveCount(0);
-  const searchToggle = page.getByRole("button", { name: "Search", exact: true });
-  await searchToggle.click();
-  await expect(search).toBeFocused();
-  await expect(searchToggle).toHaveAttribute("aria-pressed", "true");
-  await expect(page.getByRole("navigation", { name: "Favorite shelves" })).toHaveCount(0);
-  await expect(page.getByRole("button", { name: /shelves$/ })).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "Filters", exact: true })).toBeVisible();
-  const statusChips = page.getByRole("group", { name: "Listening status filters" });
-  await expect
-    .poll(() =>
-      statusChips.evaluate((element) => {
-        const style = getComputedStyle(element);
-        return { overflowX: style.overflowX, overflowY: style.overflowY };
-      }),
-    )
-    .toEqual({ overflowX: "auto", overflowY: "hidden" });
-  await statusChips.getByRole("button", { name: /^Any mark/ }).click();
-  await expect.poll(() => page.evaluate(() => window.history.state?.favoritesBrowseState?.status)).toBe("marked");
-  // The phone filter popover holds only the resource, since the chips show the status.
+  // One panel sets the listening status and the resource, and its button names what is set.
   await page.getByRole("button", { name: "Filters", exact: true }).click();
-  const phoneFilters = page.getByRole("dialog", { name: "Filters" });
-  await expect(phoneFilters.getByRole("region", { name: "Resource filters" })).toBeVisible();
-  await expect(phoneFilters.getByRole("region", { name: "Listening status filters" })).toHaveCount(0);
+  const filters = page.getByRole("dialog", { name: "Filters" });
+  await filters
+    .getByRole("region", { name: "Listening status filters" })
+    .getByRole("button", { name: /^Any mark/ })
+    .click();
+  await filters.getByRole("region", { name: "Resource filters" }).getByRole("button", { name: "Local" }).click();
+  await expect
+    .poll(() => page.evaluate(() => window.history.state?.favoritesBrowseState))
+    .toEqual(expect.objectContaining({ status: "marked", availability: "local" }));
+  await expect(page.getByRole("button", { name: "Filters: Any mark · Local" })).toBeVisible();
+  await filters.getByRole("button", { name: "Clear filters" }).click();
+  await expect
+    .poll(() => page.evaluate(() => window.history.state?.favoritesBrowseState))
+    .toEqual(expect.objectContaining({ status: "all", availability: "all" }));
   await page.keyboard.press("Escape");
-  await statusChips.getByRole("button", { name: /^Any mark/ }).click();
-  await expect.poll(() => page.evaluate(() => window.history.state?.favoritesBrowseState?.status)).toBe("all");
-  await expect(
-    page.getByRole("button", { name: "Display options (Grid view · Columns: Auto · Items per page: 24)" }),
-  ).toBeVisible();
   await expect(page.getByRole("button", { name: "Sort: Marked or added" })).toBeVisible();
 
-  const mobileListScroller = page.getByRole("region", { name: "Favorite list tabs" });
-  const mobileListTab = mobileListScroller.locator("button").first();
-  await expect(mobileListScroller).toBeVisible();
-  await expect
-    .poll(() =>
-      mobileListScroller.evaluate((element) => {
-        const style = getComputedStyle(element);
-        return { overflowX: style.overflowX, overflowY: style.overflowY };
-      }),
-    )
-    .toEqual({ overflowX: "auto", overflowY: "hidden" });
-  const mobileListTabBox = await mobileListTab.boundingBox();
-  expect(mobileListTabBox).not.toBeNull();
-  expect(mobileListTabBox!.height).toBeGreaterThanOrEqual(44);
+  // The View sheet holds the display options and selecting works.
+  await page.getByRole("button", { name: "View", exact: true }).click();
+  const viewSheet = page.getByRole("dialog", { name: "View" });
+  await expect(viewSheet.getByRole("radio", { name: "Auto" })).toHaveAttribute("aria-checked", "true");
+  await viewSheet.getByRole("button", { name: "Select works" }).click();
+  await expect(viewSheet).toHaveCount(0);
+  await page.getByRole("button", { name: "Exit selection mode", exact: true }).click();
 
-  const mobileEditLists = page.getByRole("button", { name: "Edit lists", exact: true });
-  const mobileEditListsBox = await mobileEditLists.boundingBox();
-  expect(mobileEditListsBox).not.toBeNull();
-  expect(mobileEditListsBox!.height).toBeGreaterThanOrEqual(44);
-  await expect(page.getByRole("button", { name: "Select works", exact: true })).toBeVisible();
-  await mobileListScroller.getByRole("button", { name: /^Study/ }).click();
-  await mobileEditLists.click();
+  // The app header names the page, or the open shelf, in place of the page name; its menu switches shelves and edits lists.
+  const header = page.locator("header");
+  const shelfMenuButton = header.getByRole("button", { name: "Favorite list: All", exact: true });
+  await expect(shelfMenuButton).toHaveText("Favorites");
+  await expect(header.getByRole("heading", { name: "Favorites", level: 1 })).toBeHidden();
+  await shelfMenuButton.click();
+  const shelfMenu = page.getByRole("menu", { name: "Favorite lists" });
+  await expect(shelfMenu.getByRole("menuitemradio", { name: /^All/ })).toHaveAttribute("aria-checked", "true");
+  const shelfItemBox = await shelfMenu.getByRole("menuitemradio", { name: /^Study/ }).boundingBox();
+  expect(shelfItemBox).not.toBeNull();
+  expect(shelfItemBox!.height).toBeGreaterThanOrEqual(44);
+  await shelfMenu.getByRole("menuitemradio", { name: /^Study/ }).click();
+  await expect(shelfMenu).toHaveCount(0);
+  const studyMenuButton = page.getByRole("button", { name: "Favorite list: Study", exact: true });
+  await expect(header.getByRole("button", { name: "Favorite list: Study", exact: true })).toHaveText("Study");
+  await studyMenuButton.click();
+  await shelfMenu.getByRole("menuitem", { name: "Edit lists", exact: true }).click();
   const mobileListManager = page.getByRole("dialog", { name: "Edit lists" });
   await expect(mobileListManager).toBeVisible();
   await mobileListManager.getByRole("button", { name: "Add list", exact: true }).click();
@@ -603,19 +591,25 @@ test("mobile favorites stacks the shelf row, the control row with a search icon,
   await mobileListDialog.getByRole("button", { name: "Back", exact: true }).click();
   await mobileListManager.getByRole("button", { name: "Done", exact: true }).click();
 
-  // The shelf row names the open shelf; the phone draws no header line and keeps only the bottom pager.
+  // The header menu names the open shelf; the phone draws no shelf header line and keeps only the bottom pager.
   await expect(page.getByRole("heading", { name: "Study", level: 2 })).toBeAttached();
   await expect(
     page.locator("header").filter({ has: page.getByRole("heading", { name: "Study", level: 2 }) }),
   ).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Previous page" })).toHaveCount(1);
 
-  const toolbar = page.locator("[data-toast-avoid]:visible").filter({ has: search }).first();
-  const toolbarBox = await toolbar.boundingBox();
-  expect(toolbarBox).not.toBeNull();
-  expect(toolbarBox!.y).toBeGreaterThanOrEqual(0);
-  expect(toolbarBox!.y + toolbarBox!.height).toBeLessThanOrEqual(mobileViewport!.height);
-  await expect(mobileListScroller.getByRole("button", { name: /^Circles/ })).toHaveCount(0);
+  // Search takes the header over; the shelf menu waits in the toolbar row, so a query can follow to another shelf.
+  await header.getByRole("button", { name: "Search", exact: true }).click();
+  const search = header.getByRole("searchbox");
+  await expect(search).toBeFocused();
+  await search.fill("Favorite");
+  await studyMenuButton.click();
+  await shelfMenu.getByRole("menuitemradio", { name: /^All/ }).click();
+  await expect(search).toHaveValue("Favorite");
+  await expect(shelfMenuButton).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Favorite list: All", exact: true })).toBeVisible();
+  await header.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(shelfMenuButton).toBeVisible();
 });
 
 test("mobile favorites pagination returns to the page top", async ({ page }) => {
@@ -635,12 +629,13 @@ test("favorites detail Back and mobile tab switches preserve filters, selection,
   await page.goto(
     "/favorites?status=listening&availability=local&list=2&page=2&pageSize=24&sort=sales&direction=asc&seed=314159",
   );
-  await expect(page.getByRole("button", { name: /Study/ })).toHaveAttribute("aria-pressed", "true");
+  await expect(page.locator("header").getByRole("button", { name: "Favorite list: Study", exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Sort: Sales" }).click();
   await expect(page.getByRole("menuitemradio", { name: "Sales" })).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(page.getByRole("menuitemradio", { name: "Sales" })).toHaveCount(0);
-  await page.getByRole("button", { name: "Select works", exact: true }).click();
+  await page.getByRole("button", { name: "View", exact: true }).click();
+  await page.getByRole("dialog", { name: "View" }).getByRole("button", { name: "Select works" }).click();
   await page.locator('[aria-label="Select work"]').nth(17).click();
   const target = page.getByText("Favorite work 18", { exact: true });
   await target.scrollIntoViewIfNeeded();
@@ -701,7 +696,66 @@ test("favorites detail Back and mobile tab switches preserve filters, selection,
   );
 });
 
-test("switching favorite lists keeps the entire playlist row stable while works load", async ({ page }) => {
+test("a personal tag typed before the last save is on screen keeps the tag that save stored", async ({ page }) => {
+  // React renders loaded data from a MessageChannel task. Holding those tasks keeps the row on the
+  // render from before the save settled, which otherwise lasts too briefly to type into on purpose.
+  await page.addInitScript(() => {
+    const postMessage = MessagePort.prototype.postMessage;
+    const held: (() => void)[] = [];
+    let holding = false;
+    MessagePort.prototype.postMessage = function (this: MessagePort, message: unknown) {
+      if (holding) held.push(() => postMessage.call(this, message));
+      else postMessage.call(this, message);
+    };
+    Object.assign(window, {
+      heldRenders: held,
+      holdRenders: () => {
+        holding = true;
+      },
+      releaseRenders: () => {
+        holding = false;
+        for (const post of held.splice(0)) post();
+      },
+    });
+  });
+  await mockFavorites(page);
+  const saves: string[][] = [];
+  page.on("request", (request) => {
+    if (request.method() === "PUT" && new URL(request.url()).pathname === "/api/works/18/tags") {
+      saves.push((request.postDataJSON() as { tags: string[] }).tags);
+    }
+  });
+  await page.goto("/favorites");
+  await page.getByText("Favorite work 18", { exact: true }).click();
+  await page.getByRole("button", { name: "Edit tags" }).click();
+  const tagEditor = page.getByRole("dialog", { name: "Edit tags" });
+  const tagSearch = tagEditor.getByRole("combobox", { name: "Search or create a tag" });
+  await expect(tagEditor.getByRole("option", { name: /Focus/ })).toBeVisible();
+
+  await page.evaluate("holdRenders()");
+  const reloaded = page.waitForResponse(
+    (response) => response.request().method() === "GET" && new URL(response.url()).pathname === "/api/works/18",
+  );
+  await tagSearch.fill("Night");
+  await tagSearch.press("Enter");
+  await (await reloaded).finished();
+  // The saved work has arrived and only waits to be rendered.
+  await expect.poll(() => page.evaluate("heldRenders.length")).toBeGreaterThan(0);
+  await tagSearch.fill("Rain,");
+  await page.evaluate("releaseRenders()");
+
+  await expect
+    .poll(() => saves)
+    .toEqual([
+      ["Quiet", "Night"],
+      ["Quiet", "Night", "Rain"],
+    ]);
+  for (const name of [/Quiet/, /Night/, /Rain/]) {
+    await expect(tagEditor.getByRole("option", { name })).toHaveAttribute("aria-selected", "true");
+  }
+});
+
+test("switching favorite lists keeps the controls and works in place while works load", async ({ page }) => {
   let releaseListRequest: () => void = () => undefined;
   const listRequestGate = new Promise<void>((resolve) => {
     releaseListRequest = resolve;
@@ -713,31 +767,26 @@ test("switching favorite lists keeps the entire playlist row stable while works 
   await mockFavorites(page, { delayedList: { id: 2, started: markListRequestStarted, gate: listRequestGate } });
   await page.goto("/favorites");
 
-  const listTabs = page.getByRole("region", { name: "Favorite list tabs" });
   const firstWork = page.locator('[data-favorite-work-id="1"]').getByText("Favorite work 1", { exact: true });
-  const studyTab = listTabs.getByRole("button", { name: /^Study/ });
-  const editLists = page.getByRole("button", { name: "Edit lists", exact: true });
-  const playlistButtons = [listTabs.locator("button").nth(0), studyTab, editLists];
-  await expect(playlistButtons[0]).toBeVisible();
+  const shelfMenuButton = page.locator("header").getByRole("button", { name: /^Favorite list:/ });
+  const toolbar = page.getByRole("button", { name: "View", exact: true });
+  await expect(shelfMenuButton).toHaveAccessibleName("Favorite list: All");
   await expect(firstWork).toBeVisible();
-  await editLists.click();
-  const listManager = page.getByRole("dialog", { name: "Edit lists" });
-  await expect(listManager).toBeVisible();
-  await listManager.getByRole("button", { name: "Done", exact: true }).click();
-  // Normalize horizontal scroll before measuring; click() may reveal a partially clipped tab.
-  await studyTab.scrollIntoViewIfNeeded();
-  const positionsBefore = await Promise.all(playlistButtons.map((button) => button.boundingBox()));
+  const toolbarBefore = await toolbar.boundingBox();
   const worksRegionBefore = await page.locator('[data-favorite-work-id="1"]').boundingBox();
 
-  await studyTab.click();
+  await shelfMenuButton.click();
+  await page
+    .getByRole("menu", { name: "Favorite lists" })
+    .getByRole("menuitemradio", { name: /^Study/ })
+    .click();
   await listRequestStarted;
-  await expect(studyTab).toHaveAttribute("aria-pressed", "true");
+  await expect(shelfMenuButton).toHaveAccessibleName("Favorite list: Study");
   await expect(firstWork).toBeVisible();
   await expect(page.getByRole("status", { name: "Loading favorite works" })).toHaveCount(0);
-  for (const button of playlistButtons) await expect(button).toBeVisible();
-  const positionsWhileLoading = await Promise.all(playlistButtons.map((button) => button.boundingBox()));
+  const toolbarWhileLoading = await toolbar.boundingBox();
   const worksRegionWhileLoading = await page.locator('[data-favorite-work-id="1"]').boundingBox();
-  expect(positionsWhileLoading).toEqual(positionsBefore);
+  expect(toolbarWhileLoading).toEqual(toolbarBefore);
   expect(worksRegionWhileLoading).toEqual(worksRegionBefore);
 
   releaseListRequest();
@@ -754,12 +803,17 @@ test("unmarking a work refreshes All Favorites and removes it immediately", asyn
 
   await expect(page.getByText("Favorite work 1", { exact: true })).toHaveCount(0);
   await expect(page.getByRole("heading", { name: "No favorite works yet" })).toBeVisible();
-  const listTabs = page.getByRole("region", { name: "Favorite list tabs" });
-  await expect(listTabs.locator("button").nth(0)).toContainText("All");
-  await expect(listTabs.locator("button").nth(0)).toContainText("0");
+  const shelfMenuButton = page.locator("header").getByRole("button", { name: "Favorite list: All", exact: true });
+  await expect(page.locator("header").getByText("0 works", { exact: true })).toBeVisible();
+  await shelfMenuButton.click();
   await expect(
-    page.getByRole("group", { name: "Listening status filters" }).getByRole("button", { name: /^Any mark/ }),
+    page.getByRole("menu", { name: "Favorite lists" }).getByRole("menuitemradio", { name: /^All/ }),
   ).toContainText("0");
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "Filters", exact: true }).click();
+  await expect(page.getByRole("dialog", { name: "Filters" }).getByRole("button", { name: /^Any mark/ })).toContainText(
+    "0",
+  );
 });
 
 test("an entry that opened the Marked list shows All Favorites filtered to any mark", async ({ page }) => {
@@ -768,9 +822,7 @@ test("an entry that opened the Marked list shows All Favorites filtered to any m
   await page.goto("/favorites?list=1");
 
   await expect(page.getByRole("heading", { name: "All Favorites", level: 2 })).toBeVisible();
-  await expect(
-    page.getByRole("group", { name: "Listening status filters" }).getByRole("button", { name: /^Any mark/ }),
-  ).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByRole("button", { name: "Filters: Any mark", exact: true })).toBeVisible();
   await expect
     .poll(() => requests.at(-1)?.toString())
     .toEqual(expect.stringMatching(/listId=all.*status=marked|status=marked.*listId=all/));

@@ -10,8 +10,9 @@ import (
 // availability, and personal tags a Library card shows. It runs once on the
 // final page, and copies the page because summaries can be shared with the
 // browse cache that serves every viewer. The copy is never nil, so an empty
-// page encodes as an empty list.
-func (s *Server) attachRemoteWorkLibraryState(ctx context.Context, userID int64, works []remoteWorkSummary) ([]remoteWorkSummary, error) {
+// page encodes as an empty list. It also returns the Library cards it read,
+// by work id, so later steps of the page need not read them again.
+func (s *Server) attachRemoteWorkLibraryState(ctx context.Context, userID int64, works []remoteWorkSummary) ([]remoteWorkSummary, map[int64]libraryWorkSummary, error) {
 	attached := append(make([]remoteWorkSummary, 0, len(works)), works...)
 	ids := []int64{}
 	seen := map[int64]bool{}
@@ -24,6 +25,33 @@ func (s *Server) attachRemoteWorkLibraryState(ctx context.Context, userID int64,
 			ids = append(ids, *workID)
 		}
 	}
+	summaries, err := s.libraryWorkSummariesByID(ctx, userID, ids)
+	if err != nil {
+		return nil, nil, err
+	}
+	for index := range attached {
+		if attached[index].WorkID == nil {
+			continue
+		}
+		summary, ok := summaries[*attached[index].WorkID]
+		if !ok {
+			continue
+		}
+		if summary.SourcePresence != nil {
+			attached[index].SourcePresence = summary.SourcePresence
+		}
+		if summary.Availability != nil {
+			attached[index].Availability = summary.Availability
+		}
+		if summary.UserTags != nil {
+			attached[index].UserTags = summary.UserTags
+		}
+	}
+	return attached, summaries, nil
+}
+
+// libraryWorkSummariesByID reads the Library cards of the works, by id.
+func (s *Server) libraryWorkSummariesByID(ctx context.Context, userID int64, ids []int64) (map[int64]libraryWorkSummary, error) {
 	summaries := make(map[int64]libraryWorkSummary, len(ids))
 	// The Library list reads at most 100 works at a time.
 	for start := 0; start < len(ids); start += 100 {
@@ -44,23 +72,5 @@ func (s *Server) attachRemoteWorkLibraryState(ctx context.Context, userID int64,
 			summaries[summary.ID] = summary
 		}
 	}
-	for index := range attached {
-		if attached[index].WorkID == nil {
-			continue
-		}
-		summary, ok := summaries[*attached[index].WorkID]
-		if !ok {
-			continue
-		}
-		if summary.SourcePresence != nil {
-			attached[index].SourcePresence = summary.SourcePresence
-		}
-		if summary.Availability != nil {
-			attached[index].Availability = summary.Availability
-		}
-		if summary.UserTags != nil {
-			attached[index].UserTags = summary.UserTags
-		}
-	}
-	return attached, nil
+	return summaries, nil
 }

@@ -20,6 +20,7 @@ func occupyRealtimeResource(server *Server, kind realtimeResourceKind, fullQueue
 }
 
 func TestRealtimeLimiterFollowsALimitChange(t *testing.T) {
+	t.Parallel()
 	limiter := newRealtimeLimiter(2, 1)
 	first, err := limiter.acquire(context.Background(), time.Second)
 	if err != nil {
@@ -38,11 +39,13 @@ func TestRealtimeLimiterFollowsALimitChange(t *testing.T) {
 	}
 
 	// A waiting request gets a slot as soon as the limit rises.
+	// The waiter releases its slot before it reports, so the count read
+	// after the report already includes that release.
 	acquired := make(chan error, 1)
 	go func() {
 		release, err := limiter.acquire(context.Background(), time.Minute)
 		if err == nil {
-			defer release()
+			release()
 		}
 		acquired <- err
 	}()
@@ -65,12 +68,15 @@ func TestRealtimeLimiterFollowsALimitChange(t *testing.T) {
 		if err != nil {
 			t.Fatalf("waiting acquire = %v", err)
 		}
-	case <-time.After(time.Second):
+	case <-time.After(testHangTimeout):
 		t.Fatal("a raised limit did not wake the waiting request")
 	}
 	second()
 	second()
-	if limiter.held != 0 {
-		t.Fatalf("held = %d after every release", limiter.held)
+	limiter.mu.Lock()
+	held := limiter.held
+	limiter.mu.Unlock()
+	if held != 0 {
+		t.Fatalf("held = %d after every release", held)
 	}
 }

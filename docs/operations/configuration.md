@@ -19,17 +19,18 @@ does not update its environment.
 | `KIKOTO_DB_READ_CONNECTIONS` | `8` | SQLite reader connections; writes use one separate connection. See [Database concurrency](database.md#concurrency). Each connection may hold a 16 MiB page cache; a missing, invalid, or non-positive value uses the default. |
 | `KIKOTO_DB_BACKUP_DIR` | `backups` beside the database | Verified database backups; see [Database backups](database.md#backups). Direct backend runs only: the Compose stacks do not pass it, so the container always uses `/config/backups`. |
 | `KIKOTO_DATA_ROOT` | `../data` | Local media library root. |
-| `KIKOTO_RECORD_ROOT` | `../record` | Independent home video and image library root. It is initialized with a `.kikoto-record` marker before scanning. |
+| `KIKOTO_RECORD_ROOT` | `../record` | Independent home video and image library root. It is initialized with a `.kikoto-record` marker before scanning. Ignored in Demo mode, which uses its [generated samples](docker.md#demo-stack). |
 | `KIKOTO_CACHE_ROOT` | `../cache` | Runtime cache root. It also holds [temporary files](#temporary-files). |
 | `KIKOTO_STATIC_DIR` | Empty | Frontend asset directory; empty disables static file serving. |
 | `KIKOTO_LOCAL_SCAN_DEPTH` | `3` | Maximum local scan folder depth. |
 | `KIKOTO_MODE` | `production` | Runtime mode: `development` authenticates as root and creates a fresh database from the development baseline in `backend/migrations/compat/` when one is packaged (see [Migrations](../development/migrations.md)), `production` uses normal authentication, and `demo` uses a restricted passwordless Demo identity with content filtering. |
 | `KIKOTO_SESSION_COOKIE_SECURE` | `false` | Add the Secure attribute to session cookies. |
 | `KIKOTO_ALLOWED_ORIGINS` | Empty | Comma-separated exact browser origins allowed to call a separately hosted API. Same-origin deployments should leave this empty. |
-| `KIKOTO_TRUSTED_PROXIES` | Empty | Comma-separated reverse-proxy IP addresses or CIDR prefixes whose `X-Forwarded-For` header identifies the client for sign-in throttling. Empty uses the direct peer address. An invalid entry stops startup. |
+| `KIKOTO_TRUSTED_PROXIES` | Empty | Comma-separated reverse-proxy IP addresses or CIDR prefixes whose `X-Forwarded-For` header identifies the client for sign-in throttling and whose `X-Forwarded-Proto` header gives the browser's scheme for the same-origin check. Empty uses the direct peer address and connection. An invalid entry stops startup. |
 | `KIKOTO_HOST_PROXY_HOST` | Detected | Hostname or IP address a **Local machine** outbound proxy connects to. Empty uses `host.docker.internal` inside a container, which the Compose files map to the Docker host gateway, and `127.0.0.1` otherwise. The settings page shows this address but cannot change it. An invalid value stops startup. |
 | `KIKOTO_LOGIN_CONCURRENCY` | `8` | Maximum concurrent password checks for sign-ins, password changes, and new passwords. Each check uses about 19 MiB of memory; a missing, invalid, or non-positive value uses the default. |
-| `KIKOTO_SHUTDOWN_TIMEOUT_SECONDS` | `20` | Seconds a stop may spend draining in-flight requests and releasing running workflow jobs. Playback, live transcoding, and workflow event streams end as soon as the stop begins; other requests still running after half of this time are cancelled. Keep it below the container stop grace period; a missing, invalid, or non-positive value uses the default. |
+| `KIKOTO_SHUTDOWN_TIMEOUT_SECONDS` | `20` | Seconds a stop may spend draining in-flight requests and releasing running workflow jobs. Playback, live transcoding, and workflow and server event streams end as soon as the stop begins; other requests still running after half of this time are cancelled. Keep it below the container stop grace period; a missing, invalid, or non-positive value uses the default. |
+| `KIKOTO_LOG_LEVEL` | `info` | Least severe server log record that is written: `debug`, `info`, `warn`, or `error`, in any letter case. `debug` can add local paths and endpoint details. Any other value stops startup. |
 | `KIKOTO_ROOT_ACCOUNT_MODE` | `setup` | `setup` creates the first administrator in the web app with a setup token. `environment` makes `KIKOTO_ROOT_USERNAME` and `KIKOTO_ROOT_PASSWORD` define the root account on every start and locks it in the app. Any other value stops startup. See [Administrator setup and recovery](security.md#administrator-setup-and-recovery). |
 | `KIKOTO_ROOT_USERNAME` | Empty | Root account username (`root` when empty) for environment mode and the account development mode authenticates as. In setup mode it selects the account an environment password reset targets; empty uses the initial administrator, and startup stops when none is recorded. Only `root` is created when missing. |
 | `KIKOTO_ROOT_PASSWORD` | Empty | Required in environment mode, where it is the root password. In setup mode it is used only by `KIKOTO_ROOT_PASSWORD_RESET`. |
@@ -63,9 +64,10 @@ Administrators manage the instance from the tabs of the System page:
   which is only the default.
 - **Cache & Fetch**: playback and transcode cache limits, the remote per-file
   download limit, failed Fetch staging retention, and remote download pacing.
-  The transcode cache limit also bounds Record thumbnails, which live in
-  `transcodes/record-thumbs/` and are evicted with the other transcode cache
-  files, least recently used first.
+  The transcode cache limit also bounds Record thumbnails and the scaled-down
+  work images of galleries and the image viewer, which live in
+  `transcodes/record-thumbs/` and `transcodes/media-thumbs/` and are evicted
+  with the other transcode cache files, least recently used first.
 - **Proxy**: outbound proxies and their scopes.
 - **ASR & LLM**: ASR services, LLM providers, the content safety policy, and the AI lyrics attribution
   that governs both.

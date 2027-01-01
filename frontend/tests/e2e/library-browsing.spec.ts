@@ -1,5 +1,12 @@
-import { expect, test } from "@playwright/test";
-import { worksPageFixture, type ApiErrorBody } from "./fixtures/api";
+import { expect, test, type Locator } from "@playwright/test";
+import {
+  librarySourceFixture,
+  remoteWorkFixture,
+  remoteWorksResponseFixture,
+  worksPageFixture,
+  type ApiErrorBody,
+} from "./fixtures/api";
+import { syntheticWorkCode } from "../../src/test-support/workCode";
 import { work, type MockWork, mockApplication, mediaFixture, selectLibrarySource } from "./fixtures/player-library";
 import {
   chooseLibrarySort,
@@ -174,14 +181,15 @@ test("library keeps its page across a reload", async ({ page }) => {
   );
   await page.goto("/");
   await expect(page.getByText("Mobile work 2", { exact: true })).toBeVisible();
-  // The phone header states the page as page/total after the result count.
-  const headerPage = page.locator("header").getByText("2/2", { exact: true });
+  const secondPage = page
+    .getByRole("navigation", { name: "Pages", exact: true })
+    .getByRole("button", { name: "Page 2", exact: true });
   await page.getByRole("button", { name: "Next page" }).last().click();
-  await expect(headerPage).toBeVisible();
+  await expect(secondPage).toHaveAttribute("aria-current", "page");
 
   requestedPages.length = 0;
   await page.reload();
-  await expect(headerPage).toBeVisible();
+  await expect(secondPage).toHaveAttribute("aria-current", "page");
   await expect(page.getByText("Mobile work 2", { exact: true })).toBeVisible();
   expect(requestedPages).toEqual(["2"]);
 });
@@ -244,11 +252,63 @@ test("tag clicks send a structured Unicode tag search and retain the matching wo
   await expect.poll(() => requests.slice(requestsBeforeClear)).toContain("");
 });
 
+test("a desktop search keeps the field and the first results below the header @desktop", async ({ page }) => {
+  // An instant scroll leaves one settled position to assert.
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await mockApplication(page, undefined, false, 48, 0, [], undefined, {
+    librarySources: [librarySourceFixture({ displayName: "Example Remote" })],
+  });
+  const remoteWorks = Array.from({ length: 24 }, (_, index) =>
+    remoteWorkFixture({ remoteId: String(index + 1), primaryCode: syntheticWorkCode("RJ", index) }),
+  );
+  await page.route("**/api/remote-sources/1/works?*", (route) =>
+    route.fulfill({ json: remoteWorksResponseFixture(remoteWorks) }),
+  );
+  await page.goto("/");
+
+  const search = page.getByPlaceholder(/^Search title, code/);
+  const firstCard = page.getByTestId("work-card").first();
+  // Whether nothing, the sticky header included, covers the control's middle.
+  const uncovered = (control: Locator) =>
+    control.evaluate((element) => {
+      const { x, y, width, height } = element.getBoundingClientRect();
+      return element.contains(document.elementFromPoint(x + width / 2, y + height / 2));
+    });
+  // Behind the header the browser still counts the field as on screen, so it
+  // leaves it there while the user types.
+  const typeBehindHeader = async (text: string) => {
+    await expect(firstCard).toBeVisible();
+    await search.focus();
+    const fieldTop = await search.evaluate((element) => element.getBoundingClientRect().top + window.scrollY);
+    await page.evaluate((top) => window.scrollTo(0, top), fieldTop - 8);
+    expect(await uncovered(search)).toBe(false);
+    await page.keyboard.type(text);
+  };
+  const expectFieldAndFirstResult = async () => {
+    await expect.poll(() => uncovered(search)).toBe(true);
+    await expect.poll(() => uncovered(page.getByRole("button", { name: "Clear search" }))).toBe(true);
+    await expect.poll(() => uncovered(firstCard)).toBe(true);
+  };
+
+  await typeBehindHeader("local");
+  await expectFieldAndFirstResult();
+
+  // A page change still goes to the start of the results, past the field.
+  await page.getByRole("button", { name: "Next page" }).last().click();
+  await expect.poll(() => uncovered(search)).toBe(false);
+
+  await search.fill("");
+  await selectLibrarySource(page, "Example Remote");
+  await typeBehindHeader("remote");
+  await expectFieldAndFirstResult();
+});
+
 test("toolbar popovers stay anchored below their trigger and inside the mobile viewport", async ({ page }) => {
   await mockApplication(page);
   await page.goto("/");
 
-  const trigger = page.getByRole("button", { name: "Sort: Recommended" });
+  const trigger = page.getByRole("button", { name: "Sort: Recently added" });
   const popover = await openLibrarySort(page);
   const [triggerBox, popoverBox, viewport] = await Promise.all([
     trigger.boundingBox(),
@@ -262,7 +322,7 @@ test("toolbar popovers stay anchored below their trigger and inside the mobile v
   expect(popoverBox!.x + popoverBox!.width).toBeLessThanOrEqual(viewport.width);
   expect(popoverBox!.y + popoverBox!.height).toBeLessThanOrEqual(viewport.height);
 
-  const selectedSort = popover.getByRole("menuitemradio", { name: "Recommended", exact: true });
+  const selectedSort = popover.getByRole("menuitemradio", { name: "Recently added", exact: true });
   await expect(selectedSort).toHaveAttribute("aria-checked", "true");
   // The menu holds only the orders; the direction and reshuffle sit beside the sort button.
   await expect(popover.getByRole("menuitemradio")).toHaveText([
@@ -279,24 +339,25 @@ test("toolbar popovers stay anchored below their trigger and inside the mobile v
   await expect(popover.getByRole("button")).toHaveCount(0);
 });
 
-test("the phone header holds the source menu and the toolbar fits one row inside a 360px screen", async ({ page }) => {
+test("the phone header holds the source menu and Search and the toolbar fits one row inside a 360px screen", async ({
+  page,
+}) => {
   await page.setViewportSize({ width: 360, height: 780 });
   await mockApplication(page);
   await page.goto("/");
   await expect(page.getByTestId("work-card").first()).toBeVisible();
 
-  // The source menu and the result count sit in the app header; the order,
-  // Mark filter, Search, Recently played, and View share one row below.
+  // The source menu, the result count, and Search sit in the app header; the
+  // order, Mark filter, Recently played, and View share one row below.
   const header = page.locator("header").first();
   const source = header.getByRole("button", { name: /^Source:/ });
-  const count = header.getByText(/ works$/);
+  const count = header.getByRole("paragraph").filter({ hasText: / works$/ });
   const rows = [
-    [header.getByAltText("Kikoto"), source, count],
+    [header.getByAltText("Kikoto"), source, count, header.getByRole("button", { name: "Search", exact: true })],
     [
       librarySortButton(page),
-      page.getByRole("button", { name: "Refresh recommendations", exact: true }),
+      page.getByRole("button", { name: "Descending", exact: true }),
       page.getByRole("button", { name: "Mark filter", exact: true }),
-      page.getByRole("button", { name: "Search", exact: true }),
       page.getByRole("button", { name: "Recently played", exact: true }),
       libraryViewButton(page),
     ],
@@ -319,7 +380,7 @@ test("the phone header holds the source menu and the toolbar fits one row inside
 test("recommended sorting refreshes its stable seed", async ({ page }) => {
   const requestedSeeds: string[] = [];
   await mockApplication(page, (url) => requestedSeeds.push(url.searchParams.get("seed") ?? ""), false, 8);
-  await page.goto("/");
+  await page.goto("/?sort=recommend");
 
   const refresh = page.getByRole("button", { name: "Refresh recommendations", exact: true });
   await expect(refresh).toBeVisible();
@@ -348,11 +409,12 @@ test("@desktop the wide toolbar sorts from one labeled control", async ({ page }
   await expect(page.getByRole("button", { name: "Recently played", exact: true })).toBeVisible();
   await expect(libraryViewButton(page)).toBeVisible();
 
-  // A seeded order's one action beside the sort button is its refresh.
-  const sort = page.getByRole("button", { name: "Sort: Recommended", exact: true });
-  await expect(sort).toHaveText("Recommended");
-  await expect(page.getByRole("button", { name: "Refresh recommendations", exact: true })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Descending", exact: true })).toHaveCount(0);
+  // A new Library view lists the newest additions first; the order's one action flips its direction.
+  const sort = page.getByRole("button", { name: "Sort: Recently added", exact: true });
+  await expect(sort).toHaveText("Recently added");
+  await expect.poll(() => requests.at(-1)?.searchParams.get("sort")).toBe("recent");
+  await expect(page.getByRole("button", { name: "Descending", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Refresh recommendations", exact: true })).toHaveCount(0);
 
   await chooseLibrarySort(page, "Title");
 
@@ -360,16 +422,17 @@ test("@desktop the wide toolbar sorts from one labeled control", async ({ page }
   await expect(page.getByRole("button", { name: "Sort: Title", exact: true })).toHaveText("Title");
   await expect(page.getByText("Sort: Title", { exact: true })).toHaveCount(0);
   await expect.poll(() => requests.at(-1)?.searchParams.get("sort")).toBe("title");
-  // Any other order's one action flips its direction.
-  await expect(page.getByRole("button", { name: "Refresh recommendations", exact: true })).toHaveCount(0);
   await page.getByRole("button", { name: "Descending", exact: true }).click();
   await expect.poll(() => requests.at(-1)?.searchParams.get("direction")).toBe("asc");
   await expect(page.getByRole("button", { name: "Ascending", exact: true })).toBeVisible();
 
-  // Recommended always lists the best match first, whatever direction the other orders keep.
+  // A seeded order's one action is its refresh, and Recommended always lists the best match
+  // first, whatever direction the other orders keep.
   await chooseLibrarySort(page, "Recommended");
   await expect.poll(() => requests.at(-1)?.searchParams.get("sort")).toBe("recommend");
   expect(requests.at(-1)?.searchParams.get("direction")).toBe("desc");
+  await expect(page.getByRole("button", { name: "Refresh recommendations", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Ascending", exact: true })).toHaveCount(0);
 });
 
 test("@desktop library results that fit one page state their count without a page bar", async ({ page }) => {
@@ -845,9 +908,10 @@ test("library search follows the user across scopes and survives navigation", as
   // A query restored from the address keeps the field open.
   await page.reload();
   await expect(search).toHaveValue("tracked term");
-  // Closing search clears the query, so a hidden field never narrows the results.
-  await page.getByRole("button", { name: "Search", exact: true }).click();
+  // Cancel clears the query, so a hidden field never narrows the results, and returns to Search.
+  await page.getByRole("button", { name: "Cancel", exact: true }).click();
   await expect(search).toBeHidden();
+  await expect(page.getByRole("button", { name: "Search", exact: true })).toBeFocused();
   await expect.poll(() => new URL(page.url()).searchParams.get("q")).toBeNull();
 });
 
@@ -857,15 +921,17 @@ test("touch text controls use 16px text so focusing them does not zoom the page"
   await page.getByRole("button", { name: "Search", exact: true }).click();
   const search = page.getByRole("searchbox", { name: "Search library" });
   await expect(search).toBeVisible();
+  // iOS WebKit zooms into a focused control whose text is under 16px and stays zoomed.
+  const textSize = (control: Locator) => control.evaluate((element) => parseFloat(getComputedStyle(element).fontSize));
+  expect(await textSize(search)).toBeGreaterThanOrEqual(16);
+
+  // The open search field holds the phone header, so its other actions return with Cancel.
+  await page.getByRole("button", { name: "Cancel", exact: true }).click();
   await page.getByRole("button", { name: "Sign in", exact: true }).click();
   await page.getByRole("dialog", { name: "Account" }).getByRole("button", { name: "Sign in", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Sign in to Kikoto" })).toBeVisible();
-
-  // iOS WebKit zooms into a focused control whose text is under 16px and stays zoomed.
-  for (const control of [search, page.getByLabel("Username"), page.getByLabel("Password")]) {
-    expect(await control.evaluate((element) => parseFloat(getComputedStyle(element).fontSize))).toBeGreaterThanOrEqual(
-      16,
-    );
+  for (const control of [page.getByLabel("Username"), page.getByLabel("Password")]) {
+    expect(await textSize(control)).toBeGreaterThanOrEqual(16);
   }
 });
 
@@ -884,13 +950,12 @@ test("library search conditions use accessible select menus", async ({ page }) =
   const clauseType = clauseDialog.getByRole("combobox", { name: "Search clause type" });
   await expect(clauseType).toHaveText("Text");
   await expect(clauseDialog.getByPlaceholder("Value")).toBeFocused();
-  const toolbar = page.locator("[data-toast-avoid]").filter({ has: searchBox });
-  const view = toolbar.getByRole("button", { name: "View", exact: true });
+  const view = libraryViewButton(page);
   await expect(view).toBeVisible();
   const [viewBounds, searchBoxBounds] = await Promise.all([view.boundingBox(), searchBox.boundingBox()]);
   expect(viewBounds).not.toBeNull();
   expect(searchBoxBounds).not.toBeNull();
-  // Search leads the phone toolbar; View, which holds every other browse control, sits below it.
+  // Search holds the phone header; the toolbar row, which ends in View, sits below it.
   expect(searchBoxBounds!.y + searchBoxBounds!.height).toBeLessThanOrEqual(viewBounds!.y);
   // The editor floats below the search field instead of inserting a page row.
   expect(searchBoxBounds).toEqual(searchBoundsBeforeEditor);
@@ -977,7 +1042,9 @@ test("library request failures are not presented as an empty collection", async 
   await page.goto("/");
 
   await expect(page.getByText("Library could not be loaded.")).toBeVisible();
-  await expect(page.getByText("database temporarily unavailable")).toBeVisible();
+  // The reason is Kikoto's own; what the server wrote is a diagnostic.
+  await expect(page.getByText("The server ran into an error.", { exact: false })).toBeVisible();
+  await expect(page.getByText("database temporarily unavailable")).toHaveCount(0);
   await expect(page.getByText("No local works match this view.")).toBeHidden();
   await expect(page.getByRole("button", { name: "Retry" })).toBeVisible();
 });

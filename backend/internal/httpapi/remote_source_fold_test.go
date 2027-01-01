@@ -44,6 +44,7 @@ func seedRemoteFoldFamily(t *testing.T, db *sqlutil.DB) {
 }
 
 func TestRemoteBrowseFoldsKnownFamilyIntoOneCardListingEveryEdition(t *testing.T) {
+	t.Parallel()
 	upstream := []kikoeru.Work{
 		remoteFoldEntry(10, testfixture.WorkCodeAt(0), "Origin title"),
 		remoteFoldEntry(11, testfixture.WorkCodeAt(1), "Chinese title"),
@@ -118,6 +119,7 @@ func TestRemoteBrowseFoldsKnownFamilyIntoOneCardListingEveryEdition(t *testing.T
 }
 
 func TestRemotePostFilteredPageFoldsFamilyAcrossUpstreamPages(t *testing.T) {
+	t.Parallel()
 	wanted := []kikoeru.Tag{{Name: "Wanted"}}
 	pages := [][]kikoeru.Work{{}, {}}
 	for index := 0; index < 99; index++ {
@@ -148,6 +150,7 @@ func TestRemotePostFilteredPageFoldsFamilyAcrossUpstreamPages(t *testing.T) {
 }
 
 func TestRemotePostFilterMatchesAnyFoldedEditionCode(t *testing.T) {
+	t.Parallel()
 	work := remoteWorkSummary{
 		PrimaryCode: testfixture.WorkCodeAt(0), RemoteCode: testfixture.WorkCodeAt(0), RemoteID: "10",
 		Editions: []remoteWorkEdition{
@@ -166,6 +169,7 @@ func TestRemotePostFilterMatchesAnyFoldedEditionCode(t *testing.T) {
 }
 
 func TestRemoteFoldedPageTotalKeepsUpstreamCountWhenMorePagesExist(t *testing.T) {
+	t.Parallel()
 	works := make([]kikoeru.Work, 24)
 	for _, test := range []struct {
 		name  string
@@ -181,5 +185,30 @@ func TestRemoteFoldedPageTotalKeepsUpstreamCountWhenMorePagesExist(t *testing.T)
 		if got := remoteFoldedPageTotal(test.page, test.index, 24, 2); got != test.want {
 			t.Fatalf("%s: total = %d, want %d", test.name, got, test.want)
 		}
+	}
+}
+
+func TestRemoteSearchFilteringTooManyWorksSaysSoInsteadOfBlamingTheSource(t *testing.T) {
+	t.Parallel()
+	page := make([]kikoeru.Work, 100)
+	for index := range page {
+		page[index] = kikoeru.Work{ID: int64(100 + index), SourceID: testfixture.WorkCodeAt(index)}
+	}
+	s := NewServer(openMigratedTestDB(t), config.Config{})
+	request := remoteSourceWorksRequest{Page: 1, PageSize: 24, Plan: remoteSourceQueryPlan{PostFilterClauses: []listSearchClause{{Kind: "tag", Value: "wanted"}}}}
+	// A source that never runs out of works, none of which match.
+	works, total, sortApplied, err := s.remotePostFilteredPageUsing(context.Background(), 0, 7, request.Plan, 1, 24, []string{"ja-jp"}, func(int) (kikoeru.WorksPage, error) {
+		return kikoeru.WorksPage{Works: page}, nil
+	})
+	recorder := httptest.NewRecorder()
+	if err := s.writeRemoteSourceWorksResult(recorder, context.Background(), 0, remoteSourceForUse{ID: 7, SourceType: sourceTypeKikoeruCompatible}, "http://source.example.test", request, works, total, sortApplied, err); err != nil {
+		t.Fatal(err)
+	}
+	var response remoteWorksResponse
+	if err := json.NewDecoder(recorder.Body).Decode(&response); err != nil {
+		t.Fatal(err)
+	}
+	if response.Status != "search_too_broad" || response.Error == nil || response.Error.Code != "search_too_broad" || response.Error.Retryable || response.Error.URL != "" {
+		t.Fatalf("response = %+v, error = %+v", response, response.Error)
 	}
 }

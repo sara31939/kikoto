@@ -1,4 +1,5 @@
 import { expect, test, type Locator, type Page, type Route } from "@playwright/test";
+import type { WorkPlaybackCursorResponse, WorkProgressSummary, WorkResumeQueue } from "../../src/lib/api";
 import type { PlaybackReport } from "../../src/lib/playbackReportApi";
 import { playbackReportResultFixture } from "./fixtures/playback-reports";
 import {
@@ -14,8 +15,25 @@ import {
   queuedTrackFixture,
   seedPlayerQueue,
   seedPlaybackSourcePreferences,
+  work,
 } from "./fixtures/player-library";
 import { runtimeSettingsFixture } from "./fixtures/api";
+
+function savedCursorFixture(positionSeconds: number): WorkProgressSummary {
+  return {
+    workId: 1,
+    mediaWorkId: 1,
+    mediaItemId: 1,
+    fileSourceId: 1,
+    locationId: 1,
+    locationType: "local",
+    title: "01.wav",
+    positionSeconds,
+    durationSeconds: 180,
+    lastPlayedAt: "2026-01-01 00:00:00",
+    completed: false,
+  };
+}
 
 function serveSeekableAudio(route: Route, media: Buffer, headers: Record<string, string> = {}) {
   const range = /^bytes=(\d+)-(\d*)$/.exec(route.request().headers().range ?? "");
@@ -282,7 +300,7 @@ test("current lyric line follows playback and opens the lyrics panel", async ({ 
   await expect(lyricsSelect).toHaveText("translation.srt");
 });
 
-test("@desktop player keeps speed and compatibility playback under More", async ({ page }) => {
+test("@desktop player keeps speed and the playback mode under More", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
   await mockApplication(page);
   await seedPlayer(page);
@@ -291,58 +309,56 @@ test("@desktop player keeps speed and compatibility playback under More", async 
     const url = new URL(request.url());
     if (url.pathname.startsWith("/api/media/1/") && request.method() === "GET") mediaRequests.push(request.url());
   });
+  const requested = (match: (url: URL) => boolean) =>
+    expect.poll(() => mediaRequests.some((requestURL) => match(new URL(requestURL)))).toBe(true);
   await page.goto("/");
 
-  await expect
-    .poll(() => mediaRequests.some((requestURL) => new URL(requestURL).pathname === "/api/media/1/stream"))
-    .toBe(true);
+  await requested((url) => url.pathname === "/api/media/1/stream");
   await expect(page.getByRole("button", { name: /Playback speed .* times/ })).toHaveCount(0);
-  const more = page.getByRole("button", { name: "More player options" });
-  await more.click();
-  const speed = page.getByRole("combobox", { name: "Playback speed" });
-  const compatibility = page.getByRole("combobox", { name: "Compatibility playback scope" });
-  await expect(speed).toHaveText("1×");
-  await expect(compatibility).toHaveText("Direct playback");
+  await page.getByRole("button", { name: "More player options" }).click();
+  const options = page.getByRole("dialog", { name: "More player options" });
+  const speed = options.getByRole("group", { name: "Playback speed" });
+  const mode = options.getByRole("group", { name: "Playback mode" });
+  const scope = options.getByRole("group", { name: "Applies to" });
+  await expect(speed.getByRole("button")).toHaveText(["0.75", "1", "1.25", "1.5", "2"]);
+  await expect(speed.getByRole("button", { name: "1", exact: true })).toHaveAttribute("aria-pressed", "true");
+  await expect(mode.getByRole("button")).toHaveText(["Auto", "Compatible", "Direct"]);
+  await expect(mode.getByRole("button", { name: "Auto" })).toHaveAttribute("aria-pressed", "true");
+  // Automatic mode says how the track plays, and offers no scope.
+  await expect(options.getByText("Original file", { exact: true })).toBeVisible();
+  await expect(scope).toHaveCount(0);
 
-  await speed.click();
-  await page.getByRole("option", { name: "1.25×", exact: true }).click();
-  await expect(speed).toHaveText("1.25×");
+  await speed.getByRole("button", { name: "1.25", exact: true }).click();
+  await expect(speed.getByRole("button", { name: "1.25", exact: true })).toHaveAttribute("aria-pressed", "true");
+  await expect(options.getByText("1.25×", { exact: true })).toBeVisible();
+  await expect(page.locator("audio")).toHaveJSProperty("playbackRate", 1.25);
 
-  await compatibility.click();
-  await expect(page.getByRole("listbox", { name: "Compatibility playback scope" }).getByRole("option")).toHaveText([
-    "Direct playback",
-    "Only current track",
-    "Current queue",
-    "Always enabled",
-  ]);
-  await page.getByRole("option", { name: "Only current track", exact: true }).click();
-  await expect(compatibility).toHaveText("Only current track");
-  await expect
-    .poll(() => mediaRequests.some((requestURL) => new URL(requestURL).pathname === "/api/media/1/hls/index.m3u8"))
-    .toBe(true);
+  await mode.getByRole("button", { name: "Compatible" }).click();
+  await requested((url) => url.pathname === "/api/media/1/hls/index.m3u8");
+  await expect(scope.getByRole("button", { name: "This track" })).toHaveAttribute("aria-pressed", "true");
 
-  await compatibility.click();
-  await page.getByRole("option", { name: "Current queue", exact: true }).click();
-  await expect(compatibility).toHaveText("Current queue");
-  await compatibility.click();
-  await page.getByRole("option", { name: "Always enabled", exact: true }).click();
-  await expect(compatibility).toHaveText("Always enabled");
+  await mode.getByRole("button", { name: "Direct" }).click();
+  await requested((url) => url.pathname === "/api/media/1/stream" && url.searchParams.get("original") === "1");
+
+  await scope.getByRole("button", { name: "This queue" }).click();
+  await expect(scope.getByRole("button", { name: "This queue" })).toHaveAttribute("aria-pressed", "true");
+  await mode.getByRole("button", { name: "Compatible" }).click();
+  await scope.getByRole("button", { name: "Always" }).click();
   await expect
     .poll(() =>
       page.evaluate(() => {
         const key = `kikoto:player-compatibility:v1:${encodeURIComponent(window.location.origin)}:anonymous`;
-        return JSON.parse(localStorage.getItem(key) ?? "null")?.scope;
+        return JSON.parse(localStorage.getItem(key) ?? "null");
       }),
     )
-    .toBe("always");
+    .toEqual({ version: 2, mode: "compatible", scope: "always" });
 
   mediaRequests.length = 0;
   await page.reload();
-  await expect
-    .poll(() => mediaRequests.some((requestURL) => new URL(requestURL).pathname === "/api/media/1/hls/index.m3u8"))
-    .toBe(true);
+  await requested((url) => url.pathname === "/api/media/1/hls/index.m3u8");
   await page.getByRole("button", { name: "More player options" }).click();
-  await expect(page.getByRole("combobox", { name: "Compatibility playback scope" })).toHaveText("Always enabled");
+  await expect(mode.getByRole("button", { name: "Compatible" })).toHaveAttribute("aria-pressed", "true");
+  await expect(scope.getByRole("button", { name: "Always" })).toHaveAttribute("aria-pressed", "true");
   await expect(page.getByRole("button", { name: "Volume" })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Play", exact: true })).not.toHaveClass(/shadow-primary/);
 });
@@ -358,10 +374,9 @@ test("@desktop playback speed carries over to the next track", async ({ page }) 
 
   const audio = page.locator("audio");
   await page.getByRole("button", { name: "More player options" }).click();
-  const speed = page.getByRole("combobox", { name: "Playback speed" });
-  await speed.click();
-  await page.getByRole("option", { name: "1.5×", exact: true }).click();
-  await expect(speed).toHaveText("1.5×");
+  const speed = page.getByRole("group", { name: "Playback speed" });
+  await speed.getByRole("button", { name: "1.5", exact: true }).click();
+  await expect(speed.getByRole("button", { name: "1.5", exact: true })).toHaveAttribute("aria-pressed", "true");
   await expect.poll(() => audio.evaluate((element: HTMLAudioElement) => element.playbackRate)).toBe(1.5);
   await page.keyboard.press("Escape");
 
@@ -372,7 +387,7 @@ test("@desktop playback speed carries over to the next track", async ({ page }) 
   await expect.poll(() => audio.evaluate((element: HTMLAudioElement) => element.readyState)).toBeGreaterThan(0);
   expect(await audio.evaluate((element: HTMLAudioElement) => element.playbackRate)).toBe(1.5);
   await page.getByRole("button", { name: "More player options" }).click();
-  await expect(page.getByRole("combobox", { name: "Playback speed" })).toHaveText("1.5×");
+  await expect(speed.getByRole("button", { name: "1.5", exact: true })).toHaveAttribute("aria-pressed", "true");
 });
 
 test("@desktop player scrolls overflowing metadata and closes queue options outside the menu", async ({ page }) => {
@@ -416,18 +431,33 @@ test("@desktop player scrolls overflowing metadata and closes queue options outs
   );
   await page.goto("/");
 
+  // Only the line that overflows scrolls; the short artist line stays still.
+  const fullLines = page.locator("[data-player-title-block] [data-marquee]");
+  await expect(fullLines).toHaveCount(2);
+  await expect(fullLines.first()).toHaveAttribute("data-marquee", "auto");
+  await expect(fullLines.first()).toContainText(longTitle);
+  await expect(fullLines.last()).toHaveAttribute("data-marquee", "static");
+  await expect(fullLines.last()).toHaveText("Test circle");
+  await expect
+    .poll(() =>
+      fullLines
+        .first()
+        .locator("[data-marquee-track]")
+        .evaluate((element) => element.getAnimations().length),
+    )
+    .toBe(1);
+
   await page.getByRole("button", { name: "Playback queue" }).click();
-  const queueMarquee = page.locator('[data-marquee="auto"]', { hasText: longTitle });
+  const queueMarquee = page
+    .getByRole("listitem")
+    .filter({ hasText: longTitle })
+    .locator('[data-marquee="auto"]', { hasText: longTitle });
   await expect(queueMarquee).toBeVisible();
   await expect(queueMarquee.locator("[data-marquee-copy]")).toHaveCount(2);
   await expect(queueMarquee.locator("[data-marquee-copy]").nth(1)).toHaveAttribute("aria-hidden", "true");
   await expect
-    .poll(() =>
-      queueMarquee
-        .locator("[data-marquee-track]")
-        .evaluate((element) => getComputedStyle(element).animationTimingFunction),
-    )
-    .toBe("linear");
+    .poll(() => queueMarquee.locator("[data-marquee-track]").evaluate((element) => element.getAnimations().length))
+    .toBe(1);
   await page.getByRole("button", { name: `Options for ${longTitle}` }).click();
   await expect(page.getByRole("menuitem", { name: "Move down" })).toBeVisible();
   await expect(page.getByRole("menuitem", { name: "Remove" })).toBeVisible();
@@ -435,11 +465,16 @@ test("@desktop player scrolls overflowing metadata and closes queue options outs
   await expect(page.getByRole("menuitem", { name: "Remove" })).toBeHidden();
 
   await page.getByRole("button", { name: "Collapse player" }).click();
-  const compactMarquee = page.locator('[data-player-surface="compact"] [data-marquee]', { hasText: longTitle });
-  await expect(compactMarquee).toBeVisible();
+  const compactLines = page.locator('[data-player-surface="compact"] [data-marquee]');
+  await expect(compactLines).toHaveCount(2);
+  const compactMarquee = compactLines.first();
+  await expect(compactMarquee).toHaveAttribute("data-marquee", "auto");
   await expect(compactMarquee.locator("[data-marquee-copy]")).toHaveCount(2);
-  await expect(compactMarquee.locator("[data-marquee-copy]").first()).toContainText("Test circle");
-  await expect(compactMarquee).not.toContainText("Tagged mobile work with an extended display name");
+  await expect(compactLines.last()).toHaveAttribute("data-marquee", "static");
+  await expect(compactLines.last()).toHaveText("Test circle");
+  await expect(page.locator('[data-player-surface="compact"]')).not.toContainText(
+    "Tagged mobile work with an extended display name",
+  );
   const compactTrack = compactMarquee.locator("[data-marquee-track]");
   await expect(compactTrack).toHaveAttribute("data-marquee-pause-ms", "2500");
   await expect.poll(() => compactTrack.evaluate((element) => element.getAnimations().length)).toBe(1);
@@ -452,6 +487,60 @@ test("@desktop player scrolls overflowing metadata and closes queue options outs
   expect(compactKeyframes).toHaveLength(3);
   expect(compactKeyframes[0].transform).toBe(compactKeyframes[1].transform);
   expect(compactKeyframes[1].offset).toBeGreaterThan(0);
+});
+
+test("@desktop queue row that starts playing scrolls its bolder title by its own width", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await mockApplication(page);
+  const secondTitle = "Another deliberately long queued track title that the queue row cannot show in full";
+  const first = { ...persistedTrack, title: "First queued track.wav" };
+  const second = { ...persistedTrack, queueItemId: "e2e-track-2", locationId: 2, title: secondTitle };
+  persistedPlayerTracks.set(page, [first, second]);
+  await page.addInitScript(
+    ({ queue, baseKey }) => {
+      const key = `${baseKey}:${encodeURIComponent(window.location.origin)}:anonymous`;
+      localStorage.setItem(
+        key,
+        JSON.stringify({ version: 1, queue, currentIndex: 0, mode: "order", playbackRate: 1, sleepTimer: null }),
+      );
+    },
+    { queue: [first, second], baseKey: playerQueueStorageBaseKey },
+  );
+  await page.route(/\/api\/media\/\d+\/stream(?:\?.*)?$/, (route) =>
+    route.fulfill({ status: 200, contentType: "audio/wav", body: silentWav(100) }),
+  );
+  await page.goto("/");
+  // A platform font may draw both weights at one width; the spacing makes the
+  // playing row's title wider than its resting one on every platform.
+  await page.addStyleTag({ content: "[data-queue-row] .font-semibold { letter-spacing: 0.1em; }" });
+
+  await page.getByRole("button", { name: "Playback queue" }).click();
+  const row = page.getByRole("listitem").filter({ hasText: secondTitle });
+  const line = row.locator('[data-marquee="auto"]', { hasText: secondTitle });
+  await expect(line).toBeVisible();
+  // The row was measured at its resting weight; playing it sets the title bolder.
+  await row
+    .getByRole("button", { name: new RegExp(secondTitle) })
+    .first()
+    .click();
+  await expect(row.getByRole("button", { name: new RegExp(secondTitle) }).first()).toHaveAttribute(
+    "aria-current",
+    "true",
+  );
+
+  // The scroll ends where the second copy started, so the loop has no seam.
+  const scrollEnd = () =>
+    line.locator("[data-marquee-track]").evaluate((element) => {
+      const frames = (element.getAnimations()[0]?.effect as KeyframeEffect | null)?.getKeyframes() ?? [];
+      const transform = String(frames.at(-1)?.transform ?? "");
+      return Number(/translateX\(-([\d.]+)px\)/.exec(transform)?.[1] ?? 0);
+    });
+  const copyStart = () =>
+    line.locator("[data-marquee-copy]").evaluateAll((copies) => {
+      const [own, repeated] = copies.map((copy) => copy.getBoundingClientRect().left);
+      return Math.round(repeated - own);
+    });
+  await expect.poll(async () => Math.abs((await scrollEnd()) - (await copyStart()))).toBeLessThanOrEqual(1);
 });
 
 test("@desktop compact player supports relative drag seeking and global playback shortcuts", async ({ page }) => {
@@ -490,6 +579,7 @@ test("@desktop compact player supports relative drag seeking and global playback
   await page.mouse.move(box!.x + box!.width * 0.5, box!.y + box!.height * 0.5);
   await page.mouse.down();
   await page.mouse.move(box!.x + box!.width * 0.75, box!.y + box!.height * 0.5, { steps: 4 });
+  // The page's loading status is also a polite live region; the scrub readout is the compact player's own.
   const scrubOverlay = compact.locator('[aria-live="polite"]');
   await expect(scrubOverlay).toBeVisible();
   const scrubDeltaText = await scrubOverlay.textContent();
@@ -499,12 +589,57 @@ test("@desktop compact player supports relative drag seeking and global playback
   await expect.poll(() => audio.evaluate((element: HTMLAudioElement) => element.currentTime)).toBeGreaterThan(44.5);
   await expect(page.locator('[data-player-surface="full"]')).toBeHidden();
 
-  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
   await page.keyboard.press("ArrowRight");
   await expect.poll(() => audio.evaluate((element: HTMLAudioElement) => element.currentTime)).toBeGreaterThan(53.6);
   await page.keyboard.press("Space");
   await expect(page.getByRole("button", { name: "Pause", exact: true })).toBeVisible();
   expect(await readScopedPlayerState(page, playerProgressStorageBaseKey)).toBeNull();
+});
+
+test("@desktop a clicked control gives up the playback shortcuts and a tabbed-to seek bar keeps its arrows", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await mockApplication(page);
+  await seedPlayer(page);
+  const media = silentWav(100);
+  await page.route(/\/api\/media\/1\/stream(?:\?.*)?$/, (route) => serveSeekableAudio(route, media));
+  await page.goto("/");
+  const audio = page.locator("audio");
+  const position = () => audio.evaluate((element: HTMLAudioElement) => element.currentTime);
+  await expect.poll(() => audio.evaluate((element: HTMLAudioElement) => element.duration)).toBeGreaterThan(99);
+  const focusedOn = () => page.evaluate(() => document.activeElement?.getAttribute("aria-label") ?? "body");
+
+  const back = page.getByRole("button", { name: /^Back \d+ seconds$/ });
+  const forward = page.getByRole("button", { name: /^Forward \d+ seconds$/ });
+  const stepOf = async (button: Locator) => Number(/\d+/.exec((await button.getAttribute("aria-label")) ?? "")?.[0]);
+  const backSeconds = await stepOf(back);
+  const forwardSeconds = await stepOf(forward);
+  await back.click();
+  await page.keyboard.press("Space");
+  await expect(page.getByRole("button", { name: "Pause", exact: true })).toBeVisible();
+  await expect.poll(focusedOn).toBe("body");
+  await page.keyboard.press("Space");
+  await expect(page.getByRole("button", { name: "Play", exact: true })).toBeVisible();
+
+  // A clicked seek bar seeks by the forward step, not its own fine step, and lets go of focus.
+  const seek = page.getByRole("slider", { name: "Seek" });
+  await seek.click();
+  const clicked = await position();
+  await page.keyboard.press("ArrowRight");
+  await expect.poll(position).toBeGreaterThan(clicked + forwardSeconds - 0.5);
+  await expect(seek).not.toBeFocused();
+
+  // Reached with the keyboard, the seek bar keeps the arrows and steps by the same amount.
+  await seek.focus();
+  await page.keyboard.press("Shift+Tab");
+  await page.keyboard.press("Tab");
+  await expect(seek).toBeFocused();
+  const tabbed = await position();
+  await page.keyboard.press("ArrowLeft");
+  await expect.poll(position).toBeLessThan(tabbed - backSeconds + 0.5);
+  await expect(seek).toBeFocused();
+  await expect(page.getByRole("button", { name: "Play", exact: true })).toBeVisible();
 });
 
 test("@desktop mini player delays hiding hover actions", async ({ page }) => {
@@ -705,7 +840,7 @@ test("failed prepared audio retries without repeated compatibility conversion or
   await page.goto("/");
   const retry = page.getByRole("button", { name: "Retry", exact: true });
   await expect(retry).toBeVisible();
-  await expect(page.getByRole("button", { name: "Compatibility playback", exact: true })).toHaveCount(0);
+  await expect(page.getByText(/could not play as it is/)).toHaveCount(0);
   expect(requests.every((url) => !new URL(url).searchParams.has("forceTranscode"))).toBe(true);
   fail = false;
   await retry.click();
@@ -766,7 +901,7 @@ test("replaying the same audio cancels stale failure diagnostics", async ({ page
     await expect.poll(() => headAborted).toBe(true);
     await expect(page.getByRole("button", { name: "Pause", exact: true })).toBeVisible();
     await expect(page.getByRole("button", { name: "Retry", exact: true })).toHaveCount(0);
-    await expect(page.getByRole("button", { name: "Compatibility playback", exact: true })).toHaveCount(0);
+    await expect(page.getByText(/could not play as it is/)).toHaveCount(0);
   } finally {
     releaseHead();
   }
@@ -790,8 +925,8 @@ test("source switching and fallback stay off until the listener enables them", a
   });
   await page.goto("/");
 
-  await expect(page.getByText("Playback failed for Test track.wav.")).toBeVisible();
-  await page.getByRole("button", { name: "Compatibility playback", exact: true }).click();
+  // The file fails in automatic mode and plays converted; the conversion fails too.
+  await expect(page.getByText("Test track.wav could not play as it is and now plays converted.")).toBeVisible();
   await expect(page.getByRole("button", { name: "Retry", exact: true })).toBeVisible();
   await expect(page.getByText("Playback source failed. Switched to Remote.")).toHaveCount(0);
   await page.getByText("Test track.wav", { exact: true }).click();
@@ -799,7 +934,7 @@ test("source switching and fallback stay off until the listener enables them", a
   await expect(page.getByRole("button", { name: "Choose playback source" })).toHaveCount(0);
 });
 
-test("failed direct playback offers compatibility before source fallback and the sleep timer survives a reload", async ({
+test("failed automatic playback turns to compatibility before source fallback and the sleep timer survives a reload", async ({
   page,
 }) => {
   const mediaRequests: string[] = [];
@@ -825,11 +960,10 @@ test("failed direct playback offers compatibility before source fallback and the
   });
   await page.goto("/");
 
-  await expect(page.getByText("Playback failed for Test track.wav.")).toBeVisible();
+  await expect(page.getByText("Test track.wav could not play as it is and now plays converted.")).toBeVisible();
   await expect
     .poll(() => mediaRequests.some((requestURL) => new URL(requestURL).pathname === "/api/media/1/stream"))
     .toBe(true);
-  await page.getByRole("button", { name: "Compatibility playback", exact: true }).click();
   await expect
     .poll(() => mediaRequests.some((requestURL) => new URL(requestURL).pathname === "/api/media/1/hls/index.m3u8"))
     .toBe(true);
@@ -955,6 +1089,171 @@ test("a restored queue resumes its cursor without overwriting it before the list
 
   await expect.poll(() => saves.some((save) => save.mediaItemId === 2)).toBe(true);
   expect(saves.filter((save) => save.mediaItemId === 1)).toEqual([]);
+});
+
+/** The queue the server builds for a saved cursor on this track. */
+function resumeQueueFixture(track: ReturnType<typeof queuedTrackFixture>, positionSeconds: number): WorkResumeQueue {
+  const { queueItemId: _queueItemId, ...savedTrack } = track;
+  return {
+    mediaWorkId: 1,
+    startIndex: 0,
+    positionSeconds,
+    work: {
+      id: 1,
+      primaryCode: "RJ00000000",
+      title: work.title,
+      coverUrl: "",
+      circle: work.circle,
+      voiceActors: [],
+    },
+    tracks: [
+      {
+        ...savedTrack,
+        kind: "audio",
+        durationSeconds: 180,
+        lyricsChoices: [],
+        preferredLyricsMediaItemId: null,
+        lyricsOffsetMs: 0,
+        lyricsPreferencePersistable: true,
+      },
+    ],
+  };
+}
+
+test("a work detail pauses and resumes the playing work in place, also after a reload", async ({ page }) => {
+  const mediaItems = [1, 2].map((id) => mediaFixture(id, `0${id}.wav`, `RJ00000000/0${id}.wav`, "audio"));
+  await mockApplication(page, undefined, false, 1, 0, mediaItems, undefined, { authenticated: true });
+  const media = silentWav(180);
+  await page.route(/\/api\/media\/[12]\/stream(?:\?.*)?$/, (route) => serveSeekableAudio(route, media));
+  // The server keeps an older position than the player's, as it does between two reports.
+  let saved = false;
+  await page.route("**/api/works/1/playback-cursor", (route) =>
+    route.fulfill({ json: { cursor: saved ? savedCursorFixture(1) : null } satisfies WorkPlaybackCursorResponse }),
+  );
+  let resumeRequests = 0;
+  await page.route("**/api/works/1/resume-queue", (route) => {
+    resumeRequests += 1;
+    return route.fulfill({ json: { resume: null } });
+  });
+  let releaseQueue = () => {};
+  const queueHeld = new Promise<void>((resolve) => (releaseQueue = resolve));
+  let holdQueue = false;
+  await page.route("**/api/playback/queue/resolve", async (route) => {
+    if (holdQueue) await queueHeld;
+    await route.fallback();
+  });
+  const audio = page.locator("audio");
+  const position = () => audio.evaluate((element: HTMLAudioElement) => element.currentTime);
+  const queuedIds = async () =>
+    (await readScopedPlayerState(page, playerQueueStorageBaseKey, 1)).queue.map(
+      (track: { queueItemId: string }) => track.queueItemId,
+    );
+  const hero = page.getByTestId("hero-actions");
+  const pause = hero.getByRole("button", { name: "Pause this work", exact: true });
+  const resume = hero.getByRole("button", { name: "Resume this work", exact: true });
+  const play = hero.getByRole("button", { name: "Play this work", exact: true });
+
+  await page.goto("/RJ00000000");
+  const width = (await play.boundingBox())!.width;
+  await play.click();
+  await expect.poll(position).toBeGreaterThan(0);
+  expect((await pause.boundingBox())!.width).toBe(width);
+  saved = true;
+  await audio.evaluate((element: HTMLAudioElement) => (element.currentTime = 12.7));
+  await pause.click();
+  await expect(audio).toHaveJSProperty("paused", true);
+  expect((await resume.boundingBox())!.width).toBe(width);
+
+  const queued = await queuedIds();
+  expect(queued).toHaveLength(2);
+  const pausedAt = await position();
+  expect(pausedAt).toBeGreaterThanOrEqual(12.7);
+  await resume.click();
+  await expect(audio).toHaveJSProperty("paused", false);
+  await expect.poll(position).toBeGreaterThan(pausedAt);
+  expect(await queuedIds()).toEqual(queued);
+
+  // A reload restores the queue first and its position with the server's answer.
+  mediaItems[0].progress = { positionSeconds: 42, durationSeconds: 180, completed: false, lastPlayedAt: null };
+  holdQueue = true;
+  await page.reload();
+  await expect(play).toHaveAttribute("aria-busy", "true");
+  await expect(play).toBeDisabled();
+  releaseQueue();
+  await resume.click();
+  await expect(audio).toHaveJSProperty("paused", false);
+  await expect(pause).toBeVisible();
+  await expect.poll(position).toBeGreaterThan(42);
+  expect(await queuedIds()).toEqual(queued);
+  expect(resumeRequests).toBe(0);
+});
+
+test("a work detail resumes its saved playback over another work that plays", async ({ page }) => {
+  await mockApplication(page, undefined, false, 2, 0, [], undefined, { authenticated: true });
+  const other = { ...queuedTrackFixture(1, "Other work.wav"), workId: 2, workCode: "RJ00000001" };
+  await seedPlayerQueue(page, [other], 1);
+  const media = silentWav(180);
+  await page.route(/\/api\/media\/[12]\/stream(?:\?.*)?$/, (route) => serveSeekableAudio(route, media));
+  await page.route("**/api/works/1/playback-cursor", (route) =>
+    route.fulfill({ json: { cursor: savedCursorFixture(30) } satisfies WorkPlaybackCursorResponse }),
+  );
+  await page.route("**/api/works/1/resume-queue", (route) =>
+    route.fulfill({ json: { resume: resumeQueueFixture(queuedTrackFixture(0, "Saved track.wav"), 30) } }),
+  );
+  await page.goto("/RJ00000000");
+  const audio = page.locator("audio");
+  await expect(page.getByText("Other work.wav", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Play", exact: true }).click();
+  await expect(audio).toHaveJSProperty("paused", false);
+
+  const hero = page.getByTestId("hero-actions");
+  await hero.getByRole("button", { name: "Resume saved playback", exact: true }).click();
+  await expect(page.getByText("Saved track.wav", { exact: true })).toBeVisible();
+  await expect(hero.getByRole("button", { name: "Pause this work", exact: true })).toBeVisible();
+  await expect
+    .poll(() => audio.evaluate((element: HTMLAudioElement) => element.currentTime))
+    .toBeGreaterThanOrEqual(30);
+});
+
+test("a work detail resumes the track another device moved to instead of restarting the restored one", async ({
+  page,
+}) => {
+  await mockApplication(page, undefined, false, 1, 0, [], undefined, { authenticated: true });
+  await seedPlayerQueue(page, [queuedTrackFixture(0, "Restored track.wav")], 1);
+  const media = silentWav(180);
+  await page.route(/\/api\/media\/[12]\/stream(?:\?.*)?$/, (route) => serveSeekableAudio(route, media));
+  await page.route("**/api/works/1/playback-cursor", (route) =>
+    route.fulfill({
+      json: {
+        cursor: { ...savedCursorFixture(30), mediaItemId: 2, locationId: 2, title: "Saved track.wav" },
+      } satisfies WorkPlaybackCursorResponse,
+    }),
+  );
+  await page.route("**/api/works/1/resume-queue", (route) =>
+    route.fulfill({ json: { resume: resumeQueueFixture(queuedTrackFixture(1, "Saved track.wav"), 30) } }),
+  );
+  await page.goto("/RJ00000000");
+  await expect(page.getByText("Restored track.wav", { exact: true })).toBeVisible();
+
+  const hero = page.getByTestId("hero-actions");
+  await hero.getByRole("button", { name: "Resume saved playback", exact: true }).click();
+  await expect(page.getByText("Saved track.wav", { exact: true })).toBeVisible();
+  await expect(hero.getByRole("button", { name: "Pause this work", exact: true })).toBeVisible();
+  await expect
+    .poll(() => page.locator("audio").evaluate((element: HTMLAudioElement) => element.currentTime))
+    .toBeGreaterThanOrEqual(30);
+});
+
+test("a work detail offers Play again once the work has played to its end", async ({ page }) => {
+  const mediaItems = [mediaFixture(1, "track.wav", "RJ00000000/track.wav", "audio")];
+  await mockApplication(page, undefined, false, 1, 0, mediaItems, undefined, { authenticated: true });
+  const media = silentWav(1);
+  await page.route(/\/api\/media\/1\/stream(?:\?.*)?$/, (route) => serveSeekableAudio(route, media));
+  await page.goto("/RJ00000000");
+  const play = page.getByTestId("hero-actions").getByRole("button", { name: "Play this work", exact: true });
+  await play.click();
+  await expect(page.locator("audio")).toHaveJSProperty("ended", true);
+  await expect(play).toBeEnabled();
 });
 
 test("@desktop queue rows reorder by dragging the handle or with the arrow keys", async ({ page }) => {

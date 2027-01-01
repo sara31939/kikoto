@@ -1,6 +1,7 @@
 package config
 
 import (
+	"log/slog"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -66,6 +67,27 @@ func TestLoadParsesConfiguredPositiveIntegerAndBooleanValues(t *testing.T) {
 	}
 	if cfg.LocalScanDepth != 3 || cfg.SessionCookieSecure || cfg.LoginConcurrency != 8 || cfg.ShutdownTimeout != 20*time.Second || cfg.DBReadConnections != 8 {
 		t.Fatalf("invalid config fallback = depth %d secure %t login concurrency %d shutdown %s read connections %d, want 3/false/8/20s/8", cfg.LocalScanDepth, cfg.SessionCookieSecure, cfg.LoginConcurrency, cfg.ShutdownTimeout, cfg.DBReadConnections)
+	}
+}
+
+func TestLoadParsesTheLogLevel(t *testing.T) {
+	t.Setenv("KIKOTO_MODE", "production")
+	for value, want := range map[string]slog.Level{
+		"": slog.LevelInfo, "debug": slog.LevelDebug, "info": slog.LevelInfo,
+		" WARN ": slog.LevelWarn, "Error": slog.LevelError,
+	} {
+		t.Setenv("KIKOTO_LOG_LEVEL", value)
+		cfg, err := Load()
+		if err != nil {
+			t.Fatalf("Load() with log level %q: %v", value, err)
+		}
+		if cfg.LogLevel != want {
+			t.Fatalf("log level %q = %s, want %s", value, cfg.LogLevel, want)
+		}
+	}
+	t.Setenv("KIKOTO_LOG_LEVEL", "verbose")
+	if _, err := Load(); err == nil {
+		t.Fatal("Load() accepted an unknown log level")
 	}
 }
 
@@ -151,6 +173,29 @@ func TestLoadReadsDemoMode(t *testing.T) {
 	}
 	if !cfg.IsDemo() {
 		t.Fatal("Load() did not enable demo mode")
+	}
+}
+
+// Demo shows only the Record samples it generates, never a configured folder.
+func TestLoadKeepsDemoRecordRootInsideTheCache(t *testing.T) {
+	t.Setenv("KIKOTO_MODE", "demo")
+	t.Setenv("KIKOTO_CACHE_ROOT", filepath.Join("isolated", "cache"))
+	t.Setenv("KIKOTO_RECORD_ROOT", filepath.Join("operator", "record"))
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := filepath.Join("isolated", "cache", DemoRecordDirName); cfg.RecordRoot != want {
+		t.Fatalf("demo record root = %q, want %q", cfg.RecordRoot, want)
+	}
+
+	t.Setenv("KIKOTO_MODE", "production")
+	cfg, err = Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := filepath.Join("operator", "record"); cfg.RecordRoot != want {
+		t.Fatalf("production record root = %q, want %q", cfg.RecordRoot, want)
 	}
 }
 

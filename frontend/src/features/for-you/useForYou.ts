@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { WORK_DETAIL_USER_STATE_EVENT, type WorkDetailUserStateDetail } from "@/app/workDetailEvents";
+import { WORK_DETAIL_USER_STATE_EVENT, type WorkDetailUserStateDetail } from "@/lib/workDetailEvents";
 import { useAuth } from "@/auth/AuthProvider";
 import { api, ApiError, type Work } from "@/lib/api";
 import { FOR_YOU_COLUMNS, type ForYouColumn, type ForYouTemperature } from "@/lib/forYouApi";
@@ -9,7 +9,9 @@ import { USER_PREFERENCES_CHANGED } from "@/lib/recommendationSession";
 import {
   advanceForYouDrawRevision,
   emptyForYouColumns,
+  forYouColumnsFromDraw,
   forYouColumnsFromSnapshot,
+  forYouEvent,
   forYouSnapshotFromColumns,
   initialForYouDrawRevision,
   isCurrentForYouDrawRevision,
@@ -17,6 +19,7 @@ import {
   patchForYouColumns,
   type ForYouColumnState,
 } from "./forYouModel";
+import { claimForYouShowing } from "./forYouShowings";
 import { readForYouSnapshot, writeForYouSnapshot } from "./forYouSnapshotStore";
 
 /** Whether the first draw is still loading, failed, or waits for recommendations to finish preparing. */
@@ -33,6 +36,7 @@ export function useForYou(storageScope: string) {
   const { demoMode } = useAuth();
   const [restored] = useState(() => readForYouSnapshot(storageScope));
   const [status, setStatus] = useState<ForYouStatus>(restored ? "ready" : "loading");
+  const [error, setError] = useState<unknown>(null);
   const [temperature, setTemperature] = useState<ForYouTemperature | null>(restored?.temperature ?? null);
   const [columns, setColumns] = useState(() => (restored ? forYouColumnsFromSnapshot(restored) : emptyForYouColumns()));
   const [algorithmVersion, setAlgorithmVersion] = useState(restored?.algorithmVersion ?? "");
@@ -63,29 +67,24 @@ export function useForYou(storageScope: string) {
       if (!isCurrentForYouDrawRevision(token, drawRevision.current, requested)) return;
       setTemperature(result.temperature);
       setAlgorithmVersion(result.algorithmVersion);
-      setColumns((state) => {
-        const next = { ...state };
-        for (const item of result.columns) {
-          next[item.column] = { items: item.items, coldStart: item.coldStart, drawing: false, failed: false };
-        }
-        return next;
-      });
+      setColumns((state) => forYouColumnsFromDraw(state, result));
       setStatus("ready");
     } catch (error) {
       if (!isCurrentForYouDrawRevision(token, drawRevision.current, requested)) return;
       setColumns((state) => {
         const next = { ...state };
-        for (const column of requested) next[column] = { ...next[column], drawing: false, failed: true };
+        for (const column of requested) next[column] = { ...next[column], drawing: false, failed: true, error };
         return next;
       });
       if (!single) {
+        setError(error);
         setStatus(error instanceof ApiError && error.code === "recommendation_preparing" ? "preparing" : "failed");
       }
     }
   }, []);
 
   // A kept draw is shown as it was; only a first open draws, and only once,
-  // since every draw records its works as shown.
+  // since the works a draw shows are drawn less often afterwards.
   const firstDrawStarted = useRef(false);
   useEffect(() => {
     if (restored || firstDrawStarted.current) return;
@@ -121,6 +120,16 @@ export function useForYou(storageScope: string) {
     },
     [demoMode, draw],
   );
+  // The view calls this while a column's works are in view; the first call for
+  // a draw of the column reports them as shown.
+  const reportShown = useCallback(
+    (column: ForYouColumn, { drawId, items }: Pick<ForYouColumnState, "drawId" | "items">) => {
+      if (!drawId || !claimForYouShowing(storageScope, drawId, column)) return;
+      const events = items.map((item, index) => forYouEvent("impression", column, item, index + 1, algorithmVersion));
+      void api.recordRecommendationEvents(events).catch(() => undefined);
+    },
+    [algorithmVersion, storageScope],
+  );
   // Marks and ratings change the card in place; the next draw reads them.
   const patchWork = useCallback((workId: number, patch: Partial<Work>) => {
     setColumns((state) => patchForYouColumns(state, workId, patch));
@@ -149,12 +158,14 @@ export function useForYou(storageScope: string) {
 
   return {
     status,
+    error,
     temperature,
     columns: columns as Record<ForYouColumn, ForYouColumnState>,
     algorithmVersion,
     drawAll,
     drawColumn,
     changeTemperature,
+    reportShown,
     patchWork,
   };
 }

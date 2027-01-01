@@ -9,6 +9,7 @@ import (
 
 	"github.com/yexca/kikoto/backend/internal/dlsite"
 	"github.com/yexca/kikoto/backend/internal/outbound"
+	"github.com/yexca/kikoto/backend/internal/textvalue"
 )
 
 func (s *DLsiteSyncer) fetchProduct(ctx context.Context, workno string) (dlsite.Product, error) {
@@ -47,7 +48,7 @@ func (s *DLsiteSyncer) fetchProductForEdition(ctx context.Context, workno string
 	if exactLocale == "" {
 		return product, nil
 	}
-	requestedLocale := strings.ToLower(strings.TrimSpace(strings.ReplaceAll(firstNonBlank(product.RequestLocale, product.Language), "_", "-")))
+	requestedLocale := strings.ToLower(strings.TrimSpace(strings.ReplaceAll(textvalue.FirstNonBlankRaw(product.RequestLocale, product.Language), "_", "-")))
 	if requestedLocale == exactLocale {
 		product.RequestLocale = exactLocale
 		return product, nil
@@ -106,7 +107,7 @@ func (s *DLsiteSyncer) fetchProductWithLanguages(ctx context.Context, workno str
 		var product dlsite.Product
 		var err error
 		if client, ok := s.client.(DLsiteClientWithOptions); ok {
-			product, err = client.FetchProductWithOptions(ctx, workno, dlsite.ProductOptions{Languages: languages})
+			product, err = client.FetchProductWithOptions(ctx, workno, dlsite.ProductOptions{Languages: languages, Pace: s.waitRequestDelay})
 		} else {
 			product, err = s.client.FetchProduct(ctx, workno)
 		}

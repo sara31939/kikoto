@@ -71,6 +71,7 @@ export function useSleepTimer({
     invalidatePlaybackRequests,
     clearPendingSeek,
     commitCurrentTime,
+    setEndedQueueItemId,
   } = engine;
   const [sleepTimer, setSleepTimer] = useState<SleepTimerState>(initialSleepTimer);
   const [sleepRemainingSeconds, setSleepRemainingSeconds] = useState(0);
@@ -128,20 +129,29 @@ export function useSleepTimer({
         checkpointProgress(false);
       } else if (ended) {
         refs.completedPlaybackInstanceRef.current = instanceKey;
+        setEndedQueueItemId(refs.currentTrackRef.current?.queueItemId ?? null);
         checkpointProgress(true);
       } else {
         checkpointProgress(false);
       }
       setSleepTimer(null);
     },
-    [checkpointProgress, clearPendingSeek, commitCurrentTime, invalidatePlaybackRequests, refs, updatePlayingState],
+    [
+      checkpointProgress,
+      clearPendingSeek,
+      commitCurrentTime,
+      invalidatePlaybackRequests,
+      refs,
+      setEndedQueueItemId,
+      updatePlayingState,
+    ],
   );
 
   useEffect(() => {
     const audio = refs.audioRef.current;
     if (!audio) return;
     const deadlineFade =
-      sleepTimer && !sleepTimer.waitingForTrackEnd && sleepRemainingSeconds > 0 && sleepRemainingSeconds <= 10
+      sleepTimer && !sleepTimer.finishCurrentTrack && sleepRemainingSeconds > 0 && sleepRemainingSeconds <= 10
         ? Math.max(0, sleepRemainingSeconds / 10)
         : 1;
     const trackRemaining = Math.max(0, duration - currentTime);
@@ -199,8 +209,14 @@ export function useSleepTimer({
     [],
   );
   const setSleepFinishCurrentTrack = useCallback(
-    (enabled: boolean) => setSleepTimer((current) => (current ? { ...current, finishCurrentTrack: enabled } : null)),
-    [],
+    (enabled: boolean) => {
+      if (!enabled && sleepTimer?.waitingForTrackEnd) {
+        stopForSleepTimer(false);
+        return;
+      }
+      setSleepTimer((current) => (current ? { ...current, finishCurrentTrack: enabled } : null));
+    },
+    [sleepTimer?.waitingForTrackEnd, stopForSleepTimer],
   );
   const clearSleepTimer = useCallback(() => setSleepTimer(null), []);
 

@@ -1,14 +1,25 @@
-import { Inbox, Loader2, RefreshCw } from "lucide-react";
+import {
+  ChartPie,
+  CircleAlert,
+  ClipboardCheck,
+  History,
+  Inbox,
+  Loader2,
+  RefreshCw,
+  Timer,
+  type LucideIcon,
+} from "lucide-react";
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 
+import { DemoPreviewNotice } from "@/components/DemoReadOnlyNotice";
+import { FailureNotice } from "@/components/failure/FailureNotice";
 import { TranslationReviewList, type TranslationReviewMode } from "@/components/translation/TranslationReviewList";
 import { useTranslationReviewActions } from "@/components/translation/useTranslationReviewActions";
 import { Button } from "@/components/ui/button";
 import { contentPageClassName } from "@/components/ui/page-width";
-import { segmentedItemClassName, segmentedListClassName } from "@/components/ui/segmented";
+import { SubNavTabs, type SubNavItem } from "@/components/ui/sub-nav";
 import { toastFromError, useToast } from "@/components/ui/toast";
-import type { MaintenanceToolbarSlots } from "@/features/maintenance/MaintenanceControls";
 import { TranslationCoverage } from "@/features/maintenance/TranslationCoverage";
 import {
   translationCenterViewFromSearch,
@@ -21,10 +32,19 @@ import { openWorkCodeRoute } from "@/features/work-detail/workDetailShared";
 import { api, type TranslationCenterCounts, type TranslationItem, type TranslationRun } from "@/lib/api";
 import { useLatestLoad } from "@/hooks/useLatestLoad";
 import { NAVIGATION_EVENT } from "@/lib/browserHistory";
+import { openLinkInPlace } from "@/lib/linkNavigation";
 import { cn } from "@/lib/tailwindClassNames";
 import { openWorkflowRun, workflowRunPath } from "@/lib/workflowLinks";
 
 const pollMs = 4000;
+
+const viewIcons: Record<TranslationCenterView, LucideIcon> = {
+  review: ClipboardCheck,
+  running: Timer,
+  attention: CircleAlert,
+  history: History,
+  coverage: ChartPie,
+};
 
 const itemViews: Partial<Record<TranslationCenterView, TranslationReviewMode>> = {
   review: "review",
@@ -38,8 +58,8 @@ const itemViews: Partial<Record<TranslationCenterView, TranslationReviewMode>> =
  * wrote, and how much of the library each language covers. Finished items
  * apply through acceptance; while auto-accept is off, the items waiting for
  * review are listed first. It reads runs and their items; Activity keeps the
- * runs' diagnostics. Demo shows it read-only: it translates nothing, so only
- * coverage has content.
+ * runs' diagnostics. Demo shows it read-only over sample runs and items the
+ * server makes up, since it translates nothing.
  */
 export function TranslationPage({
   canTranslateMetadata,
@@ -64,10 +84,9 @@ export function TranslationPage({
   const [counts, setCounts] = useState<TranslationCenterCounts | null>(null);
   // Auto-accept is on until the server says otherwise.
   const [autoAccept, setAutoAccept] = useState(true);
-  const [loadError, setLoadError] = useState(false);
+  const [loadError, setLoadError] = useState<unknown>(null);
   const [cancelling, setCancelling] = useState<ReadonlySet<number>>(new Set());
   const [actionsSlot, setActionsSlot] = useState<HTMLDivElement | null>(null);
-  const [searchSlot, setSearchSlot] = useState<HTMLDivElement | null>(null);
   const views = visibleTranslationCenterViews(autoAccept, counts?.review ?? 0);
   const view = requestedView && views.includes(requestedView) ? requestedView : views[0];
 
@@ -99,9 +118,9 @@ export function TranslationPage({
           setAutoAccept(active.autoAccept);
           if (queued) setRuns({ active: active.runs, queued: queued.runs });
           if (list) setItems(list.items);
-          setLoadError(false);
+          setLoadError(null);
         },
-        onError: () => setLoadError(true),
+        onError: setLoadError,
       },
     );
   }, [latestLoad, view]);
@@ -129,7 +148,6 @@ export function TranslationPage({
     setCancelling((current) => new Set([...current, runId]));
     try {
       await api.cancelTranslationRun(runId);
-      toast.success(t("translationCenter.cancelled"));
     } catch (error) {
       toast.notify(toastFromError(error, t("translationCenter.cancelFailed")));
     } finally {
@@ -141,11 +159,7 @@ export function TranslationPage({
     <a
       href={`/${encodeURIComponent(code)}`}
       className="text-muted-foreground transition-colors hover:text-primary"
-      onClick={(event) => {
-        if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-        event.preventDefault();
-        openWorkCodeRoute(code);
-      }}
+      onClick={(event) => openLinkInPlace(event, () => openWorkCodeRoute(code))}
     >
       {label}
     </a>
@@ -166,7 +180,24 @@ export function TranslationPage({
     if (value === "attention") return counts.attention;
     return 0;
   };
-  const toolbar: MaintenanceToolbarSlots = { actions: actionsSlot, search: searchSlot, compactSearch: false };
+  const navItems: SubNavItem<TranslationCenterView>[] = views.map((value) => ({
+    value,
+    label: t(`translationCenter.views.${value}`),
+    icon: viewIcons[value],
+    id: `translation-tab-${value}`,
+    controls: "translation-panel",
+    // The count is a guide beside the name; the description reads it after the name.
+    description: badge(value) > 0 ? t("translationCenter.views.count", { count: badge(value) }) : undefined,
+    suffix:
+      badge(value) > 0 ? (
+        <span
+          aria-hidden="true"
+          className="rounded-full bg-muted px-1.5 py-px text-2xs tabular-nums text-muted-foreground"
+        >
+          {badge(value)}
+        </span>
+      ) : undefined,
+  }));
   const empty = (message: string) => (
     <div className="grid min-h-48 place-items-center rounded-lg border bg-card px-6 py-10 text-center">
       <div>
@@ -187,118 +218,109 @@ export function TranslationPage({
 
   return (
     <div className={cn(contentPageClassName, "min-w-0 space-y-3")}>
-      <div className="flex min-h-10 flex-wrap items-center gap-2" data-toast-avoid>
-        <div role="tablist" aria-label={t("translationCenter.views.label")} className={segmentedListClassName()}>
-          {views.map((value) => (
-            <button
-              key={value}
-              type="button"
-              role="tab"
-              aria-selected={view === value}
-              className={segmentedItemClassName(view === value)}
-              onClick={() => showView(value)}
-            >
-              {t(`translationCenter.views.${value}`)}
-              {badge(value) > 0 && (
-                <span className="rounded-full bg-muted px-1.5 py-px text-2xs tabular-nums text-muted-foreground">
-                  {badge(value)}
-                </span>
-              )}
-            </button>
-          ))}
-        </div>
+      {readOnly && <DemoPreviewNotice surface="translationCenter" />}
+      <div data-toast-avoid>
+        <SubNavTabs
+          label={t("translationCenter.views.label")}
+          items={navItems}
+          selected={view}
+          onSelect={showView}
+          trailing={
+            view === "coverage" ? (
+              <div ref={setActionsSlot} className="flex shrink-0 items-center gap-2" />
+            ) : (
+              <Button
+                variant="toolbar"
+                size="icon-sm"
+                aria-label={t("translationCenter.refresh")}
+                title={t("translationCenter.refresh")}
+                onClick={() => void load()}
+              >
+                <RefreshCw className="h-4 w-4" />
+              </Button>
+            )
+          }
+        />
+      </div>
+      <div
+        className="min-w-0 space-y-3"
+        role="tabpanel"
+        id="translation-panel"
+        aria-labelledby={`translation-tab-${view}`}
+      >
+        {loadError !== null && (
+          <FailureNotice
+            size="line"
+            title={t("translationCenter.loadFailed")}
+            error={loadError}
+            onRetry={() => void load()}
+          />
+        )}
         {view === "coverage" ? (
-          <>
-            <div ref={setSearchSlot} className="contents" />
-            <div ref={setActionsSlot} className="ml-auto flex shrink-0 items-center gap-2" />
-          </>
+          <TranslationCoverage
+            readOnly={readOnly}
+            permissions={{ metadata: canTranslateMetadata, files: canTranslateFiles }}
+            actionsSlot={actionsSlot}
+          />
+        ) : view === "running" ? (
+          !runs ? (
+            <Loading />
+          ) : runs.active.length + runs.queued.length === 0 ? (
+            empty(emptyMessage.running)
+          ) : (
+            <div className="space-y-4">
+              {runs.active.length > 0 && (
+                <section className="space-y-2" aria-label={t("translationCenter.running")}>
+                  <h3 className="text-sm font-medium">{t("translationCenter.running")}</h3>
+                  <TranslationRunList
+                    runs={runs.active}
+                    busyRunIds={cancelling}
+                    onCancel={(id) => void cancelRun(id)}
+                    renderWorkLink={workLink}
+                    activityLink={activityLink}
+                  />
+                </section>
+              )}
+              {runs.queued.length > 0 && (
+                <section className="space-y-2" aria-label={t("translationCenter.queued")}>
+                  <h3 className="text-sm font-medium">{t("translationCenter.queued")}</h3>
+                  <TranslationRunList
+                    runs={runs.queued}
+                    busyRunIds={cancelling}
+                    onCancel={(id) => void cancelRun(id)}
+                    renderWorkLink={workLink}
+                    activityLink={activityLink}
+                  />
+                </section>
+              )}
+            </div>
+          )
+        ) : !items ? (
+          <Loading />
+        ) : items.length === 0 ? (
+          empty(emptyMessage[view])
         ) : (
-          <Button
-            className="ml-auto"
-            variant="toolbar"
-            size="icon-sm"
-            aria-label={t("translationCenter.refresh")}
-            title={t("translationCenter.refresh")}
-            onClick={() => void load()}
-          >
-            <RefreshCw className="h-4 w-4" />
-          </Button>
+          <TranslationReviewList
+            items={items}
+            mode={itemViews[view] ?? "history"}
+            showWork
+            readOnly={readOnly}
+            busyIds={review.busyIds}
+            onAccept={(ids) => void review.accept(ids)}
+            onReject={(ids) => void review.reject(ids)}
+            onResend={(ids, acknowledge) => void review.resend(ids, acknowledge)}
+            renderWorkLink={workLink}
+            renderLyricsPreview={(item) => (
+              <LyricsPreview
+                label={item.label}
+                loadKey={`translation:${item.id}`}
+                load={() => api.translationItemText(item.id, "result")}
+                durationSeconds={item.durationSeconds ?? null}
+              />
+            )}
+          />
         )}
       </div>
-      {loadError && (
-        <div
-          role="alert"
-          className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-error-border bg-error-surface px-3 py-2 text-sm text-error-foreground"
-        >
-          {t("translationCenter.loadFailed")}
-          <Button size="sm" variant="outline" onClick={() => void load()}>
-            {t("common.retry")}
-          </Button>
-        </div>
-      )}
-      {view === "coverage" ? (
-        <TranslationCoverage
-          readOnly={readOnly}
-          permissions={{ metadata: canTranslateMetadata, files: canTranslateFiles }}
-          toolbar={toolbar}
-        />
-      ) : view === "running" ? (
-        !runs ? (
-          <Loading />
-        ) : runs.active.length + runs.queued.length === 0 ? (
-          empty(emptyMessage.running)
-        ) : (
-          <div className="space-y-4">
-            {runs.active.length > 0 && (
-              <section className="space-y-2" aria-label={t("translationCenter.running")}>
-                <h3 className="text-sm font-medium">{t("translationCenter.running")}</h3>
-                <TranslationRunList
-                  runs={runs.active}
-                  busyRunIds={cancelling}
-                  onCancel={(id) => void cancelRun(id)}
-                  renderWorkLink={workLink}
-                  activityLink={activityLink}
-                />
-              </section>
-            )}
-            {runs.queued.length > 0 && (
-              <section className="space-y-2" aria-label={t("translationCenter.queued")}>
-                <h3 className="text-sm font-medium">{t("translationCenter.queued")}</h3>
-                <TranslationRunList
-                  runs={runs.queued}
-                  busyRunIds={cancelling}
-                  onCancel={(id) => void cancelRun(id)}
-                  renderWorkLink={workLink}
-                  activityLink={activityLink}
-                />
-              </section>
-            )}
-          </div>
-        )
-      ) : !items ? (
-        <Loading />
-      ) : items.length === 0 ? (
-        empty(emptyMessage[view])
-      ) : (
-        <TranslationReviewList
-          items={items}
-          mode={itemViews[view] ?? "history"}
-          showWork
-          busyIds={review.busyIds}
-          onAccept={(ids) => void review.accept(ids)}
-          onReject={(ids) => void review.reject(ids)}
-          onResend={(ids, acknowledge) => void review.resend(ids, acknowledge)}
-          renderWorkLink={workLink}
-          renderLyricsPreview={(item) => (
-            <LyricsPreview
-              label={item.label}
-              loadKey={`translation:${item.id}`}
-              load={() => api.translationItemText(item.id, "result")}
-              durationSeconds={item.durationSeconds ?? null}
-            />
-          )}
-        />
-      )}
     </div>
   );
 }

@@ -15,7 +15,9 @@ credentials on allowed origin changes, validates the complete DNS answer, and
 dials one of those same validated numeric addresses. Built-in public metadata
 destinations reject private and reserved addresses; a NAT64 well-known-prefix
 address (`64:ff9b::/96`) is judged by the IPv4 address it embeds, so DNS64
-networks keep working. Administrator-configured
+networks keep working. A hostname rejected for an answer in `198.18.0.0/15` or
+`2001::/32`, the ranges fake-IP proxy DNS and filtering resolvers return,
+reports that likely cause. Administrator-configured
 source origins may explicitly reach private LAN addresses.
 
 Requests to a compatible remote source send `Accept-Language`: on behalf of a
@@ -27,6 +29,37 @@ catalog refreshes, remote metadata fallback, downloads) send the fallback
 language alone. The short-lived remote work snapshot
 cache is keyed by the viewer's languages, so one viewer's response never serves
 another language. The header changes no destination or transport policy.
+
+An OpenList source's API requests (sign-in and directory listings) go only to
+its configured address and follow no redirect, so the stored password and the
+session token never leave that origin. The source's file links are the
+server's signed download addresses on the same origin; they carry no token and
+are fetched through the source's transport, whose host rules apply to every
+redirect hop to the storage the server reads from. Download paths and their
+signs use the full server path: the account's base path from `/api/me`, read
+once per sign-in, joined with the listing path. Browsing and work lookups
+read the source's [index](../workflows/source-availability.md#openlist-index)
+and send no request; an index run lists one folder at a time, a background
+run through the source's crawl lane with the remote request delay and a
+one-folder refresh asked in Settings through the interactive lane. One
+listing request is bounded at one minute, the wait for its lane included, and
+reads at most 100,000 entries. A refresh or rebuild run sets OpenList's
+`refresh` flag on the first page of each listing so the server reads the
+folder from its storage again; OpenList answers code 403 when the account may
+not write to the folder, and the folder is then listed from the server's
+cache, as is every later folder of that run. A work folder's tree lists at
+most 20,000 entries and 16 levels. A listing or tree above its bound fails
+rather than answering from a partial listing.
+
+A DLTree source's requests (health, entry pages, and lookups under
+`{base}/work-index/v1/`, as the [Work Index API](work-index-api.md) defines
+them) go only to its configured address through the
+source's transport, follow no redirect, send the optional token as a bearer
+header, and read at most 8 MiB per response. Sync pages take the crawl lane
+with the remote request delay. A sync reads at most 5,000 pages within 30
+minutes and restarts a listing whose revision moved at most three times; a lookup
+asks for one code. The server's error messages are not kept; the protected
+log records the status and contract error code.
 
 Compatible remote sources default to public-host compatibility mode so a
 source may move media, cover, or text storage to another public origin without
@@ -43,7 +76,14 @@ may instead name one operator-configured forward proxy, optionally with
 credentials; it then dials only that proxy endpoint, with the configured
 private-address exception, while URL, origin, and redirect checks still apply
 to each request. Destination DNS is validated locally, and HTTP(S) CONNECT or
-SOCKS tunnels target the same validated numeric address. Original Host and TLS
+SOCKS tunnels target the same validated numeric address. The built-in DLsite
+policy (`outbound.Options.ProxyResolvesHostnames`) is the one exception: its
+fixed public origins take no host from callers or responses, so an HTTP,
+HTTPS, or SOCKS5h proxy receives their hostnames and resolves them, and a
+local resolver that substitutes or blocks DLsite answers does not stop proxied
+metadata. That proxy is the address boundary for those two hostnames. A plain
+SOCKS5 proxy, a bypassed hostname, and the direct route resolve them locally.
+Original Host and TLS
 certificate checks are preserved; a configured proxy does not expand a
 destination's private-address permission. The
 `outbound_proxy_config` setting holds an ordered proxy list, routes for the
@@ -52,10 +92,13 @@ and a bypass list; a stored configuration without the bypass list uses
 `proxyconfig.DefaultBypass`. `internal/proxyconfig` validates it and resolves
 a scope to proxies. A proxied policy dials a destination the bypass list
 matches by hostname or by validated address directly, under the same address
-rules. Each
+rules; a hostname the proxy resolves can match only by name. Each
 request path builds one policy transport per resolved proxy behind a priority
 failover transport; the opt-in direct fallback adds a direct policy transport
-that the failover always tries last. The DLsite transport and the pooled remote-source
+that the failover always tries last. A rejected local DNS answer for a fixed
+DLsite hostname limits the remaining attempts to proxies that resolve that
+hostname themselves, including proxies in cooldown. Other policy violations
+end the failover. The DLsite transport and the pooled remote-source
 transports rebuild when their resolved proxies or bypass list change and close the previous
 idle connections. A legacy `metadata_proxy_url` value is read as a DLsite route
 until the proxy configuration is first saved. Connection, response-header, response-read idle,

@@ -8,24 +8,39 @@ export type HeroPlaybackBlock = "no_source" | "offline" | "unavailable";
 /** Why the Hero has nothing to play, as the place of its primary action says it. */
 export type HeroPlaybackUnavailableReason = HeroPlaybackBlock | "no_media";
 
+/** What the player is doing, and whether its current track plays the work on the page. */
+export type HeroPlayer = {
+  matchesWork: boolean;
+  isPlaying: boolean;
+  playbackEnded: boolean;
+  isRestoringQueue: boolean;
+  restoredAtStart: boolean;
+};
+
 /**
- * The Hero's one primary action: continue the saved playback, play the folder
- * the Directory opens on, wait while either is still unknown, or say why
- * nothing can play.
+ * The Hero's one primary action: pause or continue the player while it holds
+ * the work; otherwise resume the saved playback, play the folder the Directory
+ * opens on, wait while either is still unknown, or say why nothing can play.
+ * A restored queue without a position gives way to the saved playback, which
+ * another device may have moved to another track.
  */
 export type HeroPlayback =
+  | { kind: "pause" }
+  | { kind: "continue" }
   | { kind: "resume" }
   | { kind: "play"; tracks: TreeTrack[]; locationId: number }
   | { kind: "loading" }
   | { kind: "unavailable"; reason: HeroPlaybackUnavailableReason };
 
 export function heroPlayback({
+  player,
   root,
   routingRules,
   loading,
   resumable,
   blocked = null,
 }: {
+  player: HeroPlayer;
   /** The shown source's directory. */
   root: TreeNode;
   routingRules: DirectoryRoutingRule[];
@@ -35,6 +50,14 @@ export function heroPlayback({
   resumable: boolean;
   blocked?: HeroPlaybackBlock | null;
 }): HeroPlayback {
+  if (player.matchesWork) {
+    if (player.isPlaying) return { kind: "pause" };
+    // Continuing now would start the restored track at the beginning.
+    if (player.isRestoringQueue) return { kind: "loading" };
+    // Its first position would also replace the saved one.
+    const losesSavedPlayback = player.restoredAtStart && (resumable || loading);
+    if (!player.playbackEnded && !losesSavedPlayback) return { kind: "continue" };
+  }
   if (resumable) return { kind: "resume" };
   if (loading) return { kind: "loading" };
   if (blocked) return { kind: "unavailable", reason: blocked };

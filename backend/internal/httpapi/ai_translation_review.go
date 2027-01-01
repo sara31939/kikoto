@@ -14,6 +14,7 @@ import (
 
 	"github.com/yexca/kikoto/backend/internal/llm"
 	"github.com/yexca/kikoto/backend/internal/metadatatags"
+	"github.com/yexca/kikoto/backend/internal/workflow"
 )
 
 // Every account that may translate a category reviews its items, whoever
@@ -63,12 +64,10 @@ var translationListStates = map[string][]string{
 func (s *Server) listTranslationItems(w http.ResponseWriter, r *http.Request) {
 	actor, ok := userFromContext(r.Context())
 	if ok && s.cfg.IsDemo() {
-		// Demo translates nothing, so its Translation page lists no items.
-		writeJSON(w, 200, map[string]any{"items": []translationItemResponse{}})
+		s.writeDemoTranslationItems(w, r, actor)
 		return
 	}
-	if !ok || !canUseTranslationCenter(actor) {
-		writeAPIError(w, http.StatusForbidden, "permission_denied", "permission denied", false)
+	if _, ok := s.requireTranslationCenter(w, r); !ok {
 		return
 	}
 	views := []string{}
@@ -201,9 +200,7 @@ func (s *Server) translationItemText(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, 403, "llm_disabled", "Translation is unavailable in Demo.", false)
 		return
 	}
-	actor, ok := userFromContext(r.Context())
-	if !ok || !canUseTranslationCenter(actor) {
-		writeAPIError(w, http.StatusForbidden, "permission_denied", "permission denied", false)
+	if _, ok := s.requireTranslationCenter(w, r); !ok {
 		return
 	}
 	id, err := parseInt64PathValue(r, "id")
@@ -244,9 +241,8 @@ func (s *Server) decodeTranslationReview(w http.ResponseWriter, r *http.Request)
 		writeAPIError(w, 403, "llm_disabled", "Translation is unavailable in Demo.", false)
 		return currentUser{}, body, false
 	}
-	actor, ok := userFromContext(r.Context())
-	if !ok || !canUseTranslationCenter(actor) {
-		writeAPIError(w, http.StatusForbidden, "permission_denied", "permission denied", false)
+	actor, ok := s.requireTranslationCenter(w, r)
+	if !ok {
 		return currentUser{}, body, false
 	}
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10))
@@ -647,7 +643,7 @@ func (s *Server) resendTranslationItems(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 	}
-	if err := tx.Commit(); err != nil {
+	if err := s.workflowStore.CommitQueuedJob(tx); err != nil {
 		writeError(w, err)
 		return
 	}
@@ -714,23 +710,29 @@ func requeueTranslationItemTx(ctx context.Context, tx *sql.Tx, item translationI
 }
 
 // requeueAITranslationJobTx queues a run's job again after its items were
-// queued, whatever the job ended with.
+// queued, whatever the job ended with. The requester follows the run once it
+// is queued: before that it would be told the outcome the resend replaces.
 func requeueAITranslationJobTx(ctx context.Context, tx *sql.Tx, runID int64) error {
 	result, err := tx.ExecContext(ctx, `UPDATE workflow_job SET status = 'queued', available_at = NULL, error_message = '', locked_by = '', locked_at = NULL, heartbeat_at = NULL, updated_at = CURRENT_TIMESTAMP
 		WHERE workflow_run_id = ? AND worker_type = ? AND status IN ('succeeded', 'failed', 'cancelled')`, runID, aiTranslationWorkerType)
 	if err != nil {
 		return err
 	}
-	if count, err := result.RowsAffected(); err != nil || count == 0 {
-		// A job that is queued or running picks the items up itself.
+	count, err := result.RowsAffected()
+	if err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, "UPDATE workflow_node_run SET status = 'queued', error_message = '', finished_at = NULL WHERE workflow_run_id = ?", runID); err != nil {
-		return err
+	// A job that is queued or running picks the items up itself.
+	if count > 0 {
+		if _, err := tx.ExecContext(ctx, "UPDATE workflow_node_run SET status = 'queued', error_message = '', finished_at = NULL WHERE workflow_run_id = ?", runID); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE workflow_run SET status = 'queued', finished_at = NULL,
+			summary_json = json_set(COALESCE(NULLIF(summary_json, ''), '{}'), '$.retry_reason', 'Translation items resent') WHERE id = ?`, runID); err != nil {
+			return err
+		}
 	}
-	_, err = tx.ExecContext(ctx, `UPDATE workflow_run SET status = 'queued', finished_at = NULL,
-		summary_json = json_set(COALESCE(NULLIF(summary_json, ''), '{}'), '$.retry_reason', 'Translation items resent') WHERE id = ?`, runID)
-	return err
+	return workflow.FollowRequestedRun(ctx, tx, runID)
 }
 
 // retryAITranslationRun queues the run's failed items again, the retry
@@ -772,7 +774,7 @@ func (s *Server) retryAITranslationRun(ctx context.Context, actor currentUser, r
 	if err := requeueAITranslationJobTx(ctx, tx, runID); err != nil {
 		return workflowRetryDispatchResult{}, err
 	}
-	if err := tx.Commit(); err != nil {
+	if err := s.workflowStore.CommitQueuedJob(tx); err != nil {
 		return workflowRetryDispatchResult{}, err
 	}
 	for _, id := range reaccept {

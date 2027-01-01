@@ -106,10 +106,15 @@ make backend-lint
 `backend-lint` first runs `scripts/check-go-dropped-errors.go` over the whole
 backend, which rejects a dropped workflow state write, database write, or JSON
 decode error ([Backend Guidelines](backend-guidelines.md#principles)). It then
-runs the pinned `scripts/golangci-lint.yml` policy against changes
-after `GOLANGCI_LINT_BASE` (which defaults to `HEAD` locally and the first
-parent in CI), so existing lint debt does not block new work. Use
-`make backend-lint-full` for a complete audit of the current backend.
+runs the pinned `scripts/golangci-lint.yml` policy over the whole backend,
+tests included, and lists every issue; the backend has no accepted lint debt.
+The policy rejects `http.Get`, `http.Head`, `http.Post`, `http.PostForm`,
+`http.DefaultClient`, `http.DefaultTransport`, and `http.Transport` outside
+`internal/outbound` and tests. It matches those names as written, so an
+`http.Client` built without a `Transport`, which falls back to the default
+transport, still passes; review keeps every client on an outbound policy
+([Outbound HTTP](security.md#outbound-http)). The policy also requires each
+`//nolint` to name its linter and give a reason.
 `make backend-vet` runs `go vet` and `scripts/check-api-errors.go`, which fails
 when an `internal/httpapi` handler answers an error through `writeJSON`, by an
 error status or an `{"error": ...}` map, instead of `writeAPIError` or
@@ -127,22 +132,37 @@ another one. `make backend-test-container` uses the Go of `GO_IMAGE`.
 `make ci-backend` runs the full test suite with coverage and then with the race
 detector, alongside formatting, lint, module verification, vulnerability checks,
 vet, and `make backend-sql-ratchet`, which fails when `internal/httpapi` runs
-more SQL directly than its recorded baseline or less without lowering it
-([Layering](../../backend/AGENTS.md#layering)). It omits a third plain test run because coverage already executes the
-full suite. CI runs `ci-backend-static`, `ci-backend-coverage`, and the race
+more SQL directly than its recorded baseline or less without lowering it, or
+names a table that another package owns
+([Layering](../../backend/AGENTS.md#layering)). It omits a third plain test run
+because coverage already executes the full suite. CI runs `ci-backend-static`, `ci-backend-coverage`, and the race
 suite as independent matrix jobs that `ci-backend` composes locally.
 `make backend-test` remains available for fast local feedback.
 
-Tests inside a package run one after another, and the race detector slows the
+Most packages run their tests one after another, and the race detector slows the
 SQLite-heavy packages many times over, so CI runs the race suite as six
 slices on separate runners. `make RACE_SHARD=1/6 backend-race-shard` runs one
 slice; `make backend-race` still runs the whole suite in one process.
+`make backend-race-parallel` builds the race test binaries once and then runs
+every slice at once in the same checkout, `RACE_SLICES` of them (six by
+default), printing each slice's output when it ends; on a workstation with
+several cores it finishes in about the time of its slowest slice. Each slice
+tests `RACE_SLICE_PARALLELISM` packages at a time (two by default), because
+every package links its own race test binary and `go test` would otherwise
+start one per CPU in every slice, which exhausts a workstation's memory.
+A package runs `RACE_TEST_PARALLELISM` parallel tests at once (four by
+default, as on a CI runner); more of them across every slice starve the
+`ffprobe` processes of the media tests past their probe timeout.
 `scripts/go-test-shard.mjs` lists every test, example, and fuzz target, places
 them on slices by their recorded race-detector durations, and runs its slice
-with a single `go test -run` pattern. `go test` starts a slice's packages in
-import path order on as many slots as the runner has CPUs and runs each
-package's tests one after another, so placement estimates a slice by that
+with a single `go test -run` pattern. When that pattern would not fit one
+command line, which on Windows holds 32 KiB, the slice runs as several
+`go test` runs in turn, each with the whole of its packages' names, and
+reports every failure of them together. `go test` starts a slice's packages in
+import path order on as many slots as the runner has CPUs and runs most
+packages' tests one after another, so placement estimates a slice by that
 schedule and balances each package's serial time as well as the slice total.
+The estimate overstates `internal/httpapi`, whose tests run in parallel.
 Every slice computes the same placement from the same list and
 `scripts/go-test-durations.json`, so each test runs in exactly one of them. A
 new test needs no registration: until it is recorded, it costs the median of
@@ -163,8 +183,22 @@ same checks over a matrix of inputs may run a smaller part of it when its
 package's `raceEnabled` test constant is set, as the recommendation paging
 tests in `internal/library` do. A test whose subject is row volume rather than
 concurrency, such as the statement bind limit of the circle list in
-`internal/httpapi`, may skip under it. The coverage job runs every such test
-in full without the race detector.
+`internal/httpapi`, may skip under it. In `internal/storage`, a test that
+replays the numbered migration chain skips under it through
+`skipChainUnderRace`, which `openMigratedThrough`, `migrateThrough`, and
+`migrateToHead` call: it applies SQL from one goroutine, so the detector has
+nothing to find, while instrumenting the pure-Go SQLite engine makes it many
+times slower. A test of concurrent migration, such as concurrent startup, keeps
+running under the detector. The coverage job runs every such test in full
+without the race detector.
+
+A slice never reports success for work it did not do. The sharding script
+refuses a listing that holds no test, fails when a selected test reports no
+result, and prints every test that skipped. Tests skip when `ffmpeg`,
+`ffprobe`, symbolic links, or folder permissions are unavailable, so the
+coverage and race jobs install `ffmpeg` and
+`TestCIEnvironmentProvidesSkippedDependencies` fails under `CI` when the runner
+lacks one of those or runs as root.
 
 Module downloads are cached separately from compilation and lint results. The
 compilation key includes source, migrations, tool configuration, and the check
@@ -214,6 +248,26 @@ test that hangs in `database/sql.(*DB).conn` has this defect: read the rows and
 close the cursor before enrichment queries. Tests that deliberately exercise
 concurrent connections use `openMigratedTestDBWithProductionPool`.
 
+Most top-level tests of `internal/httpapi` call `t.Parallel()` first, so the
+package runs as many of them at once as `go test -parallel` allows, by default
+one per CPU. Go starts the parallel tests of a package only after every serial
+one has finished, so a serial test never overlaps a parallel one. A new
+`httpapi` test is parallel when everything it changes is its own: its
+database, server, temporary folders, and loopback test servers. It stays
+serial, with a comment that says why, when it reassigns a package variable or
+hook, calls `t.Setenv`, captures the default `slog` logger, takes a limit the
+whole process shares, such as the two Kikoeru import slots, or asserts how
+soon something happens, such as a rejection within 250 ms. A serial test
+restores what it changed before it returns. The playback decisions that media
+tests check depend on FFprobe finishing within `realtimeProbeTimeout`, and a
+handler whose probe misses it falls back to another branch, so the package's
+tests set that bound to `testHangTimeout` before any test starts; a test that
+needs the production bound to fire stays serial and sets it back. A deadline
+or `time.After` that only turns a hang into a failure uses `testHangTimeout`,
+because a parallel test under the race detector on a shared runner takes many
+times its serial duration. Subtests stay serial inside their parallel parent
+unless they share nothing with each other.
+
 ### Coverage
 
 Generate the backend profile with cross-package instrumentation so integration
@@ -228,6 +282,38 @@ go tool cover -func coverage.out
 `coverage.out` is a local report artifact and is ignored by Git. Coverage is a
 diagnostic baseline; the project does not enforce a single global
 threshold because the browser and unit suites cover different boundaries.
+
+### Mutation Runs
+
+Coverage shows that a line ran, not that a test would notice it being wrong. A
+mutation run changes one comparison, logical operator, or boolean result at a
+time and lists the changes that the package's own tests still pass with:
+
+```sh
+make MUTATION_PACKAGES=./internal/storagepool backend-mutation
+make MUTATION_BASE=main MUTATION_PACKAGES="./internal/record ./internal/workflow" backend-mutation
+```
+
+`MUTATION_BASE` limits the changes to the lines that differ from the branch's
+fork point, uncommitted and untracked files included. `scripts/run-mutations.mjs`
+passes each changed file to `go test -overlay` from a temporary folder, so the
+checkout is never modified. A run stops starting new changes after
+`MUTATION_SECONDS` (60 by default), reports how many it did not try, and
+spreads the ones it tries over all selected files.
+
+It is an opt-in lead for changes at the deepest
+[review depth](commit-and-release.md#review-depth), not a CI check, and a
+survivor does not fail it. Use it on focused packages; every change to
+`internal/httpapi` relinks and runs that whole package. For each survivor,
+decide whether it is:
+
+- A missing assertion: add it when it passes the [Value Gate](#value-gate).
+- Covered elsewhere: the run uses only the package's own tests, so check the
+  handler and integration tests before adding one.
+- Skipped on this host: the run names the tests that skipped, such as the
+  symbolic-link tests on Windows without that privilege.
+- Equivalent: the change makes no observable difference, such as `<=` for `<`
+  before a value is capped.
 
 ## Frontend
 
@@ -278,10 +364,11 @@ request; update the image tag and digest in that pull request.
 
 Queue parsing, legacy-state migration, and timer normalization are unit tests
 of `playerPersistence`; Playwright retains real owner/server isolation and
-reload/playback workflows. Service-worker request exclusions execute the actual
-worker fetch handler in a unit harness, while production Smoke verifies the
-served manifest, icons, and worker asset. These tests do not claim to verify
-browser installation or offline lifecycle behavior.
+reload/playback workflows. Service-worker request exclusions and runtime cache
+writes execute the actual worker fetch handler in a unit harness, while
+production Smoke verifies the served manifest, icons, and worker asset. These
+tests do not claim to verify browser installation or offline lifecycle
+behavior.
 
 Android JVM tests live under `frontend/android/app/src/test` and run through:
 
@@ -307,8 +394,12 @@ make ios-build
 The target synchronizes Capacitor through `ios-sync` and writes an unsigned
 `kikoto-<version>-unsigned.ipa` under `frontend/ios/App/build`. The IPA is not
 installable as built; a sideloading tool re-signs it with the installing
-user's identity. The iOS shell has no unit-test suite. CI runs the same target
-on a macOS runner.
+user's identity.
+
+`make ios-test` checks the shell's route policies against the
+[shared contract](api-compatibility.md#shared-contract). It compiles them for
+macOS, so it needs the Swift toolchain but no simulator. The iOS shell has no
+other unit tests. CI runs both targets on a macOS runner.
 
 ## Continuous Integration
 
@@ -349,6 +440,7 @@ checked-out merge result, including both sides of renames and deleted paths:
 | Android project only | Android |
 | iOS project only | iOS |
 | Capacitor configuration | Frontend, E2E, Android, iOS, production Smoke |
+| The shared `contract/` | All backend checks, Frontend, Android, iOS |
 | Production `Dockerfile` | Production Smoke |
 | `.dockerignore` | Production Smoke, Development Compose |
 | Development Dockerfiles, Nginx, or Compose | Development Compose |
@@ -369,6 +461,14 @@ selects all jobs. A change reaches only the jobs that consume it:
   `scripts/ci-plan.mjs` names the jobs behind each other script. A script
   missing from that table selects all jobs, and the planner's tests fail until
   it is listed.
+
+`Style` also runs `make file-size-ratchet`. A backend Go file or a
+`frontend/src` file, tests and locale tables aside, stays at or under 800
+lines unless `scripts/file-size-baseline.json` records it, and a recorded
+file may not grow past its recorded length. Put new code in a module of its
+own or split the file by responsibility; never raise or add an entry. When a
+recorded file shrinks or drops under the limit, the check fails until
+`make file-size-ratchet-lower` records the smaller size.
 
 The `full` tier ignores changed paths and always plans every job, so whatever
 a pull request leaves out is validated on `main` before a release can use it.
@@ -508,6 +608,27 @@ through, a mock placeholder exists, or a large snapshot changed. Snapshots are
 appropriate only when the small serialized output is itself the reviewed public
 contract.
 
+## Failure Scenarios
+
+A change that deletes, moves, or publishes library files, marks works or files
+missing, or replaces the identity of a root or catalog is designed from its
+failures. Before writing it, answer each question that applies in the design or
+the change's description:
+
+1. The disk disappears between the check and the last write and leaves an empty
+   mount point. What is marked missing, cleared, or recorded as done?
+2. Another program holds one of the files, so a delete or rename is refused
+   part way. What has already changed, and what puts it back?
+3. The run is cancelled, or the process ends, between two steps. What does the
+   next start find, and which steps are safe to repeat?
+4. Another disk, a restored backup, or a new row takes the place of the one a
+   client still names. Can an old ID, path, or cached answer reach it?
+
+An answer that depends on code has a test that causes the failure, at the
+[lowest sufficient layer](#choose-the-lowest-sufficient-layer). The boundaries
+the answers keep are in
+[Filesystem Operations](security.md#filesystem-operations).
+
 ## Smoke Test
 
 Validate the development Compose stack and its browser app shell:
@@ -579,7 +700,10 @@ HTTP bodies, request timeouts, polling, and Docker commands are bounded.
 - `scripts/check-ui-copy.mjs`, run by `make ci-style`, reports new
   English-looking JSX text after `>` and new literal `aria-label`, `title`,
   `placeholder`, `alt`, `label`, or `description` attribute strings as
-  untranslated UI copy. Use i18n keys.
+  untranslated UI copy. Use i18n keys. `scripts/ui-copy-baseline.json` lists
+  the strings allowed to stay, and an entry that no longer matches the source,
+  or whose file is gone, fails too: remove it, or run
+  `node scripts/check-ui-copy.mjs --update` once no new copy is reported.
 - E2E specs outside a feature can locate elements by their visible English
   text. When you rename UI copy, search `frontend/tests` for the old string and
   run every matching spec.
@@ -605,9 +729,15 @@ HTTP bodies, request timeouts, polling, and Docker commands are bounded.
 
 - Run relevant tests.
 - Run `make frontend-docs` for public documentation changes.
-- Run `make sensitive-check` to scan the working-tree diff and prospective
-  untracked files for secrets, private paths, runtime data, and non-reserved
-  service URLs. A changed file that the repository's ignore rules match, such
+- Run `make commit-check`. It checks, in a few seconds and without installing
+  anything, what `make ci-style` would otherwise catch only later: the
+  Prettier and gofmt formatting of the files that differ from `HEAD` or are
+  new, the file-size budget, and untranslated UI copy. It then runs the
+  privacy scan below, which Actions does not run. Like the scan, it reads the
+  working tree against `HEAD`, so it sees nothing once the commit exists.
+- The privacy scan, which `make sensitive-check` also runs on its own, scans
+  the working-tree diff and prospective untracked files for secrets, private
+  paths, runtime data, and non-reserved service URLs. A changed file that the repository's ignore rules match, such
   as one added with `--force`, is reported as a sensitive runtime or
   credential file, so `.gitignore` is where those paths are declared; without
   a root `.gitignore`, the scanner applies its built-in runtime, database, log,

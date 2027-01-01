@@ -5,6 +5,8 @@ works: a Go backend, a React frontend, and Android and iOS shells.
 
 ## Where To Read Next
 
+If `AGENTS.local.md` exists, read it first.
+
 Before changing files under a path, read its guide, then open only the doc
 pages it names.
 
@@ -48,7 +50,7 @@ Run the smallest sufficient target, not an aggregate, for a narrow change.
 | Public docs | `make frontend-docs` |
 | Frontend style / frontend / backend behavior | `make ci-style` / `ci-frontend` / `ci-backend` |
 | Browser workflow / Docker runtime | `make frontend-e2e` / `make smoke` |
-| Android / iOS (macOS) | `make android-test android-build` / `make ios-build` |
+| Android / iOS (macOS) | `make android-test android-build` / `make ios-test ios-build` |
 | Production image | `make DOCKER_IMAGE=kikoto:ci docker-build` |
 | Everything portable / plus Android | `make ci-local` / `make ci` |
 
@@ -59,9 +61,11 @@ Run the smallest sufficient target, not an aggregate, for a narrow change.
   regression at the lowest sufficient layer, once
   ([Value Gate](docs/development/testing.md#value-gate)); fixtures follow
   [Synthetic Fixture Data](docs/development/testing.md#synthetic-fixture-data).
-- Before every commit and handoff, run `make sensitive-check` and review it;
-  Actions does not run it. Never bypass it with comments: an approved public
-  endpoint goes in `scripts/privacy-allowlist.json` per
+- Before every commit and handoff, run `make commit-check` and review it:
+  the formatting of the changed files, the file-size budget, untranslated UI
+  copy, and the privacy scan, in seconds. Actions does not run the privacy
+  scan. Never bypass it with comments: an approved public endpoint goes in
+  `scripts/privacy-allowlist.json` per
   [Before Committing](docs/development/testing.md#before-committing).
 
 ## Release and Handoff

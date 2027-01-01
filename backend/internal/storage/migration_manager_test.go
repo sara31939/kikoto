@@ -17,13 +17,13 @@ import (
 
 var numberedMigrationFilePattern = regexp.MustCompile(`^[0-9]{3}_[a-z0-9][a-z0-9_]*\.sql$`)
 
-const latestNumberedMigrationVersion = 104
+const latestNumberedMigrationVersion = 116
 
 // latestReleasedBaseline is the newest file in migrations/baseline/, which
 // production uses for a fresh database.
 const (
-	latestReleasedBaselineVersion  = 104
-	latestReleasedBaselineFilename = "baseline/104_v0.11.1.sql"
+	latestReleasedBaselineVersion  = 116
+	latestReleasedBaselineFilename = "baseline/116_v0.13.3.sql"
 )
 
 func TestMigrationChecksumNormalizesLineEndings(t *testing.T) {
@@ -36,7 +36,7 @@ func TestMigrationChecksumNormalizesLineEndings(t *testing.T) {
 
 func TestMigrateFreshDatabaseUsesLatestReleasedBaseline(t *testing.T) {
 	db := openMigrationManagerDB(t)
-	if err := MigrateFS(db, migrations.Files, "v0.11.1"); err != nil {
+	if err := MigrateFS(db, migrations.Files, "test"); err != nil {
 		t.Fatalf("Migrate() error = %v", err)
 	}
 
@@ -114,12 +114,13 @@ func TestMigrateUpgradesExistingDatabaseThroughNumberedChain(t *testing.T) {
 	if err := db.QueryRow("SELECT filename FROM schema_migration WHERE version = ?", latestNumberedMigrationVersion).Scan(&filename); err != nil {
 		t.Fatal(err)
 	}
-	if filename != "104_after_workflow_triggers.sql" {
-		t.Fatalf("applied migration = %q, want 104_after_workflow_triggers.sql", filename)
+	if filename != "116_han_search_forms.sql" {
+		t.Fatalf("applied migration = %q, want 116_han_search_forms.sql", filename)
 	}
 }
 
 func TestMigratePreservesMislabeledV060Baseline(t *testing.T) {
+	skipChainUnderRace(t)
 	previousCatalog := copyNumberedMigrations(t, filepath.Join("..", "..", "migrations"))
 	contents, err := migrations.Files.ReadFile("baseline/034_v0.6.0.sql")
 	if err != nil {
@@ -222,7 +223,7 @@ func TestMigrateUpgradesRetiredBaselineLedger(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer rows.Close()
+			defer func() { _ = rows.Close() }()
 			var filenames []string
 			for rows.Next() {
 				var filename string
@@ -234,7 +235,7 @@ func TestMigrateUpgradesRetiredBaselineLedger(t *testing.T) {
 			if err := rows.Err(); err != nil {
 				t.Fatal(err)
 			}
-			wantHistory := testCase.wantHistory + ",063_recommendation_catalog.sql,064_retire_source_health_check.sql,065_availability_watch_family.sql,066_contributor_role.sql,067_user_time_zone.sql,068_listening_hours.sql,069_lyrics_assignment_language.sql,070_media_location_content_hash.sql,071_llm_translation.sql,072_llm_review.sql,073_llm_tag_names.sql,074_llm_lyrics_and_tasks.sql,075_creator_cover.sql,076_asr_transcription.sql,077_lyrics_translation_origin.sql,078_creator_subscriptions.sql,079_smart_favorite_lists.sql,080_smart_rule_tag_groups.sql,081_work_bundle_member.sql,082_circle_ownership_projection.sql,083_custom_work_code_counter.sql,084_work_staff_credit.sql,085_media_probe_loudness_lyrics_offset.sql,086_asr_transcription_audio_language.sql,087_file_display_name.sql,088_llm_translation_task_indexes.sql,089_user_work_rating.sql,090_rankings.sql,091_language_scoped_descriptions.sql,092_metadata_issue_dismissal.sql,093_translation_items.sql,094_ranking_list_schedules.sql,095_for_you.sql,096_availability_watch_monitor_only.sql,097_record_library.sql,098_merge_duplicate_local_locations.sql,099_account_ids_never_reused.sql,100_person_names_not_unique.sql,101_for_you_temperature_steps.sql,102_record_asset_references.sql,103_drop_unused_schema.sql,104_after_workflow_triggers.sql"
+			wantHistory := testCase.wantHistory + ",063_recommendation_catalog.sql,064_retire_source_health_check.sql,065_availability_watch_family.sql,066_contributor_role.sql,067_user_time_zone.sql,068_listening_hours.sql,069_lyrics_assignment_language.sql,070_media_location_content_hash.sql,071_llm_translation.sql,072_llm_review.sql,073_llm_tag_names.sql,074_llm_lyrics_and_tasks.sql,075_creator_cover.sql,076_asr_transcription.sql,077_lyrics_translation_origin.sql,078_creator_subscriptions.sql,079_smart_favorite_lists.sql,080_smart_rule_tag_groups.sql,081_work_bundle_member.sql,082_circle_ownership_projection.sql,083_custom_work_code_counter.sql,084_work_staff_credit.sql,085_media_probe_loudness_lyrics_offset.sql,086_asr_transcription_audio_language.sql,087_file_display_name.sql,088_llm_translation_task_indexes.sql,089_user_work_rating.sql,090_rankings.sql,091_language_scoped_descriptions.sql,092_metadata_issue_dismissal.sql,093_translation_items.sql,094_ranking_list_schedules.sql,095_for_you.sql,096_availability_watch_monitor_only.sql,097_record_library.sql,098_merge_duplicate_local_locations.sql,099_account_ids_never_reused.sql,100_person_names_not_unique.sql,101_for_you_temperature_steps.sql,102_record_asset_references.sql,103_drop_unused_schema.sql,104_after_workflow_triggers.sql,105_file_source_credential.sql,106_dltree_index.sql,107_openlist_tree_index.sql,108_code_card.sql,109_code_card_search.sql,110_openlist_index_work_added.sql,111_dltree_discovery.sql,112_availability_watch_schedule.sql,113_record_folder_state.sql,114_notification_read_state.sql,115_run_failures.sql,116_han_search_forms.sql"
 			if got := strings.Join(filenames, ","); got != wantHistory {
 				t.Fatalf("upgraded migration history = %q, want %q", got, wantHistory)
 			}
@@ -250,7 +251,7 @@ func TestMigrateCanRerunOnSingleConnectionMemoryDatabase(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 	if err := MigrateFS(db, migrations.Files, "memory-first"); err != nil {
 		t.Fatalf("first MigrateFS() error = %v", err)
 	}
@@ -260,6 +261,7 @@ func TestMigrateCanRerunOnSingleConnectionMemoryDatabase(t *testing.T) {
 }
 
 func TestMigrateAdoptsLegacyMigrationLedger(t *testing.T) {
+	skipChainUnderRace(t)
 	db := openMigrationManagerDB(t)
 	migrationDir := filepath.Join("..", "..", "migrations")
 	initialSQL, err := os.ReadFile(filepath.Join(migrationDir, "001_initial.sql"))
@@ -295,6 +297,7 @@ func TestMigrateAdoptsLegacyMigrationLedger(t *testing.T) {
 }
 
 func TestMigrateBaselineMatchesCompleteIncrementalChain(t *testing.T) {
+	skipChainUnderRace(t)
 	migrationDir := filepath.Join("..", "..", "migrations")
 	incrementalDir := copyNumberedMigrations(t, migrationDir)
 
@@ -322,6 +325,9 @@ func TestMigrateBaselineMatchesCompleteIncrementalChain(t *testing.T) {
 			}
 			if got, want := dataSnapshot(t, baseline), dataSnapshot(t, incremental); !equalStringMaps(got, want) {
 				t.Fatalf("baseline seed data differs from complete incremental chain\n%s", diffStringMaps(got, want))
+			}
+			if got, want := sequenceSnapshot(t, baseline), sequenceSnapshot(t, incremental); !equalStringMaps(got, want) {
+				t.Fatalf("baseline sqlite_sequence differs from complete incremental chain\n%s", diffStringMaps(got, want))
 			}
 		})
 	}
@@ -363,9 +369,7 @@ func TestMigrateLocalizedMetadataDeduplicatesLegacySnapshots(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := Migrate(db, filepath.Join("..", "..", "migrations")); err != nil {
-		t.Fatalf("localized migration error = %v", err)
-	}
+	migrateThrough(t, db, 31)
 	var variants, snapshots int
 	if err := db.QueryRow("SELECT COUNT(*) FROM dlsite_metadata_variant").Scan(&variants); err != nil {
 		t.Fatal(err)
@@ -376,6 +380,7 @@ func TestMigrateLocalizedMetadataDeduplicatesLegacySnapshots(t *testing.T) {
 	if variants != 1 || snapshots != 2 {
 		t.Fatalf("legacy localized migration rows = variants %d snapshots %d, want 1/2", variants, snapshots)
 	}
+	migrateToHead(t, db)
 }
 
 func TestMigrateSharedAvailabilityWatchMergesTargetsAndPausesConflictingSchedule(t *testing.T) {
@@ -568,12 +573,12 @@ func TestMigrateConcurrentStartupIsIdempotent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer first.Close()
+	defer func() { _ = first.Close() }()
 	second, err := Open(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer second.Close()
+	defer func() { _ = second.Close() }()
 
 	results := make(chan error, 2)
 	go func() { results <- MigrateFS(first, migrations.Files, "concurrent-first") }()
@@ -655,7 +660,7 @@ func replaceMigrationHistoryWithRetiredBaseline(t *testing.T, db *sqlutil.DB, fi
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	if _, err := tx.Exec("DELETE FROM schema_migration"); err != nil {
 		t.Fatal(err)
 	}
@@ -689,7 +694,7 @@ func schemaSnapshot(t *testing.T, db *sqlutil.DB) map[string]string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	snapshot := make(map[string]string)
 	for rows.Next() {
 		var kind, name, definition string
@@ -729,7 +734,7 @@ func dataSnapshot(t *testing.T, db *sqlutil.DB) map[string]string {
 				pointers[i] = &row[i]
 			}
 			if err := rows.Scan(pointers...); err != nil {
-				rows.Close()
+				_ = rows.Close()
 				t.Fatal(err)
 			}
 			parts := make([]string, len(row))
@@ -763,7 +768,7 @@ func applicationTables(t *testing.T, db *sqlutil.DB) []string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var tables []string
 	for rows.Next() {
 		var table string
@@ -784,7 +789,7 @@ func tableInfo(t *testing.T, db *sqlutil.DB, table string) []testColumn {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var columns []testColumn
 	for rows.Next() {
 		var cid, notNull, primaryKey int
@@ -809,8 +814,44 @@ func quoteIdentifierForTest(value string) string {
 	return `"` + strings.ReplaceAll(value, `"`, `""`) + `"`
 }
 
+func sequenceSnapshot(t *testing.T, db *sqlutil.DB) map[string]string {
+	t.Helper()
+	var exists int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM sqlite_schema WHERE type = 'table' AND name = 'sqlite_sequence'`).Scan(&exists); err != nil {
+		t.Fatal(err)
+	}
+	snapshot := make(map[string]string)
+	if exists == 0 {
+		return snapshot
+	}
+	snapshot["__exists__"] = "1"
+	rows, err := db.Query(`SELECT name, seq FROM sqlite_sequence ORDER BY name`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var name string
+		var seq int64
+		if err := rows.Scan(&name, &seq); err != nil {
+			t.Fatal(err)
+		}
+		// SQLite treats an absent sqlite_sequence row and a zero row
+		// identically; an INSERT of zero rows during a table rebuild can
+		// leave a zero row that a fresh baseline does not emit.
+		if seq == 0 {
+			continue
+		}
+		snapshot[name] = fmt.Sprintf("%d", seq)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return snapshot
+}
+
 func normalizeSQL(value string) string {
-	return strings.Join(strings.Fields(strings.ToLower(value)), " ")
+	return strings.Join(strings.Fields(value), " ")
 }
 
 func equalStringMaps(left, right map[string]string) bool {

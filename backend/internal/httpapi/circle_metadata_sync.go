@@ -9,14 +9,19 @@ import (
 	"strings"
 	"time"
 
+	"github.com/yexca/kikoto/backend/internal/circleseries"
 	"github.com/yexca/kikoto/backend/internal/dlsite"
 	"github.com/yexca/kikoto/backend/internal/metasync"
-	"github.com/yexca/kikoto/backend/internal/sqlutil"
+	"github.com/yexca/kikoto/backend/internal/runfailure"
+	"github.com/yexca/kikoto/backend/internal/workflow"
 )
 
 // Circle metadata synchronization owns DLsite profile and product refreshes,
 // including their durable catalog snapshots.
 
+// runCircleCatalogRefresh pulls the circle's DLsite catalog and stores it. A
+// series that could not be read keeps its stored works and does not fail the
+// pull; the caller reports the profile's FailedSeries.
 func (s *Server) runCircleCatalogRefresh(ctx context.Context, partyID int64, externalID string, mode string, client *dlsite.Client) (dlsite.MakerProfile, error) {
 	knownCodes, err := s.knownCircleCatalogCodes(ctx, partyID)
 	if err != nil {
@@ -33,6 +38,9 @@ func (s *Server) runCircleCatalogRefresh(ctx context.Context, partyID int64, ext
 	}
 	if err := s.applyMakerProfile(ctx, partyID, profile, mode == "full"); err != nil {
 		return profile, err
+	}
+	for _, series := range profile.FailedSeries() {
+		slog.Warn("circle series refresh failed; stored works kept", "circle_id", externalID, "series_id", series.TitleID, "error", series.FetchErr)
 	}
 	if err := s.recordCircleCatalogRefreshSuccess(ctx, partyID, "dlsite", mode); err != nil {
 		return profile, err
@@ -80,7 +88,7 @@ func (s *Server) loadCircleProfileForRefresh(ctx context.Context, partyID int64,
 	if err != nil {
 		return profile, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	for rows.Next() {
 		var code string
 		if err := rows.Scan(&code); err != nil {
@@ -162,14 +170,14 @@ func (s *Server) applyMakerProfile(ctx context.Context, partyID int64, profile d
 		return err
 	}
 	if pruneMissing {
-		if err := pruneMakerProfileRows(ctx, tx, partyID, providerID); err != nil {
+		if _, err := tx.ExecContext(ctx, "UPDATE party_catalog_item SET dlsite_available = 0 WHERE party_id = ? AND provider_id = ?", partyID, providerID); err != nil {
 			return err
 		}
 	}
 	if err := s.upsertMakerCatalogItems(ctx, tx, partyID, providerID, profile.WorkCodes, raw); err != nil {
 		return err
 	}
-	if err := upsertMakerSeries(ctx, tx, partyID, providerID, profile.Series); err != nil {
+	if err := circleseries.SaveTx(ctx, tx, partyID, providerID, profile.Series, pruneMissing); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -250,14 +258,6 @@ func insertPartyMetadataSnapshot(ctx context.Context, tx *sql.Tx, partyID, provi
 	return err
 }
 
-func pruneMakerProfileRows(ctx context.Context, tx *sql.Tx, partyID, providerID int64) error {
-	if _, err := tx.ExecContext(ctx, "UPDATE party_catalog_item SET dlsite_available = 0 WHERE party_id = ? AND provider_id = ?", partyID, providerID); err != nil {
-		return err
-	}
-	_, err := tx.ExecContext(ctx, "DELETE FROM party_series WHERE party_id = ? AND provider_id = ?", partyID, providerID)
-	return err
-}
-
 func (s *Server) upsertMakerCatalogItems(ctx context.Context, tx *sql.Tx, partyID, providerID int64, codes []string, raw string) error {
 	for _, code := range codes {
 		if _, err := tx.ExecContext(ctx, `
@@ -279,66 +279,12 @@ func (s *Server) upsertMakerCatalogItems(ctx context.Context, tx *sql.Tx, partyI
 	return nil
 }
 
-func upsertMakerSeries(ctx context.Context, tx *sql.Tx, partyID, providerID int64, seriesList []dlsite.MakerSeries) error {
-	for _, series := range seriesList {
-		titleID := strings.ToUpper(strings.TrimSpace(series.TitleID))
-		name := strings.TrimSpace(series.Name)
-		if titleID == "" || name == "" {
-			continue
-		}
-		rawSeries, err := json.Marshal(series)
-		if err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO party_series (party_id, provider_id, title_id, name, url, declared_works, raw_json, last_seen_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
-			ON CONFLICT(party_id, provider_id, title_id) DO UPDATE SET
-				name = excluded.name,
-				url = excluded.url,
-				declared_works = excluded.declared_works,
-				raw_json = excluded.raw_json,
-				last_seen_at = CURRENT_TIMESTAMP
-		`, partyID, providerID, titleID, name, strings.TrimSpace(series.URL), series.WorkCount, string(rawSeries)); err != nil {
-			return err
-		}
-		seriesID, err := sqlutil.SelectID(ctx, tx, "SELECT id FROM party_series WHERE party_id = ? AND provider_id = ? AND title_id = ?", partyID, providerID, titleID)
-		if err != nil {
-			return err
-		}
-		if err := replaceMakerSeriesWorks(ctx, tx, seriesID, series.WorkCodes); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func replaceMakerSeriesWorks(ctx context.Context, tx *sql.Tx, seriesID int64, codes []string) error {
-	if _, err := tx.ExecContext(ctx, "DELETE FROM party_series_work WHERE series_id = ?", seriesID); err != nil {
-		return err
-	}
-	for position, code := range codes {
-		code = strings.ToUpper(strings.TrimSpace(code))
-		if code == "" {
-			continue
-		}
-		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO party_series_work (series_id, primary_code, position, updated_at)
-			VALUES (?, ?, ?, CURRENT_TIMESTAMP)
-			ON CONFLICT(series_id, primary_code) DO UPDATE SET
-				position = excluded.position,
-				updated_at = CURRENT_TIMESTAMP
-		`, seriesID, code, position+1); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 type circleProductSyncResult struct {
 	Synced   int
 	Skipped  int
 	Failures []string
+	// Causes is why the failures happened.
+	Causes workflow.FailureTally
 }
 
 func (s *Server) syncCircleProductJSON(ctx context.Context, partyID int64, workCodes []string, productMode string, client *dlsite.Client, progress func(done int, total int)) (circleProductSyncResult, error) {
@@ -360,12 +306,13 @@ func (s *Server) syncCircleProductJSON(ctx context.Context, partyID int64, workC
 		if progress != nil {
 			progress(index, len(candidates))
 		}
-		failure, err := s.syncCircleProduct(ctx, partyID, code, client, syncer)
+		fetchErr, err := s.syncCircleProduct(ctx, partyID, code, client, syncer)
 		if err != nil {
 			return result, err
 		}
-		if failure != "" {
-			result.Failures = append(result.Failures, failure)
+		if fetchErr != nil {
+			result.Failures = append(result.Failures, fmt.Sprintf("%s: %s", strings.ToUpper(strings.TrimSpace(code)), fetchErr.Error()))
+			result.Causes.Add(runfailure.Classify(fetchErr))
 			continue
 		}
 		result.Synced++
@@ -393,22 +340,25 @@ func (s *Server) circleProductSyncCandidates(ctx context.Context, partyID int64,
 	return candidates, nil
 }
 
-func (s *Server) syncCircleProduct(ctx context.Context, partyID int64, code string, client *dlsite.Client, syncer *metasync.DLsiteSyncer) (string, error) {
+// syncCircleProduct stores one catalog product and its family. A product that
+// could not be fetched is its first result and fails only that product; an
+// error stops the refresh.
+func (s *Server) syncCircleProduct(ctx context.Context, partyID int64, code string, client *dlsite.Client, syncer *metasync.DLsiteSyncer) (fetchErr error, err error) {
 	if err := s.waitRemoteDownloadDelay(ctx); err != nil {
-		return "", err
+		return nil, err
 	}
 	product, err := client.FetchProduct(ctx, code)
 	if err != nil {
-		return fmt.Sprintf("%s: %s", strings.ToUpper(strings.TrimSpace(code)), err.Error()), nil
+		return err, nil
 	}
 	raw := string(product.Raw)
-	title := firstNonEmpty(product.WorkName, product.ProductName, product.WorkNo)
+	title := firstNonBlankTrimmed(product.WorkName, product.ProductName, product.WorkNo)
 	release := nullableStringFromText(product.RegistDate)
 	if err := s.upsertPartyCatalogItem(ctx, partyID, product.WorkNo, title, release, s.dlsiteURL(product.WorkNo), "catalog", raw); err != nil {
-		return "", err
+		return nil, err
 	}
 	if _, err := syncer.SyncFamily(ctx, product.WorkNo); err != nil {
-		return "", err
+		return nil, err
 	}
 	var workID int64
 	if err := s.db.QueryRowContext(ctx, `
@@ -416,22 +366,22 @@ func (s *Server) syncCircleProduct(ctx context.Context, partyID int64, code stri
 		FROM work
 		WHERE UPPER(primary_code) = UPPER(?)
 	`, product.WorkNo).Scan(&workID); err != nil {
-		return "", err
+		return nil, err
 	}
 	party := parsedParty{ExternalID: normalizeMakerID(product.MakerID), DisplayName: strings.TrimSpace(product.MakerName)}
 	if !dlsiteMakerIDPattern.MatchString(party.ExternalID) || party.DisplayName == "" {
-		return "", nil
+		return nil, nil
 	}
 	syncedPartyID, err := s.upsertDLsiteParty(ctx, party.ExternalID, party.DisplayName, raw)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	if syncedPartyID > 0 {
 		if err := s.upsertAuthoritativeWorkParty(ctx, workID, syncedPartyID, "dlsite_product"); err != nil {
-			return "", err
+			return nil, err
 		}
 	}
-	return "", nil
+	return nil, nil
 }
 
 // syncCircleRemoteSourceCatalogs matches a circle's works on the selected

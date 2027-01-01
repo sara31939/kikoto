@@ -13,22 +13,18 @@ import { Fragment, type ReactNode, useEffect, useId, useRef, useState } from "re
 import {
   type ActiveSourceInfoModel,
   detailReturnTarget,
+  formatCount,
   formatDateTime,
   openDetailTagSearch,
 } from "@/features/work-detail/workDetailHelpers";
-import { PageHeaderDetail, usePageHeaderBack } from "@/app/pageHeader";
+import { PageHeaderDetail, usePageHeaderBack } from "@/components/pageHeader";
 import i18n from "@/i18n";
 import {
   ChevronDown,
   ChevronsDownUp,
   ChevronsUpDown,
   CircleUserRound,
-  Clock3,
-  Cloud,
-  CloudOff,
   ExternalLink,
-  GitBranchPlus,
-  HardDrive,
   Link2,
   RefreshCw,
   Star,
@@ -40,6 +36,7 @@ import { useAuth } from "@/auth/AuthProvider";
 import { toastFromError, useToast } from "@/components/ui/toast";
 import { badgeVariants } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/tailwindClassNames";
 import { openCircleRoute, openCircleSeriesRoute } from "@/lib/circleNavigationState";
 import {
@@ -57,9 +54,11 @@ import {
 } from "@/features/work-detail/WorkVersionMenus";
 import { ageRatingPresentation } from "@/lib/ageRating";
 import { copyText } from "@/lib/clipboard";
+import { deviceKey, localStore } from "@/lib/clientStorage";
 import { openLibraryAgeRatingSearch } from "@/lib/libraryAgeRatingSearch";
-import { formatBytes, formatDuration } from "@/features/work-detail/media/mediaTreeModel";
-import { sourceTabStatusClass } from "@/features/work-detail/source/sourceContextModel";
+import { formatDuration } from "@/features/work-detail/media/mediaTreeModel";
+import { SourceInfoPanel } from "@/features/work-detail/source/SourceInfoPanel";
+import type { WorkListings } from "@/features/work-detail/source/useWorkListings";
 import { historyStateWithReturn, NAVIGATION_EVENT } from "@/lib/browserHistory";
 import { CompactDetailTabs } from "@/features/work-detail/CompactDetailTabs";
 import { DetailBundleLine } from "@/features/work-detail/DetailBundleLine";
@@ -127,6 +126,7 @@ export function UnifiedWorkDetailPage({
   onMobileTabChange,
   actions,
   sourceActions,
+  listings,
   directory,
   onBack,
   children,
@@ -139,6 +139,8 @@ export function UnifiedWorkDetailPage({
   actions: ReactNode;
   /** The selected source's actions, listed in Source info. */
   sourceActions?: ReactNode;
+  /** The DLTree sources that list the shown work, named in Source info. */
+  listings: WorkListings;
   directory: ReactNode;
   onBack: () => void;
   children?: ReactNode;
@@ -148,6 +150,14 @@ export function UnifiedWorkDetailPage({
     title: presentation.title,
     onBack,
   });
+  const sourceInfoPanel = (
+    <SourceInfoPanel
+      sourceInfo={presentation.sourceInfo}
+      dlsiteFetchedAt={presentation.dlsiteFetchedAt}
+      listings={listings}
+      actions={sourceActions}
+    />
+  );
 
   return (
     <div className="space-y-5">
@@ -157,14 +167,14 @@ export function UnifiedWorkDetailPage({
           activeTab={mobileTab}
           onActiveTabChange={onMobileTabChange}
           actions={actions}
-          sourceActions={sourceActions}
+          sourceInfoPanel={sourceInfoPanel}
           directory={directory}
         />
       ) : (
         <DesktopWorkDetailLayout
           {...presentation}
           actions={actions}
-          sourceActions={sourceActions}
+          sourceInfoPanel={sourceInfoPanel}
           directory={directory}
         />
       )}
@@ -175,12 +185,12 @@ export function UnifiedWorkDetailPage({
 
 function DesktopWorkDetailLayout({
   actions,
-  sourceActions,
+  sourceInfoPanel,
   directory,
   ...presentation
 }: UnifiedWorkDetailPresentation & {
   actions: ReactNode;
-  sourceActions?: ReactNode;
+  sourceInfoPanel: ReactNode;
   directory: ReactNode;
 }) {
   const {
@@ -200,7 +210,6 @@ function DesktopWorkDetailLayout({
     metadataSyncBusy = false,
     onSyncMetadata,
     onLinkMetadata,
-    sourceInfo,
     voiceActors,
     voiceCredits,
     purchaseBonus,
@@ -209,7 +218,6 @@ function DesktopWorkDetailLayout({
     includedInBundles,
     tags,
     personalTags,
-    dlsiteFetchedAt,
     staffCredits,
   } = presentation;
   const entityResolver = useDetailEntityResolver(code);
@@ -294,38 +302,10 @@ function DesktopWorkDetailLayout({
         <div className="min-w-0 space-y-4">
           <WorkDescription description={presentation.description} />
           <DetailStaffCredits credits={staffCredits} />
-          <DetailInfoPanel sourceInfo={sourceInfo} dlsiteFetchedAt={dlsiteFetchedAt} actions={sourceActions} />
+          {sourceInfoPanel}
         </div>
       </div>
     </div>
-  );
-}
-
-function DetailInfoPanel({
-  sourceInfo,
-  dlsiteFetchedAt,
-  actions,
-}: Pick<UnifiedWorkDetailPresentation, "sourceInfo" | "dlsiteFetchedAt"> & {
-  /** The selected source's actions; a viewer allowed none sees the panel without them. */
-  actions?: ReactNode;
-}) {
-  return (
-    <aside
-      className="min-w-0 divide-y overflow-hidden rounded-xl border bg-card"
-      aria-label={i18n.t("libraryDetail.sourceInfo")}
-      data-testid="detail-source-metadata"
-    >
-      <ActiveSourceInfo info={sourceInfo} />
-      {actions && <div className="p-2 empty:hidden">{actions}</div>}
-      {dlsiteFetchedAt && (
-        <div className="flex items-center gap-2 px-4 py-3 text-2xs text-muted-foreground">
-          <Clock3 className="h-3.5 w-3.5 shrink-0" />
-          <span className="min-w-0 truncate tabular-nums">
-            {i18n.t("libraryDetail.metadataUpdatedAt", { time: dlsiteFetchedAt })}
-          </span>
-        </div>
-      )}
-    </aside>
   );
 }
 
@@ -578,7 +558,6 @@ function DetailStatStrip({
   | "ageRating"
   | "sourceInfo"
 > & { compact?: boolean }) {
-  const normalizedRatingLabel = ratingLabel.toLowerCase().includes("dl") ? i18n.t("workCard.ratingShort") : ratingLabel;
   const age = ageRatingPresentation(ageRating);
   const hasMeasuredDuration = sourceInfo.stats.knownDurationMedia > 0;
   const durationSeconds = hasMeasuredDuration ? sourceInfo.stats.durationSeconds : sourceInfo.metadataDurationSeconds;
@@ -586,7 +565,7 @@ function DetailStatStrip({
   const stats: { key: string; label: string; value: ReactNode; detail?: string; valueClassName?: string }[] = [
     {
       key: "rating",
-      label: normalizedRatingLabel,
+      label: ratingLabel.toLowerCase().includes("dl") ? i18n.t("workCard.ratingShort") : ratingLabel,
       value:
         rating === null ? (
           "—"
@@ -596,7 +575,7 @@ function DetailStatStrip({
             {rating.toFixed(2)}
           </span>
         ),
-      detail: ratingCount ? ratingCount.toLocaleString() : undefined,
+      detail: ratingCount ? formatCount(ratingCount) : undefined,
     },
     {
       key: "userRating",
@@ -633,7 +612,7 @@ function DetailStatStrip({
     {
       key: "sales",
       label: i18n.t("library.sortOptions.sales"),
-      value: sales === null ? "—" : sales.toLocaleString(),
+      value: sales === null ? "—" : formatCount(sales),
     },
     {
       key: "released",
@@ -719,7 +698,6 @@ function MobileWorkDetailLayout({
   activeVersionCode,
   onVersionSelect,
   remoteVersions,
-  dlsiteFetchedAt,
   releaseDate,
   ageRating,
   sourceInfo,
@@ -736,7 +714,7 @@ function MobileWorkDetailLayout({
   activeTab,
   onActiveTabChange,
   actions,
-  sourceActions,
+  sourceInfoPanel,
   directory,
 }: {
   coverUrl: string;
@@ -770,7 +748,6 @@ function MobileWorkDetailLayout({
   activeVersionCode?: string;
   onVersionSelect?: (translation: WorkDetail["translations"][number]) => void;
   remoteVersions?: boolean;
-  dlsiteFetchedAt: string;
   releaseDate: string;
   ageRating: string;
   sourceInfo: ActiveSourceInfoModel;
@@ -787,8 +764,8 @@ function MobileWorkDetailLayout({
   activeTab: "info" | "directory";
   onActiveTabChange: (tab: "info" | "directory") => void;
   actions: ReactNode;
-  /** The selected source's actions, listed in the Info tab's Source info. */
-  sourceActions?: ReactNode;
+  /** Source info, which closes the Info tab. */
+  sourceInfoPanel: ReactNode;
   directory: ReactNode;
 }) {
   const entityResolver = useDetailEntityResolver(code);
@@ -902,7 +879,7 @@ function MobileWorkDetailLayout({
           <div className="space-y-4">
             <WorkDescription description={description} />
             <DetailStaffCredits credits={staffCredits} />
-            <DetailInfoPanel sourceInfo={sourceInfo} dlsiteFetchedAt={dlsiteFetchedAt} actions={sourceActions} />
+            {sourceInfoPanel}
           </div>
         }
         directory={directory}
@@ -981,7 +958,7 @@ function DetailTitleBlock({
           {versionMenu}
         </div>
         <h2 className="min-w-0 text-2xl font-semibold leading-tight xl:text-3xl">{title}</h2>
-        {loading && <div className="h-2 w-40 animate-pulse rounded bg-muted" />}
+        {loading && <Skeleton reveal className="h-2 w-40" />}
       </div>
       <DetailCircleLine
         circle={circle}
@@ -1069,7 +1046,7 @@ function MobileDetailIdentity({
           {infoCollapsed ? <ChevronsUpDown className="h-4 w-4" /> : <ChevronsDownUp className="h-4 w-4" />}
         </Button>
       </div>
-      {loading && <div className="h-2 w-40 animate-pulse rounded bg-muted" />}
+      {loading && <Skeleton reveal className="h-2 w-40" />}
       {!infoCollapsed && (
         <>
           <DetailCircleLine
@@ -1193,25 +1170,16 @@ function DetailCircleLine({
   );
 }
 
-const detailInfoCollapsedKey = "kikoto:work-detail-info-collapsed";
+const detailInfoCollapsedKey = deviceKey("kikoto:work-detail-info-collapsed");
 
 /** Remembers whether this viewer hid the work details above the phone layout's actions. */
 function useDetailInfoCollapsed() {
-  const [collapsed, setCollapsed] = useState(() => {
-    try {
-      return localStorage.getItem(detailInfoCollapsedKey) === "true";
-    } catch {
-      return false;
-    }
-  });
+  const [collapsed, setCollapsed] = useState(() => localStore.read(detailInfoCollapsedKey) === "true");
   const toggle = () => {
     setCollapsed((current) => {
       const next = !current;
-      try {
-        localStorage.setItem(detailInfoCollapsedKey, String(next));
-      } catch {
-        // The choice still applies to this page view.
-      }
+      // Without storage the choice still applies to this page view.
+      localStore.write(detailInfoCollapsedKey, String(next));
       return next;
     });
   };
@@ -1294,9 +1262,7 @@ function MetadataSyncNotice({
   return (
     <div
       className={`rounded-lg border p-3 text-sm sm:col-span-2 ${
-        unavailable
-          ? "border-warning-border bg-warning-surface text-warning-foreground"
-          : "border-info-border bg-info-surface text-info-foreground"
+        unavailable ? "border-warning-border bg-warning-surface text-warning-foreground" : "bg-muted/50 text-foreground"
       }`}
       data-testid="metadata-sync-notice"
       role="status"
@@ -1364,33 +1330,31 @@ export function HeroActionGroups({ primary, children }: { primary: ReactNode; ch
 
 export function DetailSkeletonActions() {
   return (
-    <HeroActionGroups primary={<div className="h-[var(--control-height)] w-28 animate-pulse rounded-md bg-muted" />}>
-      <div className="h-8 w-8 animate-pulse rounded-md bg-muted" />
-      <div className="h-8 w-14 animate-pulse rounded-md bg-muted" />
-      <div className="h-8 w-8 animate-pulse rounded-md bg-muted" />
+    <HeroActionGroups primary={<Skeleton reveal className="h-[var(--control-height)] w-28 rounded-md" />}>
+      <Skeleton reveal className="h-8 w-8 rounded-md" />
+      <Skeleton reveal className="h-8 w-14 rounded-md" />
+      <Skeleton reveal className="h-8 w-8 rounded-md" />
     </HeroActionGroups>
   );
 }
 
 export function DirectorySkeleton() {
   return (
-    <div className="min-h-[22rem] space-y-3" data-testid="directory-skeleton" aria-hidden="true">
+    <div className="skeleton-reveal min-h-[22rem] space-y-3" data-testid="directory-skeleton" aria-hidden="true">
       <div className="flex h-9 items-center gap-2 rounded-md border bg-background px-3">
-        <div className="h-3 w-10 animate-pulse rounded bg-muted" />
-        <div className="h-3 w-3 animate-pulse rounded-full bg-muted" />
-        <div className="h-3 w-32 animate-pulse rounded bg-muted" />
+        <Skeleton className="h-3 w-10" />
+        <Skeleton className="h-3 w-3 rounded-full" />
+        <Skeleton className="h-3 w-32" />
       </div>
       <div className="space-y-2">
         {Array.from({ length: 6 }, (_, index) => (
           <div key={index} className="flex min-h-12 items-center gap-3 rounded-md border bg-background px-3 py-2">
-            <div className="h-7 w-7 shrink-0 animate-pulse rounded-md bg-muted" />
+            <Skeleton className="h-7 w-7 shrink-0 rounded-md" />
             <div className="min-w-0 flex-1 space-y-2">
-              <div
-                className={`h-3 animate-pulse rounded bg-muted ${index % 3 === 0 ? "w-2/3" : index % 3 === 1 ? "w-1/2" : "w-3/4"}`}
-              />
-              <div className="h-2.5 w-24 animate-pulse rounded bg-muted/80" />
+              <Skeleton className={cn("h-3", index % 3 === 0 ? "w-2/3" : index % 3 === 1 ? "w-1/2" : "w-3/4")} />
+              <Skeleton className="h-2.5 w-24 bg-muted/80" />
             </div>
-            <div className="h-8 w-8 shrink-0 animate-pulse rounded-md bg-muted" />
+            <Skeleton className="h-8 w-8 shrink-0 rounded-md" />
           </div>
         ))}
       </div>
@@ -1439,69 +1403,6 @@ function useMediaQueryMatch(query: string) {
   }, [query]);
 
   return matches;
-}
-
-function ActiveSourceInfo({ info }: { info: ActiveSourceInfoModel }) {
-  const SourceIcon =
-    info.kind === "local"
-      ? HardDrive
-      : info.kind === "tracked"
-        ? GitBranchPlus
-        : info.kind === "remote"
-          ? Cloud
-          : CloudOff;
-  const { files, playable, knownSizeFiles, sizeBytes } = info.stats;
-  const countPending = info.loading && files === 0;
-  // A size summed from only some files reads as approximate; its title names how many were measured.
-  const partialSize = knownSizeFiles > 0 && knownSizeFiles < files;
-  const sizeValue =
-    knownSizeFiles > 0 ? `${partialSize ? "≈" : ""}${formatBytes(sizeBytes)}` : info.loading ? "..." : "—";
-
-  // The source tabs already show an available source's status, and the Hero stat strip its duration.
-  return (
-    <div data-testid="active-source-info" className="w-full min-w-0 space-y-2 p-4 text-sm">
-      <div className="flex min-w-0 items-center gap-2 font-semibold">
-        <SourceIcon className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-        <span className="truncate" title={info.label}>
-          {info.label}
-        </span>
-      </div>
-      {info.status !== "available" && (
-        <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
-          <span className={`h-2 w-2 rounded-full ${sourceTabStatusClass(info.status)}`} aria-hidden="true" />
-          <span>{info.statusLabel}</span>
-        </div>
-      )}
-      <dl className="flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-1 text-2xs leading-4">
-        <SourceInfoMetric
-          label={i18n.t("libraryDetail.playable")}
-          value={countPending ? "..." : playable.toLocaleString()}
-        />
-        <SourceInfoMetric
-          label={i18n.t("libraryDetail.filesLabel")}
-          value={countPending ? "..." : files.toLocaleString()}
-        />
-        <SourceInfoMetric
-          label={i18n.t("libraryDetail.size")}
-          value={sizeValue}
-          title={
-            partialSize ? i18n.t("libraryDetail.filesMeasured", { known: knownSizeFiles, total: files }) : undefined
-          }
-        />
-      </dl>
-    </div>
-  );
-}
-
-function SourceInfoMetric({ label, value, title }: { label: string; value: string; title?: string }) {
-  return (
-    <div className="inline-flex shrink-0 items-baseline gap-1">
-      <dt className="text-muted-foreground">{label}</dt>
-      <dd className="font-semibold tabular-nums text-foreground" title={title}>
-        {value}
-      </dd>
-    </div>
-  );
 }
 
 function openResolvedEntityRoute(route: string) {

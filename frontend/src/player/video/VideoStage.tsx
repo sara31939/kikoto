@@ -1,4 +1,5 @@
 import {
+  type CSSProperties,
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
   type Ref,
@@ -13,16 +14,25 @@ import { useTranslation } from "react-i18next";
 import { useAuth } from "@/auth/AuthProvider";
 import { useStableCallback } from "@/hooks/useStableCallback";
 import { assetURL, type VideoEmbeddedSubtitle, type VideoPlaybackInfo } from "@/lib/api";
+import {
+  carriesMediaTicket,
+  mayRenewRefusedTicket,
+  renewRefusedMediaTicket,
+  type MediaTicketRenewal,
+} from "@/lib/mediaTicket";
 import { cn } from "@/lib/tailwindClassNames";
 import { attachPlaybackSource, type PlaybackSourceFailure } from "@/player/attachPlaybackSource";
 import { usePlaybackSeekPreferences } from "@/player/mediaControls";
 import { retriesRemuxAsTranscode } from "@/player/videoPlaybackModel";
 
 import { useVideoSubtitleTracks } from "./useVideoSubtitleTracks";
+import { pausedByHiddenPage } from "./videoBackgroundPlayback";
+import type { VideoCompatibilityControl } from "./videoCompatibility";
 import { VideoControls } from "./VideoControls";
 import { formatVideoDuration } from "./videoControlsModel";
-import { toggleVideoFullscreen, useStageFullscreen, videoFullscreenMode } from "./videoFullscreen";
-import { videoLandscapeLock, watchVideoFullscreenOrientation } from "./videoFullscreenOrientation";
+import { toggleVideoFullscreen } from "./videoFullscreen";
+import { useVideoPlayerFrame } from "./VideoPlayerFrame";
+import type { VideoAudioTrackControl } from "./VideoSettingsMenu";
 import { handleVideoStageKeyDown } from "./videoShortcuts";
 import type { VideoSubtitle } from "./videoSubtitles";
 
@@ -49,10 +59,13 @@ export type VideoStagePosition = {
 };
 
 export type VideoStageHandle = {
-  /** The stage's shortcuts, for a surrounding element that keeps focus instead of the stage. */
+  /** The stage's shortcuts, for the player around it: one handler before the focused element and one after it. */
+  handleKeyDownCapture: (event: ReactKeyboardEvent<HTMLElement>) => void;
   handleKeyDown: (event: ReactKeyboardEvent<HTMLElement>) => void;
   /** Pauses, also for a source that is still loading. */
   pause: () => void;
+  /** Plays, also for a source that is still loading; a refused autoplay leaves it paused. */
+  play: () => void;
   /** Keeps the position and play state for the next source, and ignores the pause the change causes. */
   holdForNewSource: () => void;
   /** Moves to a position; before a source loads, it becomes where that source starts. */
@@ -64,6 +77,46 @@ export type VideoStageHandle = {
 // A stable empty list, so the subtitle tracks do not treat each render as new playback info.
 const noEmbeddedSubtitles: VideoEmbeddedSubtitle[] = [];
 const rateNoticeMilliseconds = 1500;
+const defaultAspectRatio = 16 / 9;
+
+export type VideoStageProps = {
+  ref?: Ref<VideoStageHandle>;
+  /** The source to play, or null while it is prepared or after it failed. */
+  playback: VideoPlaybackInfo | null;
+  /** Where the first source starts; read when it attaches. */
+  start?: VideoStageStart | null;
+  /** Sidecar subtitle files; keep the list stable between renders. */
+  subtitles: VideoSubtitle[];
+  fallbackDuration: number;
+  /** The picture's width over its height where the caller knows it; the video corrects it once its size is read. */
+  aspectRatio?: number;
+  poster?: string;
+  /** Whether there is something to control: without it only the header and the steps show. */
+  playable: boolean;
+  /** Lies over the top of the picture and fades with the controls; null where the layout has it elsewhere. */
+  header: ReactNode;
+  /** Previous and next beside the play button, for a video in a list; null at either end of it. */
+  steps?: { onPrevious: (() => void) | null; onNext: (() => void) | null };
+  /** A line at the bottom of the picture, above the controls there while they show. */
+  notice?: ReactNode;
+  onFailure: (failure: VideoStageFailure) => void;
+  onPlay?: () => void;
+  onPlaying?: () => void;
+  onPosition?: (report: VideoStagePosition) => void;
+  /**
+   * The system paused the playing video because the page was hidden, as a
+   * phone does when its screen turns off; `position` is where it stopped.
+   */
+  onHiddenPause?: (position: number) => void;
+  /** The background playback switch in Settings; absent where the caller cannot continue the sound. */
+  backgroundPlayback?: { enabled: boolean; onChange: (enabled: boolean) => void };
+  /** The audio track choice in Settings; absent for a video with one track. */
+  audioTrack?: VideoAudioTrackControl;
+  /** The compatibility playback choice in Settings; absent where the server cannot convert the video. */
+  compatibility?: VideoCompatibilityControl;
+  /** Shown over the video, under its header and controls. */
+  children?: ReactNode;
+};
 
 function finiteDuration(value: number) {
   return Number.isFinite(value) && value > 0 ? value : undefined;
@@ -79,8 +132,11 @@ function settledPosition(video: HTMLVideoElement, changingSource: boolean, pendi
  * The video stage of the work and Record video players: the element, its
  * controls, shortcuts, subtitle menu, playback rate, and fullscreen, and the
  * source that playback info chose. A failed or changed source starts the next
- * one where the last stopped, in the same play state. The video fits both
- * dimensions of the space the stage is given. Remount it per file (`key`).
+ * one where the last stopped, in the same play state. The stage fills the
+ * space its player has, or on a phone held upright takes the picture's own
+ * shape up to a share of the screen. The element is as large as the picture it
+ * shows, so the browser's subtitles stay on the picture. Remount it per file
+ * (`key`).
  */
 export function VideoStage({
   ref,
@@ -88,39 +144,27 @@ export function VideoStage({
   start = null,
   subtitles,
   fallbackDuration,
+  aspectRatio = defaultAspectRatio,
   poster,
-  controls = true,
-  enterFullscreen = false,
+  playable,
+  header,
+  steps,
+  notice,
   onFailure,
   onPlay,
   onPlaying,
   onPosition,
+  onHiddenPause,
+  backgroundPlayback,
+  audioTrack,
+  compatibility,
   children,
-}: {
-  ref?: Ref<VideoStageHandle>;
-  /** The source to play, or null while it is prepared or after it failed. */
-  playback: VideoPlaybackInfo | null;
-  /** Where the first source starts; read when it attaches. */
-  start?: VideoStageStart | null;
-  /** Sidecar subtitle files; keep the list stable between renders. */
-  subtitles: VideoSubtitle[];
-  fallbackDuration: number;
-  poster?: string;
-  /** Whether the on-screen controls show. */
-  controls?: boolean;
-  /** Enters fullscreen once when this turns true; the tap that caused it allows the request. */
-  enterFullscreen?: boolean;
-  onFailure: (failure: VideoStageFailure) => void;
-  onPlay?: () => void;
-  onPlaying?: () => void;
-  onPosition?: (report: VideoStagePosition) => void;
-  /** Shown over the video; it stays inside the stage in fullscreen. */
-  children?: ReactNode;
-}) {
+}: VideoStageProps) {
   const { t } = useTranslation();
+  const { root, stacked } = useVideoPlayerFrame();
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
-  const fullscreen = useStageFullscreen(stageRef);
+  const [shownRatio, setShownRatio] = useState(aspectRatio);
   const seekPreferences = usePlaybackSeekPreferences(useAuth().user?.id ?? null);
   const [rateNotice, setRateNotice] = useState<number | null>(null);
   const subtitleTracks = useVideoSubtitleTracks(
@@ -143,6 +187,38 @@ export function VideoStage({
   const hlsJsRef = useRef(false);
   const generationRef = useRef(0);
   const lastPositionRef = useRef<number | null>(null);
+  // When the page hid, until it shows again; a pause soon after it is the system's.
+  const hiddenAtRef = useRef<number | null>(null);
+  const hiddenPause = useStableCallback((position: number) => onHiddenPause?.(position));
+  // The URL the element loads, and the source whose media ticket was last
+  // renewed after it failed; a new attempt attaches the same source again.
+  const attachedURLRef = useRef("");
+  const ticketRenewalRef = useRef<MediaTicketRenewal | null>(null);
+  const [sourceAttempt, setSourceAttempt] = useState(0);
+
+  // A source whose media ticket the server refused, after a restart or an
+  // expiry, attaches again with a new ticket where it stopped; any other
+  // failure, or one straight after a renewal, reaches the caller.
+  const failSource = useStableCallback((failure: VideoStageFailure) => {
+    const source = playback;
+    const url = attachedURLRef.current;
+    if (
+      !source ||
+      !mayRenewRefusedTicket(ticketRenewalRef.current, source) ||
+      (failure !== "direct" && failure !== "playFailed") ||
+      !carriesMediaTicket(url)
+    ) {
+      fail(failure);
+      return;
+    }
+    ticketRenewalRef.current = { source, at: Date.now() };
+    const generation = generationRef.current;
+    void renewRefusedMediaTicket(url).then((renewed) => {
+      if (generation !== generationRef.current) return;
+      if (renewed) setSourceAttempt((value) => value + 1);
+      else fail(failure);
+    });
+  });
 
   const displayedDuration = playback?.durationSeconds || fallbackDuration;
   const durationOf = useStableCallback(
@@ -176,7 +252,12 @@ export function VideoStage({
       report({ position, duration: video ? durationOf(video) : undefined, moment: "leave" });
     };
     const handleVisibility = () => {
-      if (document.visibilityState === "hidden") leave();
+      if (document.visibilityState !== "hidden") {
+        hiddenAtRef.current = null;
+        return;
+      }
+      hiddenAtRef.current = performance.now();
+      leave();
     };
     document.addEventListener("visibilitychange", handleVisibility);
     window.addEventListener("pagehide", leave);
@@ -203,7 +284,7 @@ export function VideoStage({
       pendingRef.current = position === undefined ? null : { position, playing: first?.playing ?? false };
       wantsPlaybackRef.current = first?.playing ?? false;
     }
-    const detach = attachPlaybackSource(video, playback, {
+    const { url, detach } = attachPlaybackSource(video, playback, {
       startPosition: pendingRef.current?.position,
       onHlsJs: () => {
         hlsJsRef.current = true;
@@ -214,31 +295,15 @@ export function VideoStage({
       },
       onFailure: (failure) => {
         remember();
-        fail(failure);
+        failSource(failure);
       },
     });
+    attachedURLRef.current = url;
     return () => {
       beginChange();
       detach();
     };
-  }, [fail, firstStart, playback, remember]);
-
-  useEffect(() => {
-    const video = videoRef.current;
-    const landscape = videoLandscapeLock();
-    if (!video || !landscape) return;
-    return watchVideoFullscreenOrientation(video, document, landscape);
-  }, []);
-
-  const enteredFullscreen = useRef(false);
-  useEffect(() => {
-    const stage = stageRef.current;
-    const video = videoRef.current;
-    if (!enterFullscreen || enteredFullscreen.current || !stage || !video) return;
-    if (videoFullscreenMode(stage, video) !== "stage" || document.fullscreenElement) return;
-    enteredFullscreen.current = true;
-    toggleVideoFullscreen(stage, video);
-  }, [enterFullscreen]);
+  }, [failSource, firstStart, playback, remember, sourceAttempt]);
 
   useEffect(() => {
     if (rateNotice === null) return;
@@ -247,9 +312,8 @@ export function VideoStage({
   }, [rateNotice]);
 
   const toggleFullscreen = () => {
-    const stage = stageRef.current;
     const video = videoRef.current;
-    if (stage && video) toggleVideoFullscreen(stage, video);
+    if (root && video) toggleVideoFullscreen(root, video);
   };
   const changeRate = (rate: number) => {
     const video = videoRef.current;
@@ -257,19 +321,28 @@ export function VideoStage({
     video.playbackRate = rate;
     setRateNotice(video.playbackRate);
   };
+  const stageActions = { duration: displayedDuration, toggleFullscreen, changeRate };
+  const handleKeyDownCapture = (event: ReactKeyboardEvent<HTMLElement>) =>
+    handleVideoStageKeyDown(event, videoRef.current, stageActions, "capture");
   const handleKeyDown = (event: ReactKeyboardEvent<HTMLElement>) =>
-    handleVideoStageKeyDown(event, videoRef.current, {
-      duration: displayedDuration,
-      toggleFullscreen,
-      changeRate,
-    });
+    handleVideoStageKeyDown(event, videoRef.current, stageActions, "bubble");
 
   useImperativeHandle(ref, () => ({
+    handleKeyDownCapture,
     handleKeyDown,
     pause: () => {
       wantsPlaybackRef.current = false;
       if (pendingRef.current) pendingRef.current.playing = false;
       videoRef.current?.pause();
+    },
+    play: () => {
+      wantsPlaybackRef.current = true;
+      if (pendingRef.current) {
+        pendingRef.current.playing = true;
+        return;
+      }
+      // Without a gesture the browser may refuse; the controls still start playback.
+      void videoRef.current?.play().catch(() => undefined);
     },
     holdForNewSource: () => {
       remember();
@@ -285,6 +358,7 @@ export function VideoStage({
     },
     currentTime: () => {
       const video = videoRef.current;
+      if (!startedRef.current) return seekBeforeStartRef.current ?? firstStart()?.position ?? 0;
       if (pendingRef.current) return pendingRef.current.position;
       return video && Number.isFinite(video.currentTime) ? video.currentTime : 0;
     },
@@ -293,28 +367,26 @@ export function VideoStage({
   return (
     <div
       ref={stageRef}
-      className={cn(
-        "relative flex min-h-0 flex-1 items-center justify-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-        fullscreen && "h-full bg-black",
-      )}
-      role="group"
-      aria-label={t("videoPlayback.player")}
-      aria-keyshortcuts="Space K J L ArrowLeft ArrowRight F M Shift+< Shift+>"
-      tabIndex={-1}
-      onKeyDown={handleKeyDown}
+      // The least height leaves room for the controls of a very wide picture.
+      className={cn("relative", stacked ? "max-h-[60dvh] min-h-52 w-full shrink-0" : "min-h-0 flex-1")}
+      style={stacked ? { aspectRatio: shownRatio } : undefined}
     >
-      <div className="@container/video absolute inset-0">
+      <div className="absolute inset-0 [container:video/size]" style={{ "--video-ratio": shownRatio } as CSSProperties}>
         <video
           ref={videoRef}
           playsInline
           preload="metadata"
           poster={poster ? assetURL(poster) : undefined}
-          className="absolute inset-0 h-full w-full object-contain"
+          className="absolute inset-0 m-auto h-[min(100cqh,100cqw/var(--video-ratio))] w-[min(100cqw,100cqh*var(--video-ratio))] object-contain"
           aria-label={
             displayedDuration > 0
               ? t("videoPlayback.previewDuration", { duration: formatVideoDuration(displayedDuration) })
               : t("videoPlayback.preview")
           }
+          onResize={(event) => {
+            const { videoWidth, videoHeight } = event.currentTarget;
+            if (videoWidth > 0 && videoHeight > 0) setShownRatio(videoWidth / videoHeight);
+          }}
           onPlay={() => {
             wantsPlaybackRef.current = true;
             if (pendingRef.current) pendingRef.current.playing = true;
@@ -323,10 +395,19 @@ export function VideoStage({
           onPause={(event) => {
             const video = event.currentTarget;
             if (changingSourceRef.current || video.error) return;
+            // The pause event may come before or after the page's own visibility event.
+            const byTheSystem = pausedByHiddenPage({
+              wantedPlayback: wantsPlaybackRef.current,
+              ended: video.ended,
+              hidden: document.visibilityState === "hidden",
+              hiddenAt: hiddenAtRef.current,
+              now: performance.now(),
+            });
             wantsPlaybackRef.current = false;
             if (pendingRef.current) pendingRef.current.playing = false;
             // An ending reports itself.
             if (!video.ended) note(video, "pause");
+            if (byTheSystem) hiddenPause(Number.isFinite(video.currentTime) ? video.currentTime : 0);
           }}
           onEnded={(event) => {
             wantsPlaybackRef.current = false;
@@ -362,14 +443,14 @@ export function VideoStage({
                 return;
               }
               remember();
-              fail("playFailed");
+              failSource("playFailed");
             });
           }}
           onPlaying={onPlaying}
           onError={() => {
             if (!playback || (playback.delivery === "hls" && hlsJsRef.current)) return;
             remember();
-            fail(
+            failSource(
               playback.delivery === "direct"
                 ? "direct"
                 : retriesRemuxAsTranscode(playback)
@@ -389,32 +470,46 @@ export function VideoStage({
             />
           ))}
         </video>
-        {controls && (
-          <VideoControls
-            videoRef={videoRef}
-            stageRef={stageRef}
-            fullscreen={fullscreen}
-            fallbackDuration={displayedDuration}
-            hasSource={Boolean(playback?.url)}
-            subtitles={subtitleTracks}
-            seekSteps={{
-              backward: seekPreferences.seekBackwardSeconds,
-              forward: seekPreferences.seekForwardSeconds,
-            }}
-            onToggleFullscreen={toggleFullscreen}
-            onRateChange={changeRate}
-          />
-        )}
-        {rateNotice !== null && (
-          <div
-            className="pointer-events-none absolute right-3 top-3 rounded-md bg-background/80 px-2.5 py-1 text-sm tabular-nums text-foreground backdrop-blur"
-            role="status"
-          >
-            {t("videoPlayback.playbackRate", { rate: rateNotice })}
-          </div>
-        )}
+        {children && <div className="absolute inset-0 flex items-center justify-center">{children}</div>}
+        <VideoControls
+          videoRef={videoRef}
+          stageRef={stageRef}
+          playable={playable}
+          header={header}
+          steps={steps}
+          notice={notice}
+          fallbackDuration={displayedDuration}
+          hasSource={Boolean(playback?.url)}
+          subtitles={subtitleTracks}
+          seekSteps={{
+            backward: seekPreferences.seekBackwardSeconds,
+            forward: seekPreferences.seekForwardSeconds,
+          }}
+          backgroundPlayback={backgroundPlayback}
+          audioTrack={audioTrack}
+          compatibility={compatibility && playback ? { ...compatibility, playback } : undefined}
+          onToggleFullscreen={toggleFullscreen}
+          onRateChange={changeRate}
+        />
+        <div
+          className={cn(
+            "pointer-events-none absolute right-3 flex flex-col items-end gap-2",
+            stacked ? "top-3" : "top-16",
+          )}
+          role="status"
+        >
+          {rateNotice !== null && (
+            <div className="rounded-md bg-background/80 px-2.5 py-1 text-sm tabular-nums text-foreground backdrop-blur">
+              {t("videoPlayback.playbackRate", { rate: rateNotice })}
+            </div>
+          )}
+          {compatibility?.notice && (
+            <div className="rounded-md bg-background/80 px-2.5 py-1 text-sm text-foreground backdrop-blur">
+              {t("videoPlayback.compatibilityNotice")}
+            </div>
+          )}
+        </div>
       </div>
-      {children}
     </div>
   );
 }

@@ -11,12 +11,14 @@ import (
 
 type Store struct {
 	db *sqlutil.DB
+	// jobWake holds at most one pending wake for the job workers.
+	jobWake chan struct{}
 }
 
 const DemoShowcaseTriggerReason = "Demo example"
 
 func NewStore(db *sqlutil.DB) *Store {
-	return &Store{db: db}
+	return &Store{db: db, jobWake: make(chan struct{}, 1)}
 }
 
 type ListRunsOptions struct {
@@ -39,6 +41,7 @@ func (s *Store) ListRuns(ctx context.Context, options ListRunsOptions) (RunsPage
 		options.PageSize = 25
 	}
 	baseWhereSQL, whereSQL, args := buildRunListConditions(options)
+	seen := visibleRunSQL("other", options.ViewerUserID, options.CanViewAll)
 	var total int64
 	if err := s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM workflow_run AS run WHERE "+whereSQL, args...).Scan(&total); err != nil {
 		return RunsPage{}, err
@@ -50,8 +53,8 @@ func (s *Store) ListRuns(ctx context.Context, options ListRunsOptions) (RunsPage
 			COALESCE(SUM(CASE WHEN `+reviewRunCondition+` THEN 1 ELSE 0 END), 0),
 			COALESCE(SUM(CASE WHEN `+failedRunCondition+` THEN 1 ELSE 0 END), 0),
 			COALESCE(SUM(CASE WHEN `+completedRunCondition+` THEN 1 ELSE 0 END), 0),
-			COALESCE(SUM(CASE WHEN `+attentionRunCondition(options.ViewerUserID)+` THEN 1 ELSE 0 END), 0),
-			COALESCE(SUM(CASE WHEN `+historyRunCondition(options.ViewerUserID)+` THEN 1 ELSE 0 END), 0)
+			COALESCE(SUM(CASE WHEN `+attentionRunCondition(options.ViewerUserID, seen)+` THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN `+historyRunCondition(options.ViewerUserID, seen)+` THEN 1 ELSE 0 END), 0)
 		FROM workflow_run AS run
 		WHERE `+baseWhereSQL, args...).Scan(&viewTotals.Running, &viewTotals.Review, &viewTotals.Failed, &viewTotals.Completed, &viewTotals.Attention, &viewTotals.History); err != nil {
 		return RunsPage{}, err
@@ -59,7 +62,11 @@ func (s *Store) ListRuns(ctx context.Context, options ListRunsOptions) (RunsPage
 	queryArgs := append([]any{}, args...)
 	queryArgs = append(queryArgs, options.PageSize, (options.Page-1)*options.PageSize)
 	selectSQL := runSelectSQL(" AND review.user_id = " + strconv.FormatInt(options.ViewerUserID, 10))
-	rows, err := s.db.QueryContext(ctx, selectSQL+` FROM workflow_run AS run WHERE `+whereSQL+` ORDER BY run.created_at DESC, run.id DESC LIMIT ? OFFSET ?`, queryArgs...)
+	// The page is chosen first: SQLite works out every selected column of each
+	// row it sorts, also of those the limit leaves out.
+	const newestFirst = ` ORDER BY run.created_at DESC, run.id DESC`
+	rows, err := s.db.QueryContext(ctx, selectSQL+` FROM workflow_run AS run WHERE run.id IN (
+		SELECT run.id FROM workflow_run AS run WHERE `+whereSQL+newestFirst+` LIMIT ? OFFSET ?)`+newestFirst, queryArgs...)
 	if err != nil {
 		return RunsPage{}, err
 	}
@@ -67,7 +74,12 @@ func (s *Store) ListRuns(ctx context.Context, options ListRunsOptions) (RunsPage
 	if err != nil {
 		return RunsPage{}, err
 	}
-	return RunsPage{Runs: runs, Page: options.Page, PageSize: options.PageSize, Total: total, ViewTotals: viewTotals}, nil
+	page := RunsPage{Runs: runs, Page: options.Page, PageSize: options.PageSize, Total: total, ViewTotals: viewTotals}
+	if options.View == "attention" && total > 0 {
+		err = s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM workflow_run AS run WHERE "+baseWhereSQL+" AND "+dismissibleRunCondition(options.ViewerUserID, seen), args...).
+			Scan(&page.Dismissible)
+	}
+	return page, err
 }
 
 func buildRunListConditions(options ListRunsOptions) (string, string, []any) {
@@ -90,9 +102,9 @@ func buildRunListConditions(options ListRunsOptions) (string, string, []any) {
 		like := "%" + query + "%"
 		args = append(args, like, like, like, like)
 	}
-	conditions, args = appendRunVisibility(conditions, args, options.ViewerUserID, options.CanViewAll)
+	conditions = append(conditions, visibleRunSQL("run", options.ViewerUserID, options.CanViewAll))
 	baseWhereSQL := strings.Join(conditions, " AND ")
-	viewConditions := appendRunViewCondition(append([]string{}, conditions...), options.View, options.ViewerUserID)
+	viewConditions := appendRunViewCondition(append([]string{}, conditions...), options)
 	return baseWhereSQL, strings.Join(viewConditions, " AND "), args
 }
 
@@ -102,8 +114,9 @@ const reviewRunCondition = `(run.status NOT IN ('queued', 'running', 'failed') A
 	EXISTS (SELECT 1 FROM workflow_candidate WHERE workflow_candidate.workflow_run_id = run.id AND workflow_candidate.status NOT IN ('accepted', 'rejected', 'ignored', 'resolved')))`
 const completedRunCondition = `(run.status NOT IN ('queued', 'running', 'failed') AND NOT ` + reviewRunCondition + `)`
 
-func appendRunViewCondition(conditions []string, view string, viewerUserID int64) []string {
-	switch view {
+func appendRunViewCondition(conditions []string, options ListRunsOptions) []string {
+	seen := visibleRunSQL("other", options.ViewerUserID, options.CanViewAll)
+	switch options.View {
 	case "running":
 		return append(conditions, runningRunCondition)
 	case "failed":
@@ -111,9 +124,9 @@ func appendRunViewCondition(conditions []string, view string, viewerUserID int64
 	case "review":
 		return append(conditions, reviewRunCondition)
 	case "attention":
-		return append(conditions, attentionRunCondition(viewerUserID))
+		return append(conditions, attentionRunCondition(options.ViewerUserID, seen))
 	case "history":
-		return append(conditions, historyRunCondition(viewerUserID))
+		return append(conditions, historyRunCondition(options.ViewerUserID, seen))
 	case "completed", "logs":
 		return append(conditions, completedRunCondition)
 	default:
@@ -121,30 +134,32 @@ func appendRunViewCondition(conditions []string, view string, viewerUserID int64
 	}
 }
 
-func appendRunVisibility(conditions []string, args []any, viewerUserID int64, canViewAll bool) ([]string, []any) {
+// visibleRunSQL is the condition under which an account's workflow access shows
+// it the run with the given alias: any but the private runs of others.
+func visibleRunSQL(alias string, viewerUserID int64, canViewAll bool) string {
 	if canViewAll || viewerUserID <= 0 {
-		return conditions, args
+		return "1"
 	}
-	conditions = append(conditions, `(
+	viewer := strconv.FormatInt(viewerUserID, 10)
+	return `(
 		(
 			NOT EXISTS (
 				SELECT 1
 				FROM workflow_definition AS private_definition
-				WHERE private_definition.id = run.workflow_definition_id
+				WHERE private_definition.id = ` + alias + `.workflow_definition_id
 					AND private_definition.scope = 'user'
 			)
-			AND NOT (run.workflow_definition_id IS NULL AND run.trigger_reason = 'custom_definition')
+			AND NOT (` + alias + `.workflow_definition_id IS NULL AND ` + alias + `.trigger_reason = 'custom_definition')
 		)
 		OR EXISTS (
 			SELECT 1
 			FROM workflow_definition AS owned_definition
-			WHERE owned_definition.id = run.workflow_definition_id
+			WHERE owned_definition.id = ` + alias + `.workflow_definition_id
 				AND owned_definition.scope = 'user'
-				AND owned_definition.owner_user_id = ?
+				AND owned_definition.owner_user_id = ` + viewer + `
 		)
-		OR COALESCE(CAST(json_extract(run.input_json, '$.requested_by_user_id') AS INTEGER), 0) = ?
-	)`)
-	return conditions, append(args, viewerUserID, viewerUserID)
+		OR COALESCE(CAST(json_extract(` + alias + `.input_json, '$.requested_by_user_id') AS INTEGER), 0) = ` + viewer + `
+	)`
 }
 
 func (s *Store) LoadRun(ctx context.Context, id int64) (RunRecord, error) {
@@ -168,7 +183,7 @@ func (s *Store) LoadRunDetail(ctx context.Context, id int64) (RunDetail, error) 
 	if err != nil {
 		return RunDetail{}, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	detail := RunDetail{RunRecord: run, NodeRuns: []NodeRunRecord{}, GraphJSON: "{}"}
 	for rows.Next() {
 		var node NodeRunRecord
@@ -189,7 +204,7 @@ func (s *Store) ListEventsAfter(ctx context.Context, runID int64, afterID int64)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	events := []EventRecord{}
 	for rows.Next() {
 		var item EventRecord
@@ -211,7 +226,7 @@ func (s *Store) ListCandidates(ctx context.Context, runID int64) ([]CandidateRec
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	candidates := []CandidateRecord{}
 	for rows.Next() {
 		var item CandidateRecord
@@ -230,7 +245,7 @@ func (s *Store) ListDefinitions(ctx context.Context) ([]DefinitionRecord, error)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	definitions := []DefinitionRecord{}
 	for rows.Next() {
 		item, err := scanDefinition(rows)
@@ -272,7 +287,7 @@ func (s *Store) ListEnabledAfterTriggers(ctx context.Context, upstream string) (
 }
 
 func scanTriggers(rows *sql.Rows) ([]TriggerRecord, error) {
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	triggers := []TriggerRecord{}
 	for rows.Next() {
 		item, err := scanTrigger(rows)
@@ -293,7 +308,7 @@ func (s *Store) RecordEvent(ctx context.Context, runID int64, level string, even
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	if err := InsertEvent(ctx, tx, runID, EventSpec{Level: level, Type: eventType, Message: message, Detail: detail}); err != nil {
 		return err
 	}
@@ -313,7 +328,7 @@ func loadRunFrom(ctx context.Context, db runQuerier, id int64) (RunRecord, error
 }
 
 func scanRuns(rows *sql.Rows) ([]RunRecord, error) {
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	runs := []RunRecord{}
 	for rows.Next() {
 		item, err := scanRun(rows)
@@ -336,6 +351,7 @@ func scanRun(row rowScanner) (RunRecord, error) {
 		&item.ProgressBytesCurrent, &item.ProgressBytesTotal, &item.ProgressBytesUnknownItems,
 		&item.CandidateCount, &item.PendingCandidates, &item.AcceptedCandidates, &item.RejectedCandidates,
 		&item.ReviewedAt, &reviewedByUserID, &definitionID, &triggerID, &item.PendingMetadata, &item.PendingFailedMetadata, &item.Subject,
+		&item.FailureCode, &item.FailureCount, &item.Retryable,
 	)
 	item.ReviewedByUserID, item.DefinitionID, item.TriggerID = sqlutil.Int64(reviewedByUserID), sqlutil.Int64(definitionID), sqlutil.Int64(triggerID)
 	return item, err
@@ -384,7 +400,8 @@ func runSelectSQL(reviewFilter string) string {
 		(SELECT COUNT(*) FROM workflow_candidate WHERE workflow_candidate.workflow_run_id = run.id AND workflow_candidate.status = 'rejected'),
 		COALESCE((SELECT review.reviewed_at FROM workflow_run_review AS review WHERE review.workflow_run_id = run.id AND review.status = 'reviewed'` + reviewFilter + ` ORDER BY review.reviewed_at DESC, review.id DESC LIMIT 1), ''),
 		(SELECT review.user_id FROM workflow_run_review AS review WHERE review.workflow_run_id = run.id AND review.status = 'reviewed'` + reviewFilter + ` ORDER BY review.reviewed_at DESC, review.id DESC LIMIT 1),
-		run.workflow_definition_id, run.trigger_id, ` + pendingMetadataSQL + `, ` + pendingFailedMetadataSQL + `, ` + runSubjectSQL
+		run.workflow_definition_id, run.trigger_id, ` + pendingMetadataSQL + `, ` + pendingFailedMetadataSQL + `, ` + runSubjectSQL + `,
+		CASE WHEN run.status IN ('partial', 'failed') THEN run.failure_code ELSE '' END, ` + failureCountSQL + `, ` + retryableRunSQL
 }
 
 // runSubjectSQL names the one work, circle, series, voice actor, or remote

@@ -41,7 +41,7 @@ func (s *Server) getRecordRoot(w http.ResponseWriter, r *http.Request) {
 	}
 	root, err := s.recordStore.EnsureRoot(r.Context())
 	if err != nil {
-		writeAPIError(w, http.StatusServiceUnavailable, "record_root_unavailable", "The record library is unavailable.", true)
+		writeAPIFailure(w, err, http.StatusServiceUnavailable, "record_root_unavailable", "The record library is unavailable.", true)
 		return
 	}
 	// The workflows' activity only decorates the root: a failure to read it
@@ -121,7 +121,8 @@ func decorateRecordFolder(folder *record.Folder) {
 // it answers the folder's trail and the first page of every section; with
 // section it answers the page of that section after the cursor in after.
 // Either queues the listed files whose media details are pending and, while
-// any are, says how many in mediaDetailsPending.
+// any are, says how many in mediaDetailsPending. The answer without section
+// also carries the viewer's favorites among the folder's children.
 func (s *Server) listRecordTree(w http.ResponseWriter, r *http.Request) {
 	user, ok := s.requirePermission(w, r, "library:read")
 	if !ok {
@@ -141,7 +142,7 @@ func (s *Server) listRecordTree(w http.ResponseWriter, r *http.Request) {
 	if section == "" {
 		view, err := s.recordStore.FolderView(r.Context(), parent, record.SectionPageMax, user.ID)
 		if err != nil {
-			writeAPIError(w, http.StatusInternalServerError, "record_tree_failed", "The record directory could not be read.", true)
+			writeAPIFailure(w, err, http.StatusInternalServerError, "record_tree_failed", "The record directory could not be read.", true)
 			return
 		}
 		for i := range view.Trail {
@@ -156,7 +157,9 @@ func (s *Server) listRecordTree(w http.ResponseWriter, r *http.Request) {
 			}
 			listed = append(listed, page.Assets...)
 		}
-		response := map[string]any{"folderId": parent, "trail": view.Trail, "sections": sections}
+		decorateRecordFavorites(&view.Favorites)
+		listed = append(append(listed, view.Favorites.Videos...), view.Favorites.Files...)
+		response := map[string]any{"folderId": parent, "trail": view.Trail, "sections": sections, "favorites": view.Favorites}
 		if pending := s.queueRecordMediaDetails(listed); pending > 0 {
 			response["mediaDetailsPending"] = pending
 		}
@@ -173,7 +176,7 @@ func (s *Server) listRecordTree(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, http.StatusBadRequest, "invalid_record_cursor", "Invalid record listing cursor.", false)
 		return
 	case err != nil:
-		writeAPIError(w, http.StatusInternalServerError, "record_tree_failed", "The record directory could not be read.", true)
+		writeAPIFailure(w, err, http.StatusInternalServerError, "record_tree_failed", "The record directory could not be read.", true)
 		return
 	}
 	response := recordSectionJSON(page)
@@ -229,7 +232,7 @@ func (s *Server) getRecordAssetSiblings(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	if err != nil {
-		writeAPIError(w, http.StatusInternalServerError, "record_asset_failed", "The record asset could not be read.", true)
+		writeAPIFailure(w, err, http.StatusInternalServerError, "record_asset_failed", "The record asset could not be read.", true)
 		return
 	}
 	decorateRecordAsset(&siblings.Asset)
@@ -276,7 +279,7 @@ func (s *Server) initializeRecordRoot(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		writeAPIError(w, http.StatusConflict, "record_root_initialization_failed", "The record library could not be initialized.", false)
+		writeAPIFailure(w, err, http.StatusConflict, "record_root_initialization_failed", "The record library could not be initialized.", false)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"root": root})
@@ -294,7 +297,7 @@ func (s *Server) restoreRecordMarker(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		writeAPIError(w, http.StatusConflict, "record_marker_restore_failed", "The record root marker could not be restored.", false)
+		writeAPIFailure(w, err, http.StatusConflict, "record_marker_restore_failed", "The record root marker could not be restored.", false)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"root": root})
@@ -315,7 +318,7 @@ func (s *Server) getRecordAsset(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		writeAPIError(w, http.StatusInternalServerError, "record_asset_failed", "The record asset could not be read.", true)
+		writeAPIFailure(w, err, http.StatusInternalServerError, "record_asset_failed", "The record asset could not be read.", true)
 		return
 	}
 	decorateRecordAsset(&a)
@@ -408,7 +411,7 @@ func (s *Server) scanRecords(w http.ResponseWriter, r *http.Request) {
 	}
 	root, err := s.recordStore.EnsureRoot(r.Context())
 	if err != nil {
-		writeAPIError(w, http.StatusServiceUnavailable, "record_root_unavailable", "The record library is unavailable.", true)
+		writeAPIFailure(w, err, http.StatusServiceUnavailable, "record_root_unavailable", "The record library is unavailable.", true)
 		return
 	}
 	if root.State != "online" && root.State != record.RootStateMarkerMissing {
@@ -417,7 +420,7 @@ func (s *Server) scanRecords(w http.ResponseWriter, r *http.Request) {
 	}
 	result, err := s.enqueueRecordScan(r.Context(), user.ID, workflowRunTrigger{Type: "manual", Reason: "record_library_scan"})
 	if err != nil {
-		writeAPIError(w, http.StatusServiceUnavailable, "record_scan_failed", "The record library scan could not be queued.", true)
+		writeAPIFailure(w, err, http.StatusServiceUnavailable, "record_scan_failed", "The record library scan could not be queued.", true)
 		return
 	}
 	writeJSON(w, http.StatusAccepted, result)
@@ -432,7 +435,7 @@ func (s *Server) probeRecords(w http.ResponseWriter, r *http.Request) {
 	}
 	result, err := s.enqueueRecordProbe(r.Context(), workflowRunTrigger{Type: "manual", Reason: "manual"})
 	if err != nil {
-		writeAPIError(w, http.StatusServiceUnavailable, "record_probe_failed", "Reading record media details could not be queued.", true)
+		writeAPIFailure(w, err, http.StatusServiceUnavailable, "record_probe_failed", "Reading record media details could not be queued.", true)
 		return
 	}
 	writeJSON(w, http.StatusAccepted, result)
@@ -454,7 +457,7 @@ func (s *Server) getRecordProgress(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		writeAPIError(w, http.StatusInternalServerError, "record_asset_failed", "The record asset could not be read.", true)
+		writeAPIFailure(w, err, http.StatusInternalServerError, "record_asset_failed", "The record asset could not be read.", true)
 		return
 	}
 	if asset.Kind != "video" && asset.Kind != "audio" {
@@ -463,7 +466,7 @@ func (s *Server) getRecordProgress(w http.ResponseWriter, r *http.Request) {
 	}
 	p, err := s.recordStore.Progress(r.Context(), user.ID, id)
 	if err != nil {
-		writeAPIError(w, http.StatusInternalServerError, "record_progress_failed", "The record progress could not be read.", true)
+		writeAPIFailure(w, err, http.StatusInternalServerError, "record_progress_failed", "The record progress could not be read.", true)
 		return
 	}
 	writeJSON(w, http.StatusOK, p)
@@ -485,7 +488,7 @@ func (s *Server) updateRecordProgress(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		writeAPIError(w, http.StatusInternalServerError, "record_asset_failed", "The record asset could not be read.", true)
+		writeAPIFailure(w, err, http.StatusInternalServerError, "record_asset_failed", "The record asset could not be read.", true)
 		return
 	}
 	if asset.Kind != "video" && asset.Kind != "audio" {
@@ -506,7 +509,7 @@ func (s *Server) updateRecordProgress(w http.ResponseWriter, r *http.Request) {
 	order := recordProgressOrder(input.Order, time.Now())
 	stored, err := s.recordStore.SaveProgress(r.Context(), user.ID, id, record.Progress{PositionSeconds: input.PositionSeconds, DurationSeconds: input.DurationSeconds, Completed: input.Completed, Order: order})
 	if err != nil {
-		writeAPIError(w, http.StatusInternalServerError, "record_progress_failed", "The record progress could not be saved.", true)
+		writeAPIFailure(w, err, http.StatusInternalServerError, "record_progress_failed", "The record progress could not be saved.", true)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "stored": stored})

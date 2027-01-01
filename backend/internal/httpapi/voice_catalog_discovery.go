@@ -3,15 +3,27 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"github.com/yexca/kikoto/backend/internal/kikoeru"
+	"github.com/yexca/kikoto/backend/internal/panicguard"
 	"sort"
 	"strings"
 	"time"
 )
 
-func (s *Server) discoverVoiceCatalogSource(ctx context.Context, runID int64, source remoteSourceForUse, queries []string, mode string, previous voiceCatalogSourceStatus, projector remoteCatalogProjector) voiceCatalogSourceResult {
-	result := voiceCatalogSourceResult{
+// discoverVoiceCatalogSource reads one source's catalog of a voice actor. It
+// runs beside the job's other sources, so a panic is this source's error and
+// the refresh settles as with any other failed source.
+func (s *Server) discoverVoiceCatalogSource(ctx context.Context, runID int64, source remoteSourceForUse, queries []string, mode string, previous voiceCatalogSourceStatus, projector remoteCatalogProjector) (result voiceCatalogSourceResult) {
+	defer func() {
+		if errors.Is(result.Err, panicguard.ErrPanicked) {
+			result.Complete = false
+			result.Status.Status, result.Status.Error = "error", "Voice catalog refresh stopped unexpectedly."
+		}
+	}()
+	defer panicguard.Recover("voice catalog source", &result.Err)
+	result = voiceCatalogSourceResult{
 		Source: source,
 		Status: voiceCatalogSourceStatus{
 			SourceID: source.ID, SourceCode: source.Code, DisplayName: source.DisplayName,
@@ -19,7 +31,7 @@ func (s *Server) discoverVoiceCatalogSource(ctx context.Context, runID int64, so
 		},
 		Candidates: []voiceCatalogCandidate{},
 	}
-	if !isKikoeruSourceType(source.SourceType) {
+	if !sourceHasCatalog(source.SourceType) {
 		result.Status.Status = "unsupported"
 		return result
 	}
@@ -36,7 +48,7 @@ func (s *Server) discoverVoiceCatalogSource(ctx context.Context, runID int64, so
 	started := time.Now()
 	sourceCtx, cancel := context.WithTimeout(ctx, voiceCatalogSourceTimeout)
 	defer cancel()
-	client := s.kikoeruCrawlClientForSource(ctx, source)
+	client := s.remoteCrawlClientForSource(ctx, source)
 	candidates := map[string]voiceCatalogCandidate{}
 	queryCursors := make([]voiceCatalogQueryCursor, 0, len(queries))
 	fullSnapshot := true
@@ -77,7 +89,7 @@ func (s *Server) discoverVoiceCatalogSource(ctx context.Context, runID int64, so
 	return result
 }
 
-func (s *Server) discoverVoiceCatalogQuery(sourceCtx context.Context, runID int64, source remoteSourceForUse, client *kikoeru.Client, query, keyword, mode string, previous voiceCatalogSourceStatus, projector remoteCatalogProjector, started time.Time, result *voiceCatalogSourceResult, candidates map[string]voiceCatalogCandidate) (voiceCatalogQueryCursor, bool, bool) {
+func (s *Server) discoverVoiceCatalogQuery(sourceCtx context.Context, runID int64, source remoteSourceForUse, client remoteSourceClient, query, keyword, mode string, previous voiceCatalogSourceStatus, projector remoteCatalogProjector, started time.Time, result *voiceCatalogSourceResult, candidates map[string]voiceCatalogCandidate) (voiceCatalogQueryCursor, bool, bool) {
 	state := newVoiceCatalogQueryState(mode, previous, query)
 	for pageNumber := 1; ; pageNumber++ {
 		if runID > 0 {

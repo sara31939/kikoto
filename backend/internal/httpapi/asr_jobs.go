@@ -96,7 +96,7 @@ func (s *Server) markASRTaskFailed(ctx context.Context, task asrTask, code strin
 func (s *Server) failASRJob(ctx context.Context, job workflowJobRecord, code string) error {
 	ctx = context.WithoutCancel(ctx)
 	message := "Transcription stopped: " + code
-	if err := s.failClaimedWorkflowJob(ctx, job, message); err != nil {
+	if err := s.failClaimedWorkflowJob(ctx, job, message, serviceFailureCode(code)); err != nil {
 		return err
 	}
 	return errors.New(message)
@@ -104,8 +104,8 @@ func (s *Server) failASRJob(ctx context.Context, job workflowJobRecord, code str
 
 // executeASRTranscriptionJob transcribes a track one chunk at a time. Each
 // chunk's cues commit before the next request, so a restart or manual retry
-// continues after the last finished chunk. Between chunks the job yields the
-// single workflow executor to other queued work.
+// continues after the last finished chunk. Between chunks the job yields its
+// job worker when a queued job waits for its slot or keys.
 func (s *Server) executeASRTranscriptionJob(ctx context.Context, job workflowJobRecord) error {
 	return s.executeASRTranscriptionWithDecoder(ctx, job, extractASRChunk)
 }
@@ -285,7 +285,7 @@ func (s *Server) transcribeTrack(ctx context.Context, job workflowJobRecord, tas
 		if last {
 			break
 		}
-		if s.asrShouldYield(ctx, job.ID) {
+		if s.workflowJobShouldYield(ctx, job.ID) {
 			return asrYield, nil
 		}
 	}
@@ -329,18 +329,6 @@ func (s *Server) checkASRSend(ctx context.Context, task asrTask) (asr.Provider, 
 	return provider, ""
 }
 
-// asrShouldYield reports whether another job is waiting for the executor.
-func (s *Server) asrShouldYield(ctx context.Context, jobID int64) bool {
-	var waiting bool
-	err := s.db.QueryRowContext(ctx, `SELECT EXISTS(
-		SELECT 1 FROM workflow_job AS job
-		INNER JOIN workflow_run AS run ON run.id = job.workflow_run_id
-		WHERE job.status = 'queued' AND run.status = 'queued' AND job.id <> ?
-			AND (job.available_at IS NULL OR job.available_at <= CURRENT_TIMESTAMP)
-	)`, jobID).Scan(&waiting)
-	return err == nil && waiting
-}
-
 // extractASRChunk decodes up to seconds of the input's first audio stream,
 // starting at offsetMS, as 16 kHz mono 16-bit PCM. An offset past the end
 // returns no samples.
@@ -381,28 +369,12 @@ func extractASRChunk(ctx context.Context, ffmpeg string, input string, offsetMS 
 
 func (s *Server) finishASRTranscriptionJob(ctx context.Context, job workflowJobRecord, id string) error {
 	summary := map[string]any{"status": "ready_for_review", "transcription_id": id}
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
-	result, err := tx.ExecContext(ctx, "UPDATE workflow_job SET status='succeeded',locked_by='',locked_at=NULL,heartbeat_at=NULL,updated_at=CURRENT_TIMESTAMP WHERE id=? AND status='running'", job.ID)
-	if err != nil {
-		return err
-	}
-	if count, err := result.RowsAffected(); err != nil || count != 1 {
-		return errors.New("transcription job has already settled")
-	}
-	if _, err := tx.ExecContext(ctx, "UPDATE workflow_node_run SET status='succeeded',output_json=?,finished_at=CURRENT_TIMESTAMP WHERE id=?", mustJSON(summary), job.NodeRunID); err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(ctx, "UPDATE workflow_run SET status='succeeded',summary_json=?,finished_at=CURRENT_TIMESTAMP WHERE id=? AND status='running'", mustJSON(summary), job.RunID); err != nil {
-		return err
-	}
-	if err := workflow.InsertEvent(ctx, tx, job.RunID, workflow.EventSpec{NodeRunID: job.NodeRunID, JobID: job.ID, Level: "info", Type: "asr.ready_for_review", Message: "Transcription is ready for review", Detail: summary}); err != nil {
-		return err
-	}
-	return tx.Commit()
+	_, err := s.finishClaimedJob(ctx, job, workflow.JobResult{
+		Status: "succeeded", Nodes: []workflow.NodeResult{{NodeRunID: job.NodeRunID, Output: summary}}, Summary: summary,
+	}, func(tx *sql.Tx) error {
+		return workflow.InsertEvent(ctx, tx, job.RunID, workflow.EventSpec{NodeRunID: job.NodeRunID, JobID: job.ID, Level: "info", Type: "asr.ready_for_review", Message: "Transcription is ready for review", Detail: summary})
+	})
+	return err
 }
 
 // retryASRTranscriptionRun resumes a failed transcription after its last

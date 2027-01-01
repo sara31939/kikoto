@@ -33,6 +33,12 @@ export function DemoListeningNotice() {
   return <DemoNotice message={t("permissions.demoListeningNotice")} />;
 }
 
+/** Demo's Record library holds only generated samples and keeps no progress; say so above it. */
+export function DemoRecordNotice() {
+  const { t } = useTranslation();
+  return <DemoNotice message={t("permissions.demoRecordNotice")} />;
+}
+
 /** Demo contacts no transcription or translation service; say so above the sample lyrics tasks. */
 export function DemoLyricsTaskNotice({ task }: { task: "transcription" | "translation" }) {
   const { t } = useTranslation();
@@ -51,13 +57,18 @@ export function DemoLyricsTaskNotice({ task }: { task: "transcription" | "transl
  * Demo opens these editors for inspection; say what is a sample and that
  * nothing is saved or sent.
  */
-export function DemoPreviewNotice({ surface }: { surface: "aiTranslation" | "fileNames" | "folderEdit" | "forYou" }) {
+export function DemoPreviewNotice({
+  surface,
+}: {
+  surface: "aiTranslation" | "fileNames" | "folderEdit" | "forYou" | "translationCenter";
+}) {
   const { t } = useTranslation();
   const messages = {
     aiTranslation: t("permissions.demoAITranslationNotice"),
     fileNames: t("permissions.demoFileNamesNotice"),
     folderEdit: t("permissions.demoFolderEditNotice"),
     forYou: t("permissions.demoForYouNotice"),
+    translationCenter: t("permissions.demoTranslationCenterNotice"),
   };
   return <DemoNotice message={messages[surface]} />;
 }

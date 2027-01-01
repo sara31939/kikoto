@@ -2,13 +2,13 @@ import i18n from "i18next";
 import { initReactI18next } from "react-i18next";
 
 import { englishResource } from "@/i18n/resources";
-import { currentScopedStorageKey } from "@/lib/clientStorageScope";
+import { accountKey, deviceKey, localStore } from "@/lib/clientStorage";
 
 export type UiLocale = "auto" | "en" | "zh-Hans" | "zh-Hant" | "ja" | "ko";
 export type ResolvedUiLocale = Exclude<UiLocale, "auto">;
 
-export const UI_LOCALE_OPTIONS: readonly { value: UiLocale; labelKey: string }[] = [
-  { value: "auto", labelKey: "languageOptions.auto" },
+/** The languages a user can choose; "auto", following the system, is only the state before a choice. */
+export const UI_LOCALE_OPTIONS: readonly { value: ResolvedUiLocale; labelKey: string }[] = [
   { value: "en", labelKey: "languageOptions.en" },
   { value: "zh-Hans", labelKey: "languageOptions.zhHans" },
   { value: "zh-Hant", labelKey: "languageOptions.zhHant" },
@@ -41,6 +41,11 @@ void i18n.use(initReactI18next).init({
   returnNull: false,
   returnEmptyString: false,
   initAsync: false,
+});
+
+// The document names the language on screen, which stays the previous one while a deferred language loads.
+i18n.on("languageChanged", (language) => {
+  if (typeof document !== "undefined") document.documentElement.lang = language;
 });
 
 export default i18n;
@@ -101,6 +106,12 @@ export function resolveUiLocale(preference: UiLocale, languages = preferredSyste
   return "en";
 }
 
+/** The language on screen, for code outside React that already reads its copy from `i18n`. */
+export function currentUiLocale(): ResolvedUiLocale {
+  const language = i18n.resolvedLanguage;
+  return isUiLocale(language) && language !== "auto" ? language : "en";
+}
+
 export function intlLocaleFor(locale: ResolvedUiLocale): string {
   switch (locale) {
     case "zh-Hans":
@@ -116,16 +127,16 @@ export function intlLocaleFor(locale: ResolvedUiLocale): string {
   }
 }
 
-export function anonymousLocaleStorageKey() {
-  if (typeof window === "undefined") return ANONYMOUS_LOCALE_KEY;
-  return currentScopedStorageKey(ANONYMOUS_LOCALE_KEY, null);
+/** The locale chosen before sign-in, kept for the server's anonymous principal. */
+function anonymousLocaleStorageKey() {
+  if (typeof window === "undefined") return deviceKey(ANONYMOUS_LOCALE_KEY);
+  return accountKey(ANONYMOUS_LOCALE_KEY, null);
 }
 
 export function readAnonymousUiLocale(): UiLocale {
-  if (typeof localStorage === "undefined") return DEFAULT_UI_LOCALE;
-  return normalizeUiLocale(localStorage.getItem(anonymousLocaleStorageKey()));
+  return normalizeUiLocale(localStore.read(anonymousLocaleStorageKey()));
 }
 
 export function writeAnonymousUiLocale(value: UiLocale) {
-  if (typeof localStorage !== "undefined") localStorage.setItem(anonymousLocaleStorageKey(), value);
+  localStore.write(anonymousLocaleStorageKey(), value);
 }

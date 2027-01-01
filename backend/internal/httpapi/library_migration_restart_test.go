@@ -116,8 +116,14 @@ func waitForTestLibraryMigration(t *testing.T, server *Server) int64 {
 			t.Fatalf("library migration failed in %s: %+v", status.Phase, status)
 		}
 		if status.Status == "completed" {
-			if server.layoutMigrationActive.Load() {
-				t.Fatal("maintenance remains active after migration")
+			// The migration records completion before it leaves maintenance,
+			// so a poll can see the status a moment before the flag clears.
+			left := time.Now().Add(testHangTimeout)
+			for server.layoutMigrationActive.Load() {
+				if time.Now().After(left) {
+					t.Fatal("maintenance remains active after migration")
+				}
+				time.Sleep(time.Millisecond)
 			}
 			var scanRunID int64
 			if err := server.db.QueryRow(`SELECT scan_run_id FROM library_layout_migration WHERE id = 1`).Scan(&scanRunID); err != nil {
@@ -159,6 +165,7 @@ func startTestLibraryMigration(t *testing.T, server *Server, requested libraryLa
 }
 
 func TestV061DatabaseBootsIntoPoolMigrationWithLegacyWorkflowReview(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	for _, name := range []string{"disk1", "RJ00000000"} {
 		if err := os.MkdirAll(filepath.Join(root, name), 0o755); err != nil {
@@ -250,6 +257,7 @@ func TestV061DatabaseBootsIntoPoolMigrationWithLegacyWorkflowReview(t *testing.T
 }
 
 func TestLibraryMigrationRoundTripFromEmptyRoot(t *testing.T) {
+	t.Parallel()
 	for _, fixture := range []struct {
 		name string
 		work bool
@@ -303,6 +311,7 @@ func TestLibraryMigrationRoundTripFromEmptyRoot(t *testing.T) {
 }
 
 func TestLibraryMigrationResumesAfterRestart(t *testing.T) {
+	t.Parallel()
 	for _, phase := range []string{"copy", "cleanup", "scan"} {
 		t.Run(phase, func(t *testing.T) {
 			root := t.TempDir()
@@ -337,7 +346,7 @@ func TestLibraryMigrationResumesAfterRestart(t *testing.T) {
 					t.Fatal(err)
 				}
 			} else {
-				if _, err := server.registerStoragePools(context.Background(), plan.Current, plan.Requested.Pools); err != nil {
+				if _, err := server.registerStoragePools(context.Background(), plan.Current, plan.Requested.Pools, storagepool.ValidName); err != nil {
 					t.Fatal(err)
 				}
 				if err := server.stageLibraryMigrationMove(context.Background(), plan.Moves[0]); err != nil {
@@ -374,7 +383,7 @@ func TestLibraryMigrationResumesAfterRestart(t *testing.T) {
 			waitForTestLibraryMigration(t, restarted)
 			select {
 			case <-result:
-			case <-time.After(2 * time.Second):
+			case <-time.After(testHangTimeout):
 				t.Fatal("migration resume did not return")
 			}
 			for _, name := range []string{"first.mp3", "second.mp3"} {

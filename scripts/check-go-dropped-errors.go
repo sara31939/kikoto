@@ -10,8 +10,9 @@
 // A deliberately tolerant JSON read stays possible: it carries a comment
 // saying why, and an entry in tolerated below names its file, its enclosing
 // function, and how many such reads it holds. Workflow state writes and
-// database writes have no allowlist: log them through
-// internal/httpapi/workflow_write_failures.go or return the error.
+// database writes have no allowlist: log them through workflow.LogWriteError
+// or the helpers in internal/httpapi/workflow_write_failures.go, or return the
+// error.
 package main
 
 import (
@@ -27,25 +28,26 @@ import (
 )
 
 // stateWrites are the workflow and source state writes whose error is logged
-// through the helpers in internal/httpapi/workflow_write_failures.go when the
-// caller carries on, whatever their receiver.
+// when the caller carries on, whatever their receiver.
 var stateWrites = map[string]bool{
-	"failClaimedWorkflowJob":             true,
-	"failLeasedWorkflowJob":              true,
-	"failWorkflowGraphJob":               true,
-	"finishLocalMediaDelete":             true,
-	"finishMediaCacheRun":                true,
-	"markVoiceCatalogRefreshFailed":      true,
-	"recordRemoteFetchManifestError":     true,
-	"recordWorkflowRunEvent":             true,
-	"restoreMediaCleanupFolders":         true,
-	"updateAvailabilityWatchTargetError": true,
-	"updateRankingPullCheckpoint":        true,
-	"updateRemoteFetchCacheProgress":     true,
-	"updateRemoteFetchPhaseNode":         true,
-	"updateSourceHealth":                 true,
-	"updateWorkflowJobCheckpoint":        true,
-	"updateWorkflowJobProgress":          true,
+	"FailJob":                        true,
+	"RecordEvent":                    true,
+	"RecordTargetError":              true,
+	"failClaimedWorkflowJob":         true,
+	"failLeasedWorkflowJob":          true,
+	"failWorkflowGraphJob":           true,
+	"finishLocalMediaDelete":         true,
+	"finishMediaCacheRun":            true,
+	"markVoiceCatalogRefreshFailed":  true,
+	"recordRemoteFetchManifestError": true,
+	"recordWorkflowRunEvent":         true,
+	"restoreMediaCleanupFolders":     true,
+	"updatePullCheckpoint":           true,
+	"updateRemoteFetchCacheProgress": true,
+	"updateRemoteFetchPhaseNode":     true,
+	"updateSourceHealth":             true,
+	"updateWorkflowJobCheckpoint":    true,
+	"updateWorkflowJobProgress":      true,
 }
 
 // tolerated lists the deliberately tolerant JSON reads, keyed by

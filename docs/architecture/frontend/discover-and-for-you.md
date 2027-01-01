@@ -1,15 +1,16 @@
 # Discover and For You
 
-How Discover's release feed, Rankings, and Watch views and the For you page
+How Discover's release feed, Rankings, Listed, and Watch views and the For you page
 present works, follow their workflows, and keep their state in the address.
 
 ## Discover
 
 The Discover page (`/discover`) is where to find what to listen to next. A
 `/subscriptions` address redirects to it with its query, and `?view=for-you`
-redirects to the For you page. It switches between three views, the release
-feed, Rankings (`?view=rankings`), and Watch (`?view=watch`, for accounts that
-can run workflows; any other account sees the release feed), as tabs along the
+redirects to the For you page. It switches between four views, the release
+feed, Rankings (`?view=rankings`), Listed (`?view=listed`, while the DLTree
+summary reports an enabled source), and Watch (`?view=watch`, for accounts
+that can run workflows; any other account sees the release feed), as tabs along the
 top of the page with the page toolbar at the end of the same row (below the
 tabs on a phone), and composes its settings as a dialog of one fixed height on
 every tab, and as a sheet on phones; closing the dialog returns focus to the
@@ -19,13 +20,14 @@ options, and the settings icon, in that order.
 The feed, the subscription list, the schedule panel, and the subscribe button
 that circle, series, and voice actor pages render live in
 `features/subscriptions`; the Rankings view, its settings, and the shared
-ranking state live in `features/rankings`; and the Watch view, the watch
+ranking state live in `features/rankings`; the Listed view lives in
+`features/listed`; and the Watch view, the watch
 configuration, and their shared state live in
 `features/workflows/availability-watch`.
 
 ### Shared Cards
 
-The three views and For you compose the same card parts from shared code.
+The views and For you compose the same card parts from shared code.
 Their cards follow one display choice, kept apart from the Library's, offering
 every card mode and starting with simple cards, in the shared work collection
 grid. Each card is a fixed-height context strip above the layout card, with
@@ -73,6 +75,38 @@ interval and depth, pull it alone, or delete it after a confirmation; earlier
 annual years and the history retention each collapse into one line.
 Below the shared line, one line per pulling workflow states its latest pull.
 
+### Listed
+
+Listed (`features/listed`) browses the works enabled DLTree sources list,
+through `lib/dltreeApi.ts`. The page reads the DLTree summary once: it decides
+whether the tab shows, puts an unseen dot on it, offers a source picker in the
+page toolbar when there are several sources, and gives the card coverage and
+the optional list fields (a type filter needs `workType`). Opening the view
+records the visit. The view stacks three sections, New listings, Maybe like,
+and All, whose state lives in the address beside `view=listed`: `section`
+(scrolled to once), `source`, `batch`, `newOwned`, and `newPage` for New
+listings, and `browse=circles`, `q`, `ownership`, repeated `type`, `tag`,
+`circle`, and `voice` terms (a leading `-` excludes), `order`, `desc`, and
+`page` for All; `listedModel.ts` reads and writes them, leaving defaults out,
+and leaving the view removes them. Filter changes replace the history entry,
+and paging or browsing pushes one.
+
+Items follow the rankings' work-or-fallback shape: a work renders as in the
+Library, and any other code renders its fallback, with a listing-only badge
+while the server fills its card. A page holding listing-only items reads
+itself again every 10 seconds, at most six times. Maybe like keeps each
+source's draw in memory for the tab, renders the For you reason label (the
+`features/for-you` entry), and, for an account with `sources:write`, offers
+the directed card fill the response proposes behind the OpenList fill
+confirmation, then follows its progress, read again while it runs, with Stop. Circle tiles reuse the availability meter with a striped
+listed segment and open the circle page with `?availability=listed` when the
+circle is known. The page size (24, 48, or 96) is a per-device preference in
+the display options.
+
+The release feed and Rankings take a Listed only switch (`?listedOnly=1`)
+while the view is available, and pass `listedOnly=true` to their endpoints. The
+feed's switch leads the page toolbar; Rankings keeps its own beside its filters.
+
 ### Watch
 
 Watch shows the Availability Watch pool: a summary with Add codes, whose
@@ -87,7 +121,8 @@ confirmation. Waiting and in-library targets fold to whole rows of the grid's
 measured tracks unless a search is active. The page's Actions menu, the
 selection bar, the cards, and the family dialog share one set of Track, Fetch,
 Check now, Remove, and Clean up actions, and Fetch always passes through a
-confirmation dialog that keeps the last extension exclusion in local storage.
+confirmation dialog that keeps the last extension exclusion in local storage,
+scoped to the server.
 Selection reuses the shared work selection bar, whose actions count what each
 applies to.
 
@@ -100,15 +135,20 @@ always names its view.
 
 ### Discover Settings
 
-The settings hold the subscription list with the refresh schedule, the ranking
-settings, and the Availability Watch source setting, which they take from the
-workflows feature. The Watch view and that setting read one Availability Watch
-state, which loads when either is first shown and polls while either is shown
-and the page is visible.
+The settings have three tabs: the subscription list with the refresh schedule,
+the rankings with their pulls, and Availability Watch with its schedule and
+source, which the workflows feature provides. Each tab starts with the shared
+`ScheduleCard`: what a run does, the button that starts one, the Run
+automatically and Interval rows, when it runs next, and the latest runs. A
+ranking has its own interval, so its row holds the same two rows and the card
+shows the soonest pull. Every choice saves as it changes. The Watch view and
+its tab read one Availability Watch state, which loads when either is first
+shown and polls while either is shown and the page is visible. A server
+without a watch schedule leaves those rows out of the tab.
 
 Each of the four Discover workflows (the two ranking pulls, the subscription
-refresh, and Availability Watch) shows its latest run as one line at the top
-of its panel: the run's state, when it ended, and a link to it in Workflows.
+refresh, and Availability Watch) shows its latest run as one line in the card
+of its tab: the run's state, when it ended, and a link to it in Workflows.
 The line comes from the run list by workflow code, which includes every
 trigger, read again every 4 seconds while a run is active and every 20 seconds
 otherwise, merged with the run the panel's endpoint reports by keeping the
@@ -120,7 +160,8 @@ alone, and the subscriptions on `favorites:write`; Demo disables both. A
 manual run's notice carries the run it queued.
 
 `?panel=subscriptions`, `?panel=rankings`, or `?panel=watch` opens the
-settings, and the settings button opens the tab of the current view. `?page=`
+settings, and the settings button opens the tab of the current view; Listed
+opens the subscriptions tab. `?page=`
 names the feed page.
 
 ## For You
@@ -140,7 +181,20 @@ and `/maintenance?tab=recommendation` redirect to `/for-you?panel=tuning`.
 
 The page draws every column on the first open, after a temperature change, and
 after saved user preferences, and one column, without the other columns'
-works, on its shuffle button. Every draw records its works as shown, so the
-settled draw is kept in server-and-user-scoped session storage, with memory
-as the fallback, and opening For you again in the same tab shows it without
-drawing; saved user preferences clear it.
+works, on its shuffle button. The settled draw is kept in
+server-and-user-scoped session storage, with memory as the fallback, and
+opening For you again in the same tab shows it without drawing; saved user
+preferences clear it.
+
+A column reports all its works as shown once they are scrolled into view: when
+half of its list is visible, or the list fills half of the usable screen,
+whichever is less, so a column taller than the screen counts too. Only the list
+of works counts, not the heading, and neither does what the fixed bars cover:
+the list's scroll margin holds the bars at the top, and the page's scroll
+padding the navigation and player at the bottom. A column its tab hides is
+never in view. A new draw is reported at once where its column is in view, and
+otherwise when it is scrolled to. The report is claimed by draw and column in
+the same session storage before it is sent, so scrolling back, a restored draw,
+a tab switched back to, or a failed report never reports a draw twice. A draw
+without a `drawId` is not reported; see
+[Recommendation Catalog And Generations](../data-model/recommendations.md).

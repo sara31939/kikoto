@@ -112,6 +112,9 @@ func (s *Server) getKikoeruImportOptions(w http.ResponseWriter, r *http.Request)
 	if !ok {
 		return
 	}
+	// Read before the source rows open: a second connection taken while they
+	// hold one can wait forever once every reader does the same.
+	options := kikoeruImportOptions{Sources: []kikoeruImportSource{}, PrivateAddressesAllowed: s.kikoeruImportPrivateAddressesAllowed(r, user)}
 	rows, err := s.db.QueryContext(r.Context(), `
 		SELECT id, display_name
 		FROM file_source
@@ -123,7 +126,6 @@ func (s *Server) getKikoeruImportOptions(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	defer func() { _ = rows.Close() }()
-	options := kikoeruImportOptions{Sources: []kikoeruImportSource{}, PrivateAddressesAllowed: s.kikoeruImportPrivateAddressesAllowed(r, user)}
 	for rows.Next() {
 		var source kikoeruImportSource
 		if err := rows.Scan(&source.ID, &source.DisplayName); err != nil {
@@ -181,7 +183,7 @@ func (s *Server) importKikoeruAccount(w http.ResponseWriter, r *http.Request) {
 	client := kikoeru.NewAccountClient(baseURL, httpClient)
 	response, err := readKikoeruAccount(ctx, client, payload)
 	if err != nil {
-		slog.Warn("kikoeru account import failed", "manual_url", manual, "error", err)
+		logRequestFailure(w, slog.LevelWarn, "kikoeru account import failed", 0, err, "manual_url", manual)
 		writeKikoeruImportError(w, err)
 		return
 	}
@@ -224,7 +226,7 @@ func normalizeKikoeruAccountRequest(payload *kikoeruAccountImportRequest) error 
 func (s *Server) kikoeruAccountDestination(r *http.Request, user currentUser, payload kikoeruAccountImportRequest) (string, bool, error) {
 	if payload.SourceID != nil {
 		source, err := s.loadRemoteSourceForUse(r.Context(), *payload.SourceID)
-		if errors.Is(err, sql.ErrNoRows) || (err == nil && (!isKikoeruSourceType(source.SourceType) || !source.Enabled)) {
+		if errors.Is(err, sql.ErrNoRows) || (err == nil && (!sourceHasCatalog(source.SourceType) || !source.Enabled)) {
 			return "", false, errKikoeruSourceNotFound
 		}
 		if err != nil {
@@ -344,7 +346,7 @@ func (s *Server) importKikoeruDatabase(w http.ResponseWriter, r *http.Request) {
 	reviews, err := kikoeru.ReadDatabaseReviews(ctx, file.Name(), userName, personal.MaxKikoeruWorks)
 	if err != nil {
 		if !errors.Is(err, kikoeru.ErrDatabaseUserNotFound) {
-			slog.Warn("kikoeru database import failed", "error", err)
+			logRequestFailure(w, slog.LevelWarn, "kikoeru database import failed", 0, err)
 		}
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			err = errKikoeruDatabaseTimeout

@@ -248,7 +248,7 @@ test.skip("clearing history during playback never reports pre-clear time again a
   await page.getByRole("dialog", { name: "Account" }).getByRole("button", { name: "Insights", exact: true }).click();
   await page.getByRole("button", { name: "Clear history" }).click();
   await page.getByRole("alertdialog").getByRole("button", { name: "Clear history" }).click();
-  await expect(page.getByText("Listening history cleared.")).toBeVisible();
+  await expect(page.getByRole("alertdialog")).toHaveCount(0);
   const clearedAt = server.events.findIndex((event) => event.kind === "clear");
   expect(server.events[clearedAt]).toEqual({ kind: "clear", generation: 1 });
   expect(reports()).toHaveLength(1);

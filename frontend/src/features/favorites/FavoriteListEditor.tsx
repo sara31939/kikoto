@@ -2,13 +2,14 @@ import { ChevronDown, ListChecks, Trash2, Zap } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
+import { FailureNotice } from "@/components/failure/FailureNotice";
 import { favoriteListIcon } from "@/components/favorite-list/favoriteListIcons";
+import { favoriteListNameKey } from "@/components/favorite-list/favoriteListPickerModel";
 import { AnchoredPopover } from "@/components/ui/anchored-popover";
 import { Button } from "@/components/ui/button";
 import { DialogBody, DialogFooter, DialogHeader } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { segmentedItemClassName, segmentedListClassName } from "@/components/ui/segmented";
-import { toastFromError } from "@/components/ui/toast";
 import type { FavoriteList, SmartListRule } from "@/lib/api";
 import { FavoriteListConvertConfirm } from "./FavoriteListConvertConfirm";
 import { FavoriteListDeleteConfirm } from "./FavoriteListDeleteConfirm";
@@ -27,10 +28,6 @@ export type FavoriteListDraft = {
 
 /** What the dialog around the editor must respect: unsaved edits and popovers that own Escape. */
 export type FavoriteListEditorGuard = { dirty: boolean; layerOpen: boolean };
-
-function nameKey(name: string) {
-  return name.trim().toLocaleLowerCase();
-}
 
 /**
  * Creates one list or edits one list inside the list dialog: its header,
@@ -83,13 +80,14 @@ export function FavoriteListEditor({
   const [confirmingConvert, setConfirmingConvert] = useState(false);
   const [converting, setConverting] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
-  const [error, setError] = useState("");
+  const [failure, setFailure] = useState<{ title: string; error: unknown } | null>(null);
   const PreviewIcon = favoriteListIcon({ icon });
   const smart = kind === "smart";
   const ruleChanged = smart && smartRuleMatchKey(rule) !== savedRuleKey;
   const canSave = Boolean(name.trim()) && (!smart || smartRuleCanSave(rule));
   const duplicate =
-    Boolean(name.trim()) && lists.some((item) => item.id !== list?.id && nameKey(item.name) === nameKey(name));
+    Boolean(name.trim()) &&
+    lists.some((item) => item.id !== list?.id && favoriteListNameKey(item.name) === favoriteListNameKey(name));
   const dirty =
     name !== (list?.name ?? "") ||
     description !== (list?.description ?? "") ||
@@ -106,7 +104,7 @@ export function FavoriteListEditor({
   const save = async () => {
     if (isSaving || !canSave) return;
     setIsSaving(true);
-    setError("");
+    setFailure(null);
     try {
       await onSave({
         name: name.trim(),
@@ -115,8 +113,8 @@ export function FavoriteListEditor({
         ...(list ? {} : { kind }),
         ...(smart && (!list || ruleChanged) ? { rule: smartRuleFromDraft(rule) } : {}),
       });
-    } catch (nextError) {
-      setError(toastFromError(nextError, t("favorites.listSaveFailed")).message);
+    } catch (error) {
+      setFailure({ title: t("favorites.listSaveFailed"), error });
     } finally {
       setIsSaving(false);
     }
@@ -127,9 +125,9 @@ export function FavoriteListEditor({
     try {
       await onDelete(list);
       setConfirmingDelete(false);
-    } catch (nextError) {
+    } catch (error) {
       setConfirmingDelete(false);
-      setError(toastFromError(nextError, t("favorites.listDeleteFailed")).message);
+      setFailure({ title: t("favorites.listDeleteFailed"), error });
     }
   };
 
@@ -138,9 +136,9 @@ export function FavoriteListEditor({
     setConverting(true);
     try {
       await onConvert(list);
-    } catch {
-      // Reported by onConvert; the editor stays open for a retry.
+    } catch (error) {
       setConfirmingConvert(false);
+      setFailure({ title: t("favorites.smart.convertFailed"), error });
     } finally {
       setConverting(false);
     }
@@ -243,11 +241,7 @@ export function FavoriteListEditor({
             />
           </div>
           {smart && <SmartRuleEditor listId={list?.id} value={rule} onChange={setRule} />}
-          {error && (
-            <p role="alert" className="text-sm text-destructive">
-              {error}
-            </p>
-          )}
+          {failure && <FailureNotice size="line" title={failure.title} error={failure.error} />}
         </form>
         <AnchoredPopover
           open={iconPickerOpen}

@@ -197,6 +197,10 @@ func (s *Server) createASRTranscription(w http.ResponseWriter, r *http.Request) 
 	var existingRun int64
 	err = s.db.QueryRowContext(r.Context(), "SELECT id,workflow_run_id FROM asr_transcription WHERE audio_media_item_id=? AND state IN ('pending','requesting') ORDER BY created_at DESC LIMIT 1", source.AudioID).Scan(&existingID, &existingRun)
 	if err == nil {
+		if err := workflow.FollowRequestedRun(r.Context(), s.db, existingRun); err != nil {
+			writeError(w, err)
+			return
+		}
 		writeJSON(w, 200, map[string]any{"id": existingID, "runId": existingRun, "state": "pending", "deduplicated": true})
 		return
 	}
@@ -244,10 +248,10 @@ func (s *Server) enqueueASRTranscription(ctx context.Context, userID int64, sour
 	if err != nil {
 		return "", 0, err
 	}
-	if _, err := workflow.InsertJob(ctx, tx, runID, workflow.JobSpec{NodeRunID: nodeID, WorkerType: asrWorkerType, Status: "queued", Priority: workflowJobPriorityForTrigger("manual"), ResourceKey: "asr:transcription", Payload: asrJobPayload{TranscriptionID: id, UserID: userID}, Checkpoint: map[string]any{"phase": "queued"}, Recoverable: true}); err != nil {
+	if _, err := workflow.InsertJob(ctx, tx, runID, workflow.JobSpec{NodeRunID: nodeID, WorkerType: asrWorkerType, Status: "queued", Priority: workflow.JobPriorityForTrigger("manual"), ResourceKey: "asr:transcription", Payload: asrJobPayload{TranscriptionID: id, UserID: userID}, Checkpoint: map[string]any{"phase": "queued"}, Recoverable: true}); err != nil {
 		return "", 0, err
 	}
-	return id, runID, tx.Commit()
+	return id, runID, s.workflowStore.CommitQueuedJob(tx)
 }
 
 type asrTranscriptionResponse struct {
@@ -427,7 +431,7 @@ func (s *Server) acceptASRTranscription(w http.ResponseWriter, r *http.Request) 
 		if writeLibraryStorageError(w, err) {
 			return
 		}
-		slog.Warn("speech transcription publication failed", "transcription", id, "work_id", workID, "error", err)
+		logRequestFailure(w, slog.LevelWarn, "speech transcription publication failed", http.StatusInternalServerError, err, "transcription", id, "work_id", workID)
 		writeAPIError(w, 500, "asr_publish_failed", "The transcription is kept; publication did not finish. Accept it again to retry.", true)
 		return
 	}

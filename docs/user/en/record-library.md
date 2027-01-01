@@ -15,8 +15,8 @@ marker that names this root; scanning only starts after that explicit
 initialization. Another disk mounted at `/record`, even one initialized for
 Record elsewhere, shows Record as offline and leaves this library as it was.
 Choosing **Start a new catalog** for that disk, after a confirmation, makes it
-the Record root and starts the library afresh: the earlier disk's folders and
-watched positions are forgotten.
+the Record root and starts the library afresh: the earlier disk's folders,
+watched positions, and favorites are forgotten.
 When the directory is there but its `.kikoto-record` marker is gone, Record keeps its
 library: everyone can still browse and play it, a scan adds new files without
 marking any missing, and files cannot be deleted. Under **Record** in
@@ -48,47 +48,87 @@ record/
 
 ## Browsing
 
-Record shows one folder at a time. The path bar at the top names the folder and
-leads back to any folder that contains it, with **Continue watching** and
-**Refresh** at the right end. The
-address keeps the open folder, so browser Back, Forward, and reload return to
-the same place; Backspace also steps up one folder.
+Record shows one folder at a time. On a wide screen, the path bar at the top
+stays on one line: the Record icon leads back to the root, and the three
+folders nearest above the open one lead back to themselves; the folders
+between fold into **…**, which lists them, and a name too long for the line is
+shortened. Under the path bar, the open folder's name shows in full, on as many
+lines as it needs, with [**Details**](#details) beside it.
+
+On a phone, the header names the open folder and stays in view while you
+scroll. Select the name to list the folders above it, each of which opens, with
+**Details** at the end; long names show in full there. The row under the header
+goes up one folder.
+
+The address keeps the open folder, so browser Back, Forward, and reload return
+to the same place; Backspace also steps up one folder.
 
 Items are ordered naturally by name: subfolders first, then videos, then
 photos, then the folder's other files. Group headings appear when a folder
-holds more than one kind of item.
-Subfolders appear as square tiles that show their poster, their backdrop when
-they have no poster, or a folder icon when they have neither; videos as wide
-tiles with a frame from the video, their length, and a bar for how much you
-have watched; photos as square thumbnails. Beside a video's name, **Play as
-audio** plays its sound in the global audio player from where you stopped, with
-the folder's other videos queued after it as sound. Thumbnails are made the first time a
+holds more than one kind of item or a [favorite](#favorites). Subfolders appear
+as wide tiles, two to a row on a phone, that show their backdrop, their poster
+when they have no backdrop, or a folder icon when they have neither. Once you
+have started anything in a folder, including in the folders inside it, a bar
+along the foot of its tile shows its videos and audio files in three parts:
+those you played to the end, those you stopped part way through, and those you
+have not played; hovering it gives the counts. Videos appear as wide tiles with
+a frame from the video, their length, and a bar for how much you have watched;
+photos as square thumbnails, three to a row on a phone. **Play as audio**,
+beside a video's name or, on a phone, in its **More actions** menu, plays its
+sound in the global audio player from where you stopped, with the folder's
+other videos queued after it as sound. Thumbnails are made the first time a
 folder shows them, so a large folder can take a moment the first time. The
-folder's artwork images stay hidden.
+folder's artwork images stay hidden. A tile shows up to two lines of its name.
 
-**Files** lists everything else in the folder, one row each with its type and
-size: audio files with their length and a bar for how much you have heard,
-subtitles, metadata, and any other file. An audio file that carries cover art
-shows it in its row. Selecting an audio file plays it, as described in
+**List view**, at the top right, shows subfolders, videos, and
+photos as rows instead: a small picture, then the name on up to three lines
+over the number of items in a folder, a video's length, type, and size, or a
+photo's type, picture size, and file size. A phone shows one column and a wide
+screen several. **Play as audio** is in a video's **More actions** menu there.
+**Grid view**, in the same place, brings the tiles back, and the device
+remembers the choice.
+
+**Files** lists everything else in the folder, one row each with its name on up
+to three lines, its type, and its size: audio files with their length and a bar
+for how much you have heard, subtitles, metadata, and any other file. An audio
+file that carries cover art shows it in its row, and on a phone each audio file
+carries a play icon. Selecting an audio file plays it, as described in
 [Listening to audio](#listening-to-audio).
 
-From any folder, **Continue watching** opens a list of the videos and audio files
-you stopped part way through, most recent first, with the folder each one is in. Selecting
-one plays it from where you stopped. A video opens over its folder, and closing
-the player returns to the folder where you opened it; an audio file opens its
-folder and plays in the global audio player.
+**Continue watching**, at the top right, opens a list of the videos and audio
+files you stopped part way through, most recent first, with the folder each one
+is in. On a phone, Record's first page shows them itself, as a row of tiles
+that scrolls sideways, while there are any. Selecting one plays it from where
+you stopped. A video opens over its folder, and closing the player returns to
+the folder where you opened it; an audio file opens its folder and plays in the
+global audio player.
+
+## Favorites
+
+**Add favorite**, in the [**More actions** menu](#details) of a file or folder,
+marks it with a heart. The photo viewer and the video player each have a heart
+button for it. The open folder lists what you marked in
+it under **Favorites**, above its other groups. On a phone, its folders,
+videos, and photos share one row of tiles that scrolls sideways, in the list
+view too, with other files listed under it. Each favorite also stays in its
+usual place below, and playback keeps its order: a favorite plays among the
+folder's other files, ordered by name. **Remove favorite**, in the same places,
+takes the mark away.
+
+Favorites belong to your account, and each folder lists only its own; no page
+gathers those of every folder. A file or folder that is renamed or moved on
+disk loses its mark.
 
 ## Scanning and artwork
 
 A scan runs as the **Record scan** workflow: from its card on
-[Workflows](workflows.md#user-surfaces), from its trigger at startup or on a
-schedule, or with **Scan Record library** in the command palette (Ctrl+K or
-⌘K). Before the first scan, the empty Record page offers **Scan** too. Each
+[Workflows](workflows.md#user-surfaces), or from its trigger at startup or on
+a schedule. Before the first scan, the empty Record page offers **Scan** too. Each
 needs library write access, and a scan coalesces with one already queued or
-running. Hovering **Refresh** shows when the root was last scanned. While a
-scan runs, the status beside **Continue watching** shows whether it is queued,
+running. While a
+scan runs, the status at the top right of the page shows whether it is queued,
 running and how many files it has found, or finished; with access to
-Workflows, selecting it opens the run. **Refresh** lists the folder again.
+Workflows, selecting it opens the run.
 
 A scan indexes regular files by extension, skips links and Kikoto transaction
 directories, and keeps previous
@@ -120,27 +160,33 @@ extensions include `.jpg`, `.jpeg`, `.png`, `.webp`, and `.avif`.
 
 ## Watching videos and photos
 
-Select a video to open it in a full-screen player that fits the picture and
-its controls to the screen. It has the on-screen controls, touch gestures,
-Subtitles menu, and keyboard shortcuts of
-[a work's video player](work-detail.md#current-behavior); on a
-computer, the keyboard button at the top lists the shortcuts. On a phone,
-the video switches to fullscreen when it starts, and a video wider than it is
-tall turns the screen to landscape until fullscreen ends; on iPhone and iPad,
-**Full screen** opens the system player. When you stopped part way through, Kikoto asks
-whether to continue from that time or start over. A video your browser cannot
+Select a video to open it in a full-screen player with the layout, on-screen
+controls, touch gestures, menus, and keyboard shortcuts of [a work's video
+player](work-detail.md#current-behavior). When you stopped part way through,
+the video continues from that time. A line at the bottom of the player says so
+for a few seconds, with **Start over** beside it. A video your browser cannot
 play as it is, such as an MPEG-TS (`.ts`) recording or HEVC on a browser
 without it, plays the way the Library's videos do: the server repackages it
 without re-encoding when the browser decodes its picture, and converts it
 otherwise. A `.vtt` or `.srt` file with the same name as the video shows as
-its subtitles; `.srt` files must be UTF-8. Text subtitles inside the video
-are offered too. The previous and next buttons step through the folder's
-videos, and Back or Esc closes the player.
+its subtitles; `.srt` files must be UTF-8. Text subtitles inside the video are
+offered too.
 
-At the top right of the video player, **Play as audio** closes the player and
-continues the video's sound in the global audio player from the same moment,
-with the folder's other videos queued after it as sound. **More actions** beside it
-holds **Delete**.
+**Play as audio** closes the player and continues the video's sound in the
+global audio player from the same moment, with the folder's other videos queued
+after it as sound. The heart beside it marks the video as a
+[favorite](#favorites). **More actions**, at the top right, holds
+[**Details**](#details) and **Delete**.
+
+On Android and on iPhone or iPad, **Background playback** in the player's
+**Settings** is on unless you turn it off, and the choice is kept for your
+account on this device. While it is on, turning the screen off or switching
+to another app continues the video's sound in the global audio player from
+the same moment, with the folder's other videos queued after it; coming back
+to Kikoto continues the video from where the sound reached, and the global
+audio player gets back the queue it had before, paused where it was. If the
+sound has moved on to another video by then, it keeps playing there. While it
+is off, the video pauses.
 
 The position is saved per account about every ten seconds, on pause, at the
 end, and when the player closes. A video
@@ -162,25 +208,40 @@ stopped, with the folder's other audio files queued in order. The player shows
 the file's own cover art, or no picture when the file has none, and names the
 folder under the title; double-clicking the cover, or double-tapping it on a
 phone, opens that folder. A file your browser cannot play as it is, such as
-`.wma`, is converted, and [compatibility playback](playback.md#current-behavior)
-works as it does for Library audio. The position is saved as it is for videos.
+`.wma`, is converted, and the [playback modes](playback.md#current-behavior)
+work as they do for Library audio. The position is saved as it is for videos.
 Record audio has no lyrics, does not count toward listening history, and stays
 out of the queue the player restores after a reload.
+
+## Details
+
+Every file and folder has a **More actions** menu: at the top right of the
+video player, at the top of the photo viewer, at the end of each row under
+**Files** and in the list view, and beside the name of each video and folder
+tile. On a phone it rises from the bottom of the screen and names the file or
+folder at its top, on up to three lines, with a video's length and size. Its
+**Details** shows the whole name and the path inside the record root, each with
+a copy button, and what Record knows about the item: a file's type, size,
+length, picture size, and subtitle file, or how many subfolders and files a
+folder holds. Photos have no menu in the grid view, except under **Favorites**
+on a phone; open one to reach it.
+
+The video player and the photo viewer shorten a long name; select it to show
+the whole name, and again to fold it back.
 
 ## Deleting files and folders
 
 An account with file management access (`downloads:manage`) can delete Record
-files and folders. **Delete** is in a **More actions** menu: at the top right
-of the video player, at the top of the photo viewer, at the end of each row under
-**Files**, and beside the name of each video and folder tile. A review names the file or
-folder by its path inside the record root and lists what goes and what stays;
-**Continue**, then **Move to trash**, deletes it. After a file is deleted, the
-viewer moves on to the next video or photo, or closes when there is none.
+files and folders. **Delete** is in the [**More actions** menu](#details), under
+**Details**. A dialog names the file or folder by its path inside the record
+root; select **I understand that everyone's progress on it is lost**, then
+**Move to trash**, to delete it. After a file is deleted, the viewer moves on to
+the next video or photo, or closes when there is none.
 
 Deleting moves the file or folder into `.kikoto-trash/records` in the record
 root, under a folder named for the time and the item, with its folders inside
 the root kept. A folder goes with everything in it, including files Record
-does not list. The progress of every account, the thumbnails, and the playback
+does not list. The progress and favorites of every account, the thumbnails, and the playback
 cache of the files removed go too, and those files leave the global audio
 player's queue. Files beside a deleted file, such as its subtitles, stay.
 Kikoto never empties the trash: to restore a file or folder, move it back and

@@ -4,31 +4,22 @@ import { useTranslation } from "react-i18next";
 
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogFooter, DialogHeader } from "@/components/ui/dialog";
-import {
-  WorkCardActionButton,
-  WorkCardDLsiteAction,
-  WorkCardFooter,
-  WorkCardListButton,
-  WorkCardQuickMarkButton,
-  WorkCardSelection,
-  WorkCardShell,
-  dlsiteTagBadges,
-  userTagBadges,
-  type WorkCardViewModel,
-} from "@/components/work-card/WorkCardShell";
+import { WorkCardActionButton, WorkCardDLsiteAction, WorkCardFooter } from "@/components/work-card/WorkCardActions";
+import { WorkCardListButton } from "@/components/work-card/WorkCardListButton";
+import { WorkCardSelection } from "@/components/work-card/WorkCardMedia";
+import { dlsiteTagBadges, userTagBadges, type WorkCardViewModel } from "@/components/work-card/workCardModel";
+import { WorkCardQuickMarkButton } from "@/components/work-card/WorkCardQuickMark";
+import { WorkCardShell } from "@/components/work-card/WorkCardShell";
 import { CompactWorkCardShell, type CompactWorkCardLayout } from "@/components/work-card/CompactWorkCard";
-import { circleSourceBadges } from "@/components/work-card/sourceBadges";
+import { circleSourceBadges, remoteSourceConclusionBadge } from "@/components/work-card/sourceBadges";
+import i18n from "@/i18n";
 import type { CircleCatalogWork, ListeningStatus } from "@/lib/api";
 import { hasPlaybackHistory } from "@/lib/playbackHistory";
-import { openWorkDetail, type WorkDetailIntent } from "@/app/workDetailNavigation";
+import { normalizeListeningStatus } from "@/lib/listeningStatus";
+import { openWorkDetail, workDetailRoute, type WorkDetailIntent } from "@/lib/workDetailNavigation";
 import { currentCircleReturnPath, openCircleRoute } from "@/lib/circleNavigationState";
 import { openLibraryTagSearch } from "@/lib/libraryTagSearch";
-import {
-  normalizeListeningStatus,
-  preferredDirectoryTarget,
-  circleWorkRemoteTarget,
-  dlsiteWorkURL,
-} from "@/pages/circle/circleWorkModel";
+import { preferredDirectoryTarget, circleWorkRemoteTarget, dlsiteWorkURL } from "@/pages/circle/circleWorkModel";
 
 export function CatalogWorkCard({
   work,
@@ -85,6 +76,7 @@ export function CatalogWorkCard({
         ) : undefined
       }
       canOpen={Boolean(directoryTarget)}
+      href={directoryTarget && workDetailRoute(directoryTarget)}
       onOpen={openTarget}
       onCircleOpen={(externalId) => openCircleRoute(externalId)}
       onSeriesOpen={work.series ? onSeriesOpen : undefined}
@@ -176,10 +168,18 @@ export function CatalogDeleteConfirmModal({
 }
 
 function catalogWorkCardView(work: CircleCatalogWork, t: TFunction): WorkCardViewModel {
-  const sourceBadges = circleSourceBadges({ local: work.local, remote: work.remote, sourceTags: work.sourceTags });
+  const availableBadges = circleSourceBadges({ local: work.local, sourceTags: work.sourceTags });
+  const conclusion = availableBadges.length > 0 ? null : remoteSourceConclusionBadge(work.sourceTags);
+  const sourceBadges = conclusion ? [conclusion] : availableBadges;
   const statusBadges = [
     ...(work.catalogStatus !== "imported"
-      ? [{ key: `catalog:${work.catalogStatus}`, label: work.catalogStatus, variant: "outline" as const }]
+      ? [
+          {
+            key: `catalog:${work.catalogStatus}`,
+            label: t(`creatorBrowse.catalogStatus.${work.catalogStatus}`, { defaultValue: work.catalogStatus }),
+            variant: "outline" as const,
+          },
+        ]
       : []),
     ...(!work.dlsiteAvailable
       ? [{ key: "dlsite:missing", label: t("workCard.dlsiteMissing"), variant: "warning" as const }]
@@ -212,5 +212,9 @@ function catalogWorkCardView(work: CircleCatalogWork, t: TFunction): WorkCardVie
 }
 
 function openWorkDirectoryRoute(target: WorkDetailIntent, work: CircleCatalogWork) {
-  openWorkDetail(target, { returnTo: currentCircleReturnPath(), returnLabel: "Back to circle", workPreview: work });
+  openWorkDetail(target, {
+    returnTo: currentCircleReturnPath(),
+    returnLabel: i18n.t("returnTo.circle"),
+    workPreview: work,
+  });
 }

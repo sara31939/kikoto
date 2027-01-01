@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/yexca/kikoto/backend/internal/ranking"
 	"github.com/yexca/kikoto/backend/internal/sqlutil"
 )
 
@@ -59,7 +60,7 @@ type systemWorkflowSpec struct {
 
 var systemWorkflowSpecs = []systemWorkflowSpec{
 	{
-		Code:        "availability_watch",
+		Code:        availabilityWatchWorkflowCode,
 		Name:        availabilityWatchDisplayName,
 		Description: availabilityWatchDescription,
 		Nodes:       availabilityWatchNodes(),
@@ -70,8 +71,8 @@ var systemWorkflowSpecs = []systemWorkflowSpec{
 		Description: creatorSubscriptionDescription,
 		Nodes:       creatorSubscriptionNodes(),
 	},
-	rankingWorkflowSpec(dlsiteRankingWorkflowCode),
-	rankingWorkflowSpec(remoteRankingWorkflowCode),
+	systemWorkflowSpec(ranking.WorkflowSpecFor(ranking.DLsiteWorkflowCode)),
+	systemWorkflowSpec(ranking.WorkflowSpecFor(ranking.RemoteWorkflowCode)),
 	shownWorksWorkflowSpec(shownWorksMetadataSyncWorkflowCode),
 	shownWorksWorkflowSpec(shownWorksSourceCheckWorkflowCode),
 	recordScanWorkflowSpec(),
@@ -351,11 +352,11 @@ func (s *Server) loadWorkflowTriggerUpdateContext(ctx context.Context, actor cur
 }
 
 func (s *Server) prepareWorkflowTriggerUpdate(ctx context.Context, actor currentUser, id int64, current workflowTriggerRecord, currentDefinition workflowDefinitionRecord, payload workflowTriggerPayload) (workflowTriggerRecord, preparedWorkflowTrigger, bool, error) {
-	if currentDefinition.Code == creatorSubscriptionWorkflowCode {
-		return workflowTriggerRecord{}, preparedWorkflowTrigger{}, false, workflowTriggerUpdateHTTPErrorf(http.StatusConflict, "the subscription refresh schedule is configured on the Subscriptions page")
+	if hasDiscoverSchedule(currentDefinition.Code) {
+		return workflowTriggerRecord{}, preparedWorkflowTrigger{}, false, workflowTriggerUpdateHTTPErrorf(http.StatusConflict, "this schedule is configured in the Discover settings")
 	}
-	if isRankingWorkflowCode(currentDefinition.Code) {
-		return workflowTriggerRecord{}, preparedWorkflowTrigger{}, false, workflowTriggerUpdateHTTPErrorf(http.StatusConflict, "ranking pulls are scheduled in the Rankings settings of the Subscriptions page")
+	if ranking.IsWorkflowCode(currentDefinition.Code) {
+		return workflowTriggerRecord{}, preparedWorkflowTrigger{}, false, workflowTriggerUpdateHTTPErrorf(http.StatusConflict, "ranking pulls are scheduled in the Discover settings")
 	}
 	if current.TriggerType == "filesystem_event" && !isFixedFilesystemTriggerUpdate(currentDefinition, current, payload) {
 		return workflowTriggerRecord{}, preparedWorkflowTrigger{}, false, workflowTriggerUpdateHTTPErrorf(http.StatusConflict, "the local library filesystem trigger only supports pause and scan-mode changes")
@@ -496,11 +497,11 @@ func (s *Server) deleteWorkflowTrigger(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, http.StatusConflict, "conflict", "the local library filesystem trigger cannot be deleted", false)
 		return
 	}
-	if definition.Code == creatorSubscriptionWorkflowCode {
-		writeAPIError(w, http.StatusConflict, "conflict", "the subscription refresh schedule cannot be deleted", false)
+	if hasDiscoverSchedule(definition.Code) {
+		writeAPIError(w, http.StatusConflict, "conflict", "a schedule of the Discover settings cannot be deleted", false)
 		return
 	}
-	if isRankingWorkflowCode(definition.Code) {
+	if ranking.IsWorkflowCode(definition.Code) {
 		writeAPIError(w, http.StatusConflict, "conflict", "the ranking pull schedule cannot be deleted", false)
 		return
 	}

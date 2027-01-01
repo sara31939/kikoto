@@ -7,15 +7,18 @@ import (
 	"errors"
 	"log/slog"
 	"net"
-	"net/http"
 	"runtime/debug"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/yexca/kikoto/backend/internal/dlsite"
+	"github.com/yexca/kikoto/backend/internal/kikoeru"
 	"github.com/yexca/kikoto/backend/internal/metasync"
+	"github.com/yexca/kikoto/backend/internal/openlist"
+	"github.com/yexca/kikoto/backend/internal/panicguard"
+	"github.com/yexca/kikoto/backend/internal/runfailure"
+	"github.com/yexca/kikoto/backend/internal/sqlutil"
 	"github.com/yexca/kikoto/backend/internal/workflow"
 )
 
@@ -34,6 +37,13 @@ type workflowJobRecord struct {
 	ResourceKey    string
 }
 
+// lease is the claim the executor holds on the job.
+func (job workflowJobRecord) lease() workflow.JobLease {
+	return workflow.JobLease{JobID: job.ID, RunID: job.RunID, NodeRunID: job.NodeRunID, LockedBy: job.LockedBy}
+}
+
+// StartJobRunner runs the background workers until ctx ends. A worker that
+// panics starts again, so one defect does not stop the queue.
 func (s *Server) StartJobRunner(ctx context.Context) {
 	if s.cfg.IsDemo() {
 		return
@@ -52,142 +62,90 @@ func (s *Server) StartJobRunner(ctx context.Context) {
 	}()
 
 	var workers sync.WaitGroup
-	workers.Add(4)
-	go func() {
-		defer workers.Done()
-		s.runLocalMediaProbeWorker(ctx)
-	}()
-	go func() {
-		defer workers.Done()
-		s.runWorkflowCoordinator(ctx)
-	}()
-	go func() {
-		defer workers.Done()
-		s.runFilesystemTriggerCoordinator(ctx)
-	}()
-	go func() {
-		defer workers.Done()
-		s.runMetadataTagQueueWorker(ctx)
-	}()
-	workers.Add(1)
-	go func() {
-		defer workers.Done()
-		s.runWorkflowJobWorker(ctx)
-	}()
+	loops := []func(context.Context){
+		s.runLocalMediaProbeWorker, s.runWorkflowCoordinator, s.runFilesystemTriggerCoordinator,
+		s.runMetadataTagQueueWorker, s.runDLTreeSyncWorker,
+	}
+	for range workflowJobCapacity {
+		loops = append(loops, s.runWorkflowJobWorker)
+	}
+	for _, worker := range loops {
+		workers.Go(func() { panicguard.Loop(ctx, panicguard.TaskName(worker), worker) })
+	}
+	workers.Go(func() {
+		defer panicguard.Recover("openlist index startup", nil)
+		s.runOpenListIndexStartup(ctx)
+	})
 	workers.Wait()
 }
 
-func (s *Server) runWorkflowCoordinator(ctx context.Context) {
-	ticker := time.NewTicker(2 * time.Second)
-	defer ticker.Stop()
-	stagingCleanupTicker := time.NewTicker(remoteFetchStagingCleanupPeriod)
-	defer stagingCleanupTicker.Stop()
-	followUpRetryTicker := time.NewTicker(remoteFetchFollowUpRetryPeriod)
-	defer followUpRetryTicker.Stop()
-	databaseCleanupTimer := time.NewTimer(databaseAutoCleanupInitialDelay)
-	defer databaseCleanupTimer.Stop()
-	databaseBackupTimer := time.NewTimer(databaseBackupCheckInitialDelay)
-	defer databaseBackupTimer.Stop()
-	for {
-		if s.layoutMigrationActive.Load() {
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
-				continue
-			}
-		}
-		if err := s.dispatchDueScheduledWorkflowTrigger(ctx); err != nil && !errors.Is(err, context.Canceled) {
-			slog.Error("dispatch scheduled custom workflow", "error", err)
-		}
-		s.settleOrphanedWorkflowJobs(ctx)
-		s.reconcileInterruptedRankingSchedulesBestEffort(ctx)
-		if _, err := s.backfillSnapshotCardSummaries(ctx, snapshotCardSummaryBackfillBatch); err != nil && !errors.Is(err, context.Canceled) {
-			slog.Error("backfill snapshot card summaries", "error", err)
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-		case <-stagingCleanupTicker.C:
-			if _, err := s.cleanupExpiredRemoteFetchStaging(ctx, time.Now()); err != nil && !errors.Is(err, context.Canceled) {
-				slog.Error("clean expired remote Fetch staging", "error", err)
-			}
-		case <-followUpRetryTicker.C:
-			s.retryRemoteFetchFollowUps(ctx)
-		case <-databaseCleanupTimer.C:
-			s.runAutomaticDatabaseCleanup(ctx)
-			databaseCleanupTimer.Reset(databaseAutoCleanupPeriod)
-		case <-databaseBackupTimer.C:
-			s.queueDueDatabaseBackup(ctx, time.Now())
-			databaseBackupTimer.Reset(databaseBackupCheckPeriod)
-		}
-	}
-}
-
-// settleOrphanedWorkflowJobs settles running jobs whose lease no executor in
-// this process holds, such as a job whose executor exited and whose own
-// settlement write failed. Jobs with a live executor are never touched,
-// however long their heartbeat has been delayed.
-func (s *Server) settleOrphanedWorkflowJobs(ctx context.Context) {
-	result, err := s.workflowStore.SettleOrphans(ctx, workflow.OrphanSweep{
-		Reason: "executor no longer holds the lease", LiveLeases: s.workflowLeases.live, CanViewAll: true,
-	})
-	if err != nil {
-		// A job that settled while the sweep read it makes the sweep's write
-		// conflict with its snapshot; the next tick sees the settled state.
-		if !errors.Is(err, context.Canceled) && !isDatabaseBusyError(err) {
-			slog.Error("settle orphaned workflow jobs", "error", err)
-		}
-		return
-	}
-	if result.Changed() > 0 {
-		slog.Warn("settled orphaned workflow jobs", "requeued", result.Requeued, "failed", result.Failed)
-	}
-}
+// workflowJobPollInterval is how often an idle job worker looks for a due job
+// without being woken, such as one whose retry delay has passed.
+const workflowJobPollInterval = 2 * time.Second
 
 func (s *Server) runWorkflowJobWorker(ctx context.Context) {
-	ticker := time.NewTicker(2 * time.Second)
+	ticker := time.NewTicker(workflowJobPollInterval)
 	defer ticker.Stop()
+	s.runQueuedWorkflowJobs(ctx, ticker.C)
+}
+
+// runQueuedWorkflowJobs runs queued jobs one after another until ctx ends.
+// After a job it looks for the next one at once, which may be a job the
+// finished one held back; with none to claim, or after a failed claim, it
+// waits for a wake or the next poll.
+func (s *Server) runQueuedWorkflowJobs(ctx context.Context, poll <-chan time.Time) {
 	for {
-		if err := s.runNextQueuedWorkflowJob(ctx); err != nil && !errors.Is(err, context.Canceled) {
+		claimed, err := s.runQueuedWorkflowJob(ctx)
+		if err != nil && !errors.Is(err, context.Canceled) {
 			slog.Error("run queued workflow job", "error", err)
+		}
+		if claimed && ctx.Err() == nil {
+			continue
 		}
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
+		case <-poll:
+		case <-s.workflowStore.JobWake():
 		}
 	}
 }
 
-func (s *Server) runNextQueuedWorkflowJob(ctx context.Context) error {
+// runQueuedWorkflowJob claims the next queued job the running jobs admit and
+// runs it to its settlement. It reports whether it claimed one.
+func (s *Server) runQueuedWorkflowJob(ctx context.Context) (bool, error) {
 	if s.cfg.IsDemo() {
-		return nil
+		return false, nil
 	}
-	s.layoutMigrationMu.Lock()
-	if s.layoutMigrationActive.Load() && !s.layoutMigrationScan.Load() {
-		s.layoutMigrationMu.Unlock()
-		return nil
-	}
-	lease := s.workflowLeases.reserve()
-	defer s.workflowLeases.release(lease)
+	var lease string
+	defer func() { s.workflowLeases.release(lease) }()
 	var job workflowJobRecord
 	var ok bool
-	err := withDatabaseBusyRetry(ctx, func() error {
-		var err error
-		job, ok, err = s.claimNextQueuedWorkflowJob(ctx, lease)
-		return err
-	})
-	s.layoutMigrationMu.Unlock()
-	if err != nil || !ok {
-		return err
+	claim := func() error {
+		// Deferred, so a claim that panics does not leave the restarted worker
+		// waiting for the mutex.
+		s.layoutMigrationMu.Lock()
+		defer s.layoutMigrationMu.Unlock()
+		if s.layoutMigrationActive.Load() && !s.layoutMigrationScan.Load() {
+			return nil
+		}
+		lease = s.workflowLeases.reserve()
+		return withDatabaseBusyRetry(ctx, func() error {
+			var err error
+			job, ok, err = s.claimNextQueuedWorkflowJob(ctx, lease)
+			return err
+		})
+	}
+	if err := claim(); err != nil || !ok {
+		return false, err
 	}
 	jobCtx, stopHeartbeat := s.startWorkflowJobHeartbeat(ctx, job)
 	defer stopHeartbeat()
 	s.workflowLeases.activate(lease, job.RunID, job.ID, stopHeartbeat)
-	runErr := s.executeClaimedWorkflowJobWithResources(jobCtx, job)
-	return s.handleWorkflowJobResult(ctx, jobCtx, job, runErr)
+	// Nobody waits on a queued job's writes, so they yield the writer to
+	// requests and other background writes; its settlement keeps the default.
+	runErr := s.executeClaimedWorkflowJobWithResources(sqlutil.WithWritePriority(jobCtx, sqlutil.WritePriorityBackground), job)
+	return true, s.handleWorkflowJobResult(ctx, jobCtx, job, runErr)
 }
 
 // executeClaimedWorkflowJobWithResources runs a job that changes library
@@ -217,9 +175,8 @@ func (s *Server) settleJobCancelledWhileWaitingForLibrary(ctx context.Context, j
 	if cancelled, err := s.mediaCleanupRunCancelled(ctx, job.RunID); err != nil || !cancelled {
 		return
 	}
-	if job.WorkerType == workFolderEditWorkerType {
-		// A settlement that does not start here runs at the next start.
-		s.Go(func(ctx context.Context) { s.settleCancelledWorkFolderEdit(ctx, job.RunID) })
+	if after := s.workflowJobTypes()[job.WorkerType].AfterCancel; after != nil {
+		after(ctx, job.RunID, false)
 		return
 	}
 	logWorkflowWriteError(ctx, "restore cleanup folders", job, s.restoreMediaCleanupFolders(ctx, job.RunID))
@@ -241,53 +198,19 @@ func (s *Server) executeClaimedWorkflowJob(ctx context.Context, job workflowJobR
 		}
 	}()
 	ctx = metasync.WithWorkflowRun(ctx, job.RunID)
-	executors := map[string]func(context.Context, workflowJobRecord) error{
-		"llm_translation":             s.stopLLMTranslationJob,
-		aiTranslationWorkerType:       s.executeAITranslationJob,
-		asrWorkerType:                 s.executeASRTranscriptionJob,
-		"remote_source_track":         s.executeRemoteWorkTrackJob,
-		"remote_bulk_action":          s.executeRemoteBulkActionJob,
-		"remote_work_fetch":           s.executeRemoteWorkFetchJob,
-		"remote_media_cache":          s.executeRemoteMediaCacheJob,
-		"local_library_scan":          s.executeLocalScanJob,
-		recordScanWorkerType:          s.executeRecordScanJob,
-		recordProbeWorkerType:         s.executeRecordProbeJob,
-		localMediaIndexWorkerType:     s.executeLocalMediaIndexJob,
-		sourcePresenceCheckWorkerType: s.executeSourcePresenceCheckJob,
-		"metadata_sync":               s.executeDLsiteMetadataSyncJob,
-		"metadata_family_sync":        s.executeWorkMetadataSyncJob,
-		genreNameWorkerType:           s.executeGenreNameLearningJob,
-		"media_cache_limit_cleanup":   s.executeMediaCacheLimitCleanupJob,
-		"media_cache_cleanup":         s.executeMediaCacheCleanupJob,
-		"local_media_delete":          s.executeLocalMediaDeleteJob,
-		"local_location_cleanup":      s.executeLocalLocationCleanupJob,
-		"media_location_cleanup":      s.executeMediaLocationCleanupJob,
-		workFolderEditWorkerType:      s.executeWorkFolderEditJob,
-		"cache_orphan_cleanup":        s.executeCacheOrphanCleanupJob,
-		"unlinked_work_source_check":  s.executeUnlinkedWorkSourceCheckJob,
-		"custom_workflow":             s.executeWorkflowGraphJob,
-		"availability_watch":          s.executeAvailabilityWatchJob,
-		creatorSubscriptionWorkerType: s.executeCreatorSubscriptionRefreshJob,
-		rankingPullWorkerType:         s.executeRankingPullJob,
-		"shown_works_metadata_sync":   s.executeShownWorksMetadataSyncJob,
-		"shown_works_source_check":    s.executeShownWorksSourceCheckJob,
-		databaseOptimizeWorkerType:    s.executeDatabaseOptimizeJob,
-		databaseBackupWorkerType:      s.executeDatabaseBackupJob,
-	}
-	executor := executors[job.WorkerType]
-	if executor != nil {
-		return executor(ctx, job)
+	if run := s.workflowJobTypes()[job.WorkerType].Run; run != nil {
+		return run(ctx, job)
 	}
 	message := "unsupported workflow job type: " + job.WorkerType
-	if err := s.failClaimedWorkflowJob(ctx, job, message); err != nil {
+	if err := s.failClaimedWorkflowJob(ctx, job, message, workflow.FailureInternalError); err != nil {
 		return err
 	}
 	return errors.New(message)
 }
 
 func (s *Server) handleWorkflowJobResult(ctx context.Context, jobCtx context.Context, job workflowJobRecord, runErr error) error {
-	if job.WorkerType == rankingPullWorkerType {
-		defer s.reconcileInterruptedRankingSchedulesBestEffort(ctx)
+	if after := s.workflowJobTypes()[job.WorkerType].AfterAttempt; after != nil {
+		defer after(ctx)
 	}
 	if shutdownInterrupted(jobCtx) && s.releaseShutdownInterruptedJob(ctx, job) {
 		return nil
@@ -315,7 +238,7 @@ func (s *Server) handleWorkflowJobResult(ctx context.Context, jobCtx context.Con
 	if s.settleUnfinishedWorkflowJob(settleCtx, jobCtx, job, runErr) && runErr == nil {
 		runErr = errWorkflowJobResultMissing
 	}
-	s.notifyWorkflowJobCompletion(settleCtx, job, runErr)
+	s.afterWorkflowJobEnd(settleCtx, job, runErr)
 	if runErr != nil {
 		var runStatus string
 		if statusErr := s.db.QueryRowContext(context.WithoutCancel(ctx), "SELECT status FROM workflow_run WHERE id = ?", job.RunID).Scan(&runStatus); statusErr == nil && runStatus == "cancelled" {
@@ -325,37 +248,11 @@ func (s *Server) handleWorkflowJobResult(ctx context.Context, jobCtx context.Con
 	return runErr
 }
 
-func (s *Server) notifyWorkflowJobCompletion(ctx context.Context, job workflowJobRecord, runErr error) {
-	status := "succeeded"
-	if runErr != nil {
-		status = "failed"
-	}
-	switch job.WorkerType {
-	case "metadata_sync", "metadata_family_sync", "custom_workflow", shownWorksMetadataSyncWorkflowCode:
-		// A sync may have learned new genre ids; learn their preferred-language
-		// names in the background without delaying this job's settlement.
-		s.queueGenreNameLearning(ctx, "metadata_sync")
-	case "remote_work_fetch":
-		var payload remoteWorkFetchJobPayload
-		if err := decodeWorkflowJobPayload(job.PayloadJSON, &payload); err == nil {
-			if err := s.createRemoteFetchNotification(ctx, job.RunID, status, payload); err != nil {
-				slog.Error("create remote fetch notification", "run_id", job.RunID, "error", err)
-			}
-		}
-	case "remote_source_track":
-		var payload remoteWorkTrackJobPayload
-		if err := decodeWorkflowJobPayload(job.PayloadJSON, &payload); err == nil {
-			if err := s.createRemoteTrackNotification(ctx, job.RunID, status, payload); err != nil {
-				slog.Error("create remote track notification", "run_id", job.RunID, "error", err)
-			}
-		}
-	}
-}
-
 var (
 	errWorkflowJobQueued        = errors.New("workflow job is queued")
-	errWorkflowJobPanicked      = errors.New("workflow job stopped unexpectedly")
-	errWorkflowJobResultMissing = errors.New("workflow job ended without recording its result")
+	errWorkflowJobPanicked      = workflow.NewCodedFailure(workflow.FailureInternalError, "workflow job stopped unexpectedly")
+	errWorkflowJobLeaseLost     = errors.New("workflow job no longer holds its lease")
+	errWorkflowJobResultMissing = workflow.NewCodedFailure(workflow.FailureInternalError, "workflow job ended without recording its result")
 )
 
 const workflowJobSettleTimeout = 10 * time.Second
@@ -369,13 +266,13 @@ func (s *Server) settleUnfinishedWorkflowJob(ctx context.Context, jobCtx context
 	if shutdownInterrupted(jobCtx) || strings.TrimSpace(job.LockedBy) == "" {
 		return false
 	}
-	message := errWorkflowJobResultMissing.Error()
+	cause := errWorkflowJobResultMissing
 	if runErr != nil {
-		message = runErr.Error()
+		cause = runErr
 	}
 	settleCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), workflowJobSettleTimeout)
 	defer cancel()
-	settled, err := s.failLeasedWorkflowJob(settleCtx, job, message)
+	settled, err := s.failLeasedWorkflowJob(settleCtx, job, cause)
 	if err != nil {
 		slog.Error("settle unfinished workflow job", "run_id", job.RunID, "job_id", job.ID, "worker_type", job.WorkerType, "error", err)
 		return false
@@ -386,36 +283,44 @@ func (s *Server) settleUnfinishedWorkflowJob(ctx context.Context, jobCtx context
 	return settled
 }
 
-// Short synchronous API operations may execute only if they are at the head
-// of the same durable queue. Otherwise the background worker owns execution.
+// Short synchronous API operations may execute only if the executor would
+// start them now, with every free job worker claiming a job in queue order.
+// Otherwise the background worker owns execution.
 // An operation that changes library folders holds Server.mediaCleanupMu until
 // it is settled, like a claimed job; while another job, a Fetch publication, or
 // a custom work holds it, the operation stays queued for the background worker.
-func (s *Server) leaseInlineWorkflowJob(ctx context.Context, job workflowJobRecord) (context.Context, context.CancelFunc, error) {
+// Its caller queues the job without waking a worker, so no worker claims it
+// first; an operation that stays queued wakes one here. It returns the claimed
+// job, whose lease the operation records its result under.
+func (s *Server) leaseInlineWorkflowJob(ctx context.Context, jobID int64) (_ workflowJobRecord, _ context.Context, _ context.CancelFunc, err error) {
+	defer func() {
+		if err != nil {
+			s.workflowStore.WakeJobWorker()
+		}
+	}()
+	refuse := func(err error) (workflowJobRecord, context.Context, context.CancelFunc, error) {
+		return workflowJobRecord{}, ctx, func() {}, err
+	}
 	s.layoutMigrationMu.Lock()
 	defer s.layoutMigrationMu.Unlock()
 	if s.layoutMigrationActive.Load() {
-		return ctx, func() {}, errWorkflowJobQueued
+		return refuse(errWorkflowJobQueued)
 	}
-	var headID int64
-	var resourceKey, workerType string
-	err := s.db.QueryRowContext(ctx, `SELECT job.id, job.resource_key, job.worker_type FROM workflow_job AS job
-		INNER JOIN workflow_run AS run ON run.id = job.workflow_run_id
-		WHERE job.status = 'queued' AND run.status = 'queued'
-			AND (job.available_at IS NULL OR job.available_at <= CURRENT_TIMESTAMP)
-		ORDER BY job.priority DESC, job.created_at ASC, job.id ASC LIMIT 1`).Scan(&headID, &resourceKey, &workerType)
-	if errors.Is(err, sql.ErrNoRows) || (err == nil && headID != job.ID) {
-		return ctx, func() {}, errWorkflowJobQueued
-	}
+	s.workflowClaimMu.Lock()
+	defer s.workflowClaimMu.Unlock()
+	next, ok, err := s.startableWorkflowJobLocked(ctx, jobID)
 	if err != nil {
-		return ctx, func() {}, err
+		return refuse(err)
 	}
-	holdsLibrary := changesLibraryFolders(resourceKey, workerType)
+	if !ok {
+		return refuse(errWorkflowJobQueued)
+	}
+	holdsLibrary := changesLibraryFolders(next.ResourceKey, next.WorkerType)
 	if holdsLibrary && !s.mediaCleanupMu.TryLock() {
-		return ctx, func() {}, errWorkflowJobQueued
+		return refuse(errWorkflowJobQueued)
 	}
 	lease := s.workflowLeases.reserve()
-	claimed, ok, err := s.claimQueuedWorkflowJob(ctx, lease, job.ID)
+	job, ok, err := s.claimWorkflowJobLocked(ctx, lease, jobID)
 	if err != nil || !ok {
 		s.workflowLeases.release(lease)
 		if holdsLibrary {
@@ -424,12 +329,13 @@ func (s *Server) leaseInlineWorkflowJob(ctx context.Context, job workflowJobReco
 		if err == nil {
 			err = errWorkflowJobQueued
 		}
-		return ctx, func() {}, err
+		return refuse(err)
 	}
-	job = claimed
 	jobCtx, stop := s.startWorkflowJobHeartbeat(ctx, job)
 	s.workflowLeases.activate(lease, job.RunID, job.ID, stop)
-	return jobCtx, func() {
+	return job, jobCtx, func() {
+		// A queued job this one held back may start once it is settled.
+		defer s.workflowStore.WakeJobWorker()
 		if holdsLibrary {
 			defer s.mediaCleanupMu.Unlock()
 		}
@@ -453,9 +359,7 @@ func (s *Server) leaseInlineWorkflowJob(ctx context.Context, job workflowJobReco
 func (s *Server) releaseDisconnectedInlineJob(ctx context.Context, job workflowJobRecord) bool {
 	releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), workflowJobSettleTimeout)
 	defer cancel()
-	released, err := s.workflowStore.ReleaseDisconnectedJob(releaseCtx, workflow.JobLease{
-		JobID: job.ID, RunID: job.RunID, NodeRunID: job.NodeRunID, LockedBy: job.LockedBy,
-	})
+	released, err := s.workflowStore.ReleaseDisconnectedJob(releaseCtx, job.lease())
 	if err != nil {
 		slog.Error("requeue workflow job after its request ended", "run_id", job.RunID, "job_id", job.ID, "error", err)
 		return false
@@ -472,130 +376,19 @@ func (s *Server) cancelActiveWorkflowJob(runID int64) bool {
 	return s.workflowLeases.cancelRun(runID)
 }
 
-func (s *Server) claimNextQueuedWorkflowJob(ctx context.Context, runnerID string) (workflowJobRecord, bool, error) {
-	var candidateID int64
-	err := s.db.QueryRowContext(ctx, `
-		SELECT job.id
-		FROM workflow_job AS job
-		INNER JOIN workflow_run AS run ON run.id = job.workflow_run_id
-		WHERE job.status = 'queued'
-			AND run.status = 'queued'
-			AND (? = 0 OR (job.worker_type = 'local_library_scan' AND
-				job.workflow_run_id = (SELECT scan_run_id FROM library_layout_migration WHERE id = 1)))
-			AND (job.available_at IS NULL OR job.available_at <= CURRENT_TIMESTAMP)
-			AND NOT EXISTS (
-				SELECT 1 FROM workflow_job AS active
-				WHERE active.status = 'running'
-			)
-		ORDER BY job.priority DESC, job.created_at ASC, job.id ASC
-		LIMIT 1
-	`, s.layoutMigrationActive.Load()).Scan(&candidateID)
-	if errors.Is(err, sql.ErrNoRows) {
-		return workflowJobRecord{}, false, nil
-	}
-	if err != nil {
-		return workflowJobRecord{}, false, err
-	}
-	return s.claimQueuedWorkflowJob(ctx, runnerID, candidateID)
-}
-
-func (s *Server) claimQueuedWorkflowJob(ctx context.Context, runnerID string, candidateID int64) (workflowJobRecord, bool, error) {
-	tx, err := beginTxWithDatabaseBusyRetry(ctx, s.db)
-	if err != nil {
-		return workflowJobRecord{}, false, err
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	var job workflowJobRecord
-	err = tx.QueryRowContext(ctx, `
-		SELECT job.id, job.workflow_run_id, COALESCE(job.workflow_node_run_id, 0), job.worker_type, job.payload_json,
-			job.checkpoint_json, job.resume_count, job.retry_count, job.max_retries, job.priority, job.resource_key
-		FROM workflow_job AS job
-		INNER JOIN workflow_run AS run ON run.id = job.workflow_run_id
-		WHERE job.status = 'queued'
-			AND run.status = 'queued'
-			AND job.id = ?
-			AND (job.available_at IS NULL OR job.available_at <= CURRENT_TIMESTAMP)
-			AND NOT EXISTS (
-				SELECT 1 FROM workflow_job AS active
-				WHERE active.status = 'running'
-			)
-		`, candidateID).Scan(&job.ID, &job.RunID, &job.NodeRunID, &job.WorkerType, &job.PayloadJSON, &job.CheckpointJSON, &job.ResumeCount, &job.RetryCount, &job.MaxRetries, &job.Priority, &job.ResourceKey)
-	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return workflowJobRecord{}, false, tx.Commit()
-		}
-		return workflowJobRecord{}, false, err
-	}
-	result, err := tx.ExecContext(ctx, `
-		UPDATE workflow_job
-		SET status = 'running',
-			locked_by = ?,
-			locked_at = CURRENT_TIMESTAMP,
-			heartbeat_at = CURRENT_TIMESTAMP,
-			updated_at = CURRENT_TIMESTAMP
-		WHERE id = ?
-			AND status = 'queued'
-	`, runnerID, job.ID)
-	if err != nil {
-		return workflowJobRecord{}, false, err
-	}
-	rows, err := result.RowsAffected()
-	if err != nil {
-		return workflowJobRecord{}, false, err
-	}
-	if rows == 0 {
-		return workflowJobRecord{}, false, tx.Commit()
-	}
-	if _, err := tx.ExecContext(ctx, `
-		UPDATE workflow_run
-		SET status = 'running',
-			started_at = COALESCE(started_at, CURRENT_TIMESTAMP)
-		WHERE id = ?
-			AND status = 'queued'
-	`, job.RunID); err != nil {
-		return workflowJobRecord{}, false, err
-	}
-	if _, err := tx.ExecContext(ctx, `
-		UPDATE workflow_node_run
-		SET status = 'running',
-			started_at = COALESCE(started_at, CURRENT_TIMESTAMP)
-		WHERE id = ?
-			AND status = 'queued'
-	`, job.NodeRunID); err != nil {
-		return workflowJobRecord{}, false, err
-	}
-	if err := tx.Commit(); err != nil {
-		return workflowJobRecord{}, false, err
-	}
-	job.LockedBy = runnerID
-	return job, true, nil
-}
-
 func isRetryableWorkflowError(runErr error) bool {
 	var downloadErr remoteDownloadError
 	if errors.As(runErr, &downloadErr) {
 		return downloadErr.Retryable
 	}
-	if dlsite.IsRetryableHTTPError(runErr) || errors.Is(runErr, context.DeadlineExceeded) || errors.Is(runErr, errSourceRequestQueueFull) {
+	if dlsite.IsRetryableHTTPError(runErr) || kikoeru.IsTransient(runErr) || openlist.IsTransient(runErr) {
+		return true
+	}
+	if errors.Is(runErr, context.DeadlineExceeded) || errors.Is(runErr, errSourceRequestQueueFull) {
 		return true
 	}
 	var networkErr net.Error
-	if errors.As(runErr, &networkErr) {
-		return true
-	}
-	const marker = "remote source returned http "
-	message := strings.ToLower(runErr.Error())
-	index := strings.Index(message, marker)
-	if index < 0 {
-		return false
-	}
-	fields := strings.Fields(message[index+len(marker):])
-	if len(fields) == 0 {
-		return false
-	}
-	status, err := strconv.Atoi(fields[0])
-	return err == nil && (status == http.StatusTooManyRequests || status >= 500)
+	return errors.As(runErr, &networkErr)
 }
 
 // workflowRetryDelay grows linearly with the retry count and never schedules
@@ -626,15 +419,18 @@ func (s *Server) requeueWorkflowJob(ctx context.Context, job workflowJobRecord, 
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	if job.WorkerType == "remote_work_fetch" {
-		if err := prepareRemoteFetchRetry(ctx, tx, job, reason); err != nil {
+	if prepare := s.workflowJobTypes()[job.WorkerType].OnRequeueTx; prepare != nil {
+		if err := prepare(ctx, tx, job, reason); err != nil {
 			return err
 		}
 	}
 	if err := requeueWorkflowJobTx(ctx, tx, job, availableAt, reason, countRetry); err != nil {
 		return err
 	}
-	return tx.Commit()
+	if err := workflow.FollowRequeuedRun(ctx, tx, job.RunID); err != nil {
+		return err
+	}
+	return s.workflowStore.CommitQueuedJob(tx)
 }
 
 func prepareRemoteFetchRetry(ctx context.Context, tx *sql.Tx, job workflowJobRecord, reason string) error {
@@ -648,7 +444,7 @@ func prepareRemoteFetchRetry(ctx context.Context, tx *sql.Tx, job workflowJobRec
 		return err
 	}
 	if stagingCleanupRunning {
-		return errors.New("Fetch staging cleanup is in progress; retry after cleanup finishes")
+		return errors.New("fetch staging cleanup is in progress; retry after cleanup finishes")
 	}
 	if _, err := tx.ExecContext(ctx, `
 		UPDATE remote_fetch_manifest
@@ -758,40 +554,16 @@ func (s *Server) updateWorkflowJobCheckpoint(ctx context.Context, jobID int64, p
 	})
 }
 
-func (s *Server) failClaimedWorkflowJob(ctx context.Context, job workflowJobRecord, message string) error {
-	message = strings.TrimSpace(message)
-	if message == "" {
-		message = "workflow job failed"
-	}
-	tx, err := beginTxWithDatabaseBusyRetry(ctx, s.db)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
-	if _, err := tx.ExecContext(ctx, `
-		UPDATE workflow_job
-		SET status = 'failed',
-			error_message = ?,
-			locked_by = '',
-			locked_at = NULL,
-			heartbeat_at = NULL,
-			updated_at = CURRENT_TIMESTAMP
-		WHERE id = ?
-			AND status = 'running'
-			AND NOT EXISTS (SELECT 1 FROM workflow_run WHERE id = ? AND status = 'cancelled')
-	`, message, job.ID, job.RunID); err != nil {
-		return err
-	}
-	if err := failWorkflowRunTx(ctx, tx, job.RunID, message); err != nil {
-		return err
-	}
-	return tx.Commit()
+// failClaimedWorkflowJob is workflow.Store.FailJob for a job this runner
+// claimed.
+func (s *Server) failClaimedWorkflowJob(ctx context.Context, job workflowJobRecord, message string, code workflow.FailureCode) error {
+	return s.workflowStore.FailJob(ctx, job.lease(), message, code)
 }
 
-// failLeasedWorkflowJob fails the job and its run only while the job is still
-// running under the lease in job.LockedBy. It reports false without changing
-// anything when the job already left that state.
-func (s *Server) failLeasedWorkflowJob(ctx context.Context, job workflowJobRecord, message string) (bool, error) {
+// failLeasedWorkflowJob fails a job its executor left running and notes that
+// no result was recorded. It reports false without changing anything when the
+// job already left that state.
+func (s *Server) failLeasedWorkflowJob(ctx context.Context, job workflowJobRecord, cause error) (bool, error) {
 	settled := false
 	err := withDatabaseBusyRetry(ctx, func() error {
 		tx, err := s.db.BeginTx(ctx, nil)
@@ -799,20 +571,7 @@ func (s *Server) failLeasedWorkflowJob(ctx context.Context, job workflowJobRecor
 			return err
 		}
 		defer func() { _ = tx.Rollback() }()
-		result, err := tx.ExecContext(ctx, `
-			UPDATE workflow_job
-			SET status = 'failed', error_message = ?, locked_by = '', locked_at = NULL, heartbeat_at = NULL,
-				updated_at = CURRENT_TIMESTAMP
-			WHERE id = ? AND status = 'running' AND locked_by = ?
-		`, message, job.ID, job.LockedBy)
-		if err != nil {
-			return err
-		}
-		affected, err := result.RowsAffected()
-		if err != nil || affected == 0 {
-			return err
-		}
-		if err := failWorkflowRunTx(ctx, tx, job.RunID, message); err != nil {
+		if failed, err := workflow.FailJobTx(ctx, tx, job.lease(), cause.Error(), runfailure.Classify(cause)); err != nil || !failed {
 			return err
 		}
 		if err := workflow.InsertEvent(ctx, tx, job.RunID, workflow.EventSpec{
@@ -830,39 +589,14 @@ func (s *Server) failLeasedWorkflowJob(ctx context.Context, job workflowJobRecor
 	return settled, err
 }
 
-func failWorkflowRunTx(ctx context.Context, tx *sql.Tx, runID int64, message string) error {
-	if _, err := tx.ExecContext(ctx, `
-		UPDATE workflow_node_run
-		SET status = 'failed',
-			error_message = CASE WHEN error_message <> '' THEN error_message ELSE ? END,
-			finished_at = CURRENT_TIMESTAMP
-		WHERE workflow_run_id = ?
-			AND status IN ('queued', 'running')
-			AND NOT EXISTS (SELECT 1 FROM workflow_run AS run WHERE run.id = workflow_node_run.workflow_run_id AND run.status = 'cancelled')
-	`, message, runID); err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(ctx, `
-		UPDATE workflow_run
-		SET status = 'failed',
-			summary_json = ?,
-			finished_at = CURRENT_TIMESTAMP
-		WHERE id = ?
-			AND status IN ('queued', 'running')
-	`, mustJSON(map[string]any{"error": message}), runID); err != nil {
-		return err
-	}
-	return updateWorkflowTriggerFailure(ctx, tx, runID, message)
-}
-
 func (s *Server) startWorkflowJobHeartbeat(ctx context.Context, job workflowJobRecord) (context.Context, context.CancelFunc) {
 	jobCtx, cancel := context.WithCancel(ctx)
-	go func() {
+	go panicguard.Loop(jobCtx, "workflow job heartbeat", func(ctx context.Context) {
 		ticker := time.NewTicker(5 * time.Second)
 		defer ticker.Stop()
 		for {
 			select {
-			case <-jobCtx.Done():
+			case <-ctx.Done():
 				return
 			case <-ticker.C:
 				s.execBestEffort(context.Background(), "workflow job heartbeat", `
@@ -875,7 +609,7 @@ func (s *Server) startWorkflowJobHeartbeat(ctx context.Context, job workflowJobR
 				`, job.ID, job.LockedBy)
 			}
 		}
-	}()
+	})
 	return jobCtx, cancel
 }
 

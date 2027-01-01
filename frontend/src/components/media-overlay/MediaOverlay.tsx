@@ -27,6 +27,15 @@ export function MediaOverlay({
 
   useEffect(() => lockPageScroll(document.documentElement, window.innerWidth), []);
 
+  // The page keeps the gutter of a classic scrollbar, which the overlay cannot cover; the stylesheet darkens it.
+  useEffect(() => {
+    const root = document.documentElement;
+    root.dataset.mediaOverlay = "";
+    return () => {
+      delete root.dataset.mediaOverlay;
+    };
+  }, []);
+
   useEffect(() => {
     const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     panel.current?.focus({ preventScroll: true });

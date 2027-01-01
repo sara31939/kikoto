@@ -25,6 +25,9 @@ import (
 	"github.com/yexca/kikoto/backend/internal/testfixture"
 )
 
+// The performance experiments stay serial, so other tests cannot skew their
+// measurements.
+
 // Opt-in measurement, not a timing assertion. Uses the packaged migrations,
 // production pool, authentication middleware and a real loopback HTTP server.
 func TestBrowsePerformance(t *testing.T) {
@@ -282,7 +285,6 @@ func TestBrowsePerformance(t *testing.T) {
 	if _, err := db.Exec(`UPDATE media_file_location SET path=? WHERE id=1`, testfixture.WorkCodeAt(0)+"/track.aac"); err != nil {
 		t.Fatal(err)
 	}
-	server.mediaStreamCache = sync.Map{}
 	var coldAudio []time.Duration
 	for i := 0; i < 12; i++ {
 		changed := time.Now().Add(time.Duration(i) * time.Second)

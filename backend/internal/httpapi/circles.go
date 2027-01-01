@@ -31,6 +31,7 @@ type circleSummary struct {
 	PlayableWorks   int                `json:"playableWorks"`
 	RemoteWorks     int                `json:"remoteWorks"`
 	MissingWorks    int                `json:"missingWorks"`
+	ListedWorks     *int               `json:"listedWorks,omitempty"`
 	CatalogWorks    int                `json:"catalogWorks"`
 	LastSyncedAt    *string            `json:"lastSyncedAt"`
 	SyncState       string             `json:"syncState"`
@@ -110,7 +111,7 @@ func parseCircleWorksQuery(r *http.Request) circleWorksQuery {
 	}
 	availability := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("availability")))
 	switch availability {
-	case "", "all", "available", "unavailable", "local", "remote":
+	case "", "all", "available", "unavailable", "local", "remote", circleWorksListed:
 	default:
 		availability = "all"
 	}
@@ -682,7 +683,7 @@ func (s *Server) loadCircleUserTags(ctx context.Context, userID int64, partyID i
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	tags := []voiceUserTag{}
 	for rows.Next() {
 		var tag voiceUserTag

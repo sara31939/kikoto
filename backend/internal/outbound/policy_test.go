@@ -205,8 +205,8 @@ func TestPolicyRejectsCompleteDNSAnswerWhenAnyAddressIsUnusable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := policy.dial(context.Background(), "tcp", "source.test:443"); err == nil {
-		t.Fatal("mixed usable/unusable DNS answer unexpectedly succeeded")
+	if _, err := policy.dial(context.Background(), "tcp", "source.test:443"); !errors.Is(err, ErrPolicyViolation) {
+		t.Fatalf("mixed usable/unusable DNS answer returned %v, want a policy violation", err)
 	}
 	if dialed.Load() {
 		t.Fatal("dialer was called before the complete DNS answer was validated")
@@ -227,7 +227,7 @@ func TestConfiguredPrivateOriginIsAllowed(t *testing.T) {
 	if err != nil {
 		t.Fatalf("configured private origin: %v", err)
 	}
-	defer response.Body.Close()
+	defer func() { _ = response.Body.Close() }()
 	if response.StatusCode != http.StatusOK {
 		t.Fatalf("status = %d, want 200", response.StatusCode)
 	}
@@ -278,8 +278,8 @@ func TestRedirectRejectsOriginOutsideAllowlist(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := policy.Client(nil, time.Second).Get(origin.URL); err == nil {
-		t.Fatal("redirect outside the allowlist unexpectedly succeeded")
+	if _, err := policy.Client(nil, time.Second).Get(origin.URL); !errors.Is(err, ErrPolicyViolation) {
+		t.Fatalf("redirect outside the allowlist returned %v, want a policy violation", err)
 	}
 	if escaped.Load() {
 		t.Fatal("request reached the redirect destination")
@@ -384,7 +384,7 @@ func TestTransportPinsDialToValidatedDNSAnswer(t *testing.T) {
 	if err != nil {
 		t.Fatalf("pinned request: %v", err)
 	}
-	defer response.Body.Close()
+	defer func() { _ = response.Body.Close() }()
 	body, err := io.ReadAll(response.Body)
 	if err != nil {
 		t.Fatal(err)
@@ -415,7 +415,7 @@ func TestTransportBoundsResponseBodyReadIdleTime(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer response.Body.Close()
+	defer func() { _ = response.Body.Close() }()
 	started := time.Now()
 	_, err = response.Body.Read(make([]byte, 1))
 	if !errors.Is(err, ErrResponseReadTimeout) {
@@ -462,7 +462,7 @@ func TestParseProxyURLAcceptsOnlyExplicitProxyEndpoints(t *testing.T) {
 
 func TestProxyTransportRoutesThroughConfiguredPrivateProxy(t *testing.T) {
 	var proxiedHost atomic.Value
-	proxy := newRespondingProxy(t, nil, http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+	proxy := newRespondingProxy(t, net.JoinHostPort(testfixture.DocumentationIPv4().String(), "80"), nil, http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 		proxiedHost.Store(request.Host)
 		_, _ = io.WriteString(w, "proxied")
 	}))
@@ -498,7 +498,7 @@ func TestProxyTransportRoutesThroughConfiguredPrivateProxy(t *testing.T) {
 }
 
 func TestProxyTransportRevalidatesRedirects(t *testing.T) {
-	proxy := newRespondingProxy(t, nil, http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+	proxy := newRespondingProxy(t, net.JoinHostPort(testfixture.DocumentationIPv4().String(), "80"), nil, http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 		http.Redirect(w, request, "http://other.test/work", http.StatusFound)
 	}))
 	defer proxy.Close()
@@ -531,7 +531,7 @@ func TestProxyPolicyRejectsDirectDials(t *testing.T) {
 
 func TestProxyTransportAuthenticatesToProxy(t *testing.T) {
 	var authorization atomic.Value
-	proxy := newRespondingProxy(t, func(request *http.Request) {
+	proxy := newRespondingProxy(t, net.JoinHostPort(testfixture.DocumentationIPv4().String(), "80"), func(request *http.Request) {
 		authorization.Store(request.Header.Get("Proxy-Authorization"))
 	}, http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 		if request.Header.Get("Proxy-Authorization") != "" {

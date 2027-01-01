@@ -23,6 +23,9 @@ The backend stack, the internal package map, and the layering rule between HTTP 
   asset scanner, safe path resolution, artwork selection, streaming,
   per-user playback progress, and moving deleted files to the record trash.
   Record assets never enter the work or media-item identity model.
+- `backend/internal/demorecord`: the sample Record library Demo generates
+  with bounded `ffmpeg` runs, which never serves or replaces a folder holding
+  anything it did not make.
 - `backend/internal/storagepool`: storage pool layout below the data root and
   the marker that distinguishes an online pool from an empty mount point.
 - `backend/internal/localfs`: local folder discovery.
@@ -32,6 +35,9 @@ The backend stack, the internal package map, and the layering rule between HTTP 
   accepts both array and numeric-keyed object forms of `language_editions`,
   and splits comma-separated provider language values when family sync matches
   an edition or its availability status.
+- `backend/internal/circleseries`: the stored DLsite series of a circle and
+  their works, including the ones a manual override assigns, and which series
+  the last pull could not read.
 - `backend/internal/kikoeru`: Kikoeru-compatible client, including the
   account and SQLite readers used by personal data import.
 - `backend/internal/metasync`: metadata sync.
@@ -64,13 +70,35 @@ The backend stack, the internal package map, and the layering rule between HTTP 
   proxy dialing, and proxy failover.
 - `backend/internal/proxyconfig`: outbound proxy configuration validation and
   per-scope proxy resolution.
-- `backend/internal/storage`: database opening and migrations.
+- `backend/internal/storage`: database opening, migrations, and retries of a
+  busy database.
 - `backend/internal/sqlutil`: shared `database/sql` helpers with no application imports.
-- `backend/internal/workflow`: workflow persistence helpers, lease-based
-  settlement of orphaned jobs, and release of jobs interrupted by a service stop
-  (recoverable jobs requeue from their checkpoint, others fail).
-- `backend/internal/personal`: account-owned tag changes, durable listening
-  history, and transactional personal data transfer.
+- `backend/internal/panicguard`: panic recovery and restart for background
+  goroutines, with no application imports.
+- `backend/internal/textvalue`: shared string helpers with no application
+  imports.
+- `backend/internal/modellist`: validation of the enabled and default models,
+  shared by `asr` and `llm`.
+- `backend/internal/languageedition`: the key reader of the numeric-keyed
+  `language_editions` object, shared by `dlsite` and `kikoeru`.
+- `backend/internal/workflow`: workflow persistence helpers, every write that
+  starts or settles a job, its nodes, and its run while the job holds its
+  lease (`FinishJobTx`), lease-based settlement of orphaned jobs, and release
+  of jobs interrupted by a service stop (recoverable jobs requeue from their
+  checkpoint, others fail).
+- `backend/internal/ranking`: tracked rankings: the lists and their orders,
+  pull schedules and runs, recorded snapshots with their retention, and the
+  comparison and timeline a page reads. HTTP composition adds the works a page
+  shows and the client that asks a provider; see
+  [Rankings](../workflows/rankings.md).
+- `backend/internal/watchpool`: the targets of the shared Availability Watch
+  pool as a check reads and settles them. HTTP composition asks the sources and
+  runs the workflow; see [Availability Watch](../workflows/source-availability.md#availability-watch).
+- `backend/internal/personal`: account-owned tag changes, favorite lists with
+  their smart rules and membership, durable listening history, and
+  transactional personal data transfer. One function,
+  `refreshFavoriteFlagsTx`, writes the `favorite` flag derived from list
+  membership.
 
 ## Code Organization
 
@@ -78,6 +106,11 @@ HTTP handlers own transport concerns: authentication context, request decoding,
 response encoding, and status mapping. Reusable domain state transitions,
 filesystem transactions, source adapters, and workflow persistence should move
 behind focused packages or services as they become independently testable.
+
+A set of tables that describes one domain has one package that reads and
+writes it for the handlers. The tables of a domain that has its own package,
+such as rankings and favorite lists, are out of reach for `internal/httpapi`,
+which `make backend-sql-ratchet` enforces.
 
 Avoid adding unrelated orchestration to already broad handler files. Extract by
 cohesive behavior rather than moving a large file mechanically, and keep

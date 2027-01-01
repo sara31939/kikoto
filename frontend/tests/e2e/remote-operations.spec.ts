@@ -3,13 +3,25 @@ import { syntheticWorkCode } from "../../src/test-support/workCode";
 import type {
   LibrarySource,
   MediaItem,
+  OpenListCards,
+  OpenListIndexDirListing,
+  OpenListIndexState,
+  OpenListIndexSummary,
+  RemoteWork,
   RemoteWorkSaveResult,
   SourceAvailabilityResponse,
   SourcePresenceItem,
   Work,
   WorkFolderLocation,
 } from "../../src/lib/api";
-import { remoteWorkDetailFixture, rolePermissions, type ApiErrorBody } from "./fixtures/api";
+import {
+  librarySourceFixture,
+  remoteWorkDetailFixture,
+  remoteWorkFixture,
+  remoteWorksResponseFixture,
+  rolePermissions,
+  type ApiErrorBody,
+} from "./fixtures/api";
 import {
   work,
   type RemoteTrackControl,
@@ -17,6 +29,7 @@ import {
   mockApplication,
   mockRemoteSource,
   selectLibrarySource,
+  silentWav,
 } from "./fixtures/player-library";
 import {
   closeDetailSources,
@@ -330,7 +343,7 @@ test("mobile Fetch preserves reviewed choices after an unconfirmed submission an
   await selectLibrarySource(page, "Example Remote");
   await page.getByTitle("Fetch").click();
   await page.getByRole("button", { name: "After Fetch", exact: true }).click();
-  await expect(page.getByText("target exists with a different size", { exact: true })).toBeVisible();
+  await expect(page.getByText("A file of a different size is already at this path.", { exact: true })).toBeVisible();
   await page.getByLabel("Remote source").selectOption("2");
   await page.getByLabel("Conflict action").selectOption("keep_both");
   await expect(page.getByText("track (mirror).mp3", { exact: true })).toBeVisible();
@@ -475,11 +488,13 @@ test("local Delete selects by location, summarizes the selection, and requires t
   await expect(page.getByText(/^2 selected \/ 2 deletable/)).toBeVisible();
 
   await page.getByRole("button", { name: "Review file deletion" }).click();
-  await expect(page.getByRole("heading", { name: "Review file deletion" })).toBeVisible();
-  await page.getByRole("button", { name: "Continue" }).click();
-  await expect(page.getByRole("heading", { name: "Final confirmation" })).toBeVisible();
+  const confirmation = page.getByRole("dialog", { name: "Delete 2 files?" });
+  const deleteFiles = confirmation.getByRole("button", { name: "Delete files", exact: true });
+  // Accepting that the files are gone turns on the deletion.
+  await expect(deleteFiles).toBeDisabled();
+  await confirmation.getByRole("checkbox", { name: "I understand this cannot be undone" }).click();
   const mediaRequestsBeforeDelete = mediaRequests;
-  await page.getByRole("button", { name: "Delete files only" }).click();
+  await deleteFiles.click();
   await expect.poll(() => cleanupBodies).toHaveLength(1);
   // A finished deletion reloads the detail's files in place.
   await expect.poll(() => mediaRequests).toBeGreaterThan(mediaRequestsBeforeDelete);
@@ -662,6 +677,8 @@ test("@desktop Manage files lists the work's other places and applies the review
   // The wide workspace marks only the files the edit changes.
   await expect(folder.getByText("Keep", { exact: true })).toHaveCount(0);
   await expect(editor.getByRole("button", { name: "Apply changes" })).toBeDisabled();
+  // The deletions take a column only once the edit deletes something.
+  await expect(editor.getByRole("region", { name: "To be deleted", exact: true })).toHaveCount(0);
 
   // Refresh reads the edited folder from disk again.
   const refresh = editor.getByRole("button", { name: "Refresh", exact: true });
@@ -678,9 +695,9 @@ test("@desktop Manage files lists the work's other places and applies the review
   await expect(refresh).toBeDisabled();
   await expect(pending.getByRole("button", { name: "Keep extra.mp3", exact: true })).toBeVisible();
   await editor.getByRole("button", { name: "Apply changes" }).click();
-  await page.getByRole("button", { name: "Continue" }).click();
-  await expect(page.getByRole("heading", { name: "Final confirmation" })).toBeVisible();
-  await page.getByRole("button", { name: "Delete files only" }).click();
+  const confirmation = page.getByRole("dialog", { name: "Delete 1 file?" });
+  await confirmation.getByRole("checkbox", { name: "I understand this cannot be undone" }).click();
+  await confirmation.getByRole("button", { name: "Delete files", exact: true }).click();
 
   await expect.poll(() => applied).toHaveLength(1);
   expect(applied[0]).toEqual({
@@ -804,6 +821,7 @@ test("@desktop Manage lyrics resolves a lyrics conflict in place of deleting the
             targetExists: true,
             targetConflict: !replace,
             targetConflictReason: replace ? "" : "a different file with this name is already there",
+            targetConflictCode: replace ? undefined : "different_file",
             targetSizeBytes: 12,
             originalTargetPath: target,
             resolution: replace ? "replace" : "auto",
@@ -841,7 +859,7 @@ test("@desktop Manage lyrics resolves a lyrics conflict in place of deleting the
   // The workspace marks Kikoto's lyrics folder and sends the folder's other lyrics to Manage lyrics.
   const folder = page.getByRole("dialog", { name: "Manage files" }).getByRole("region", { name: "This folder" });
   await expect(folder.getByText("Lyrics managed by Kikoto", { exact: true })).toBeVisible();
-  await expect(folder.getByText(/^1 lyrics file of this folder is not among Kikoto's managed lyrics/)).toBeVisible();
+  await expect(folder.getByText("1 lyrics file Kikoto does not manage", { exact: true })).toBeVisible();
   await folder.getByRole("button", { name: "Open in Manage lyrics", exact: true }).click();
   const lyrics = page.getByRole("dialog", { name: "Manage lyrics" });
   await expect(lyrics.getByRole("tab", { name: /Lyrics files/ })).toHaveAttribute("aria-selected", "true");
@@ -906,7 +924,44 @@ test("@desktop Manage lyrics resolves a lyrics conflict in place of deleting the
   ).toBeVisible();
 });
 
-test("Manage files forgets a work with its whole folder and confirms its data boundary", async ({ page }) => {
+test("Manage files deletes a whole folder and keeps the work", async ({ page }) => {
+  const cleanupBodies: Record<string, unknown>[] = [];
+  const mediaItems = [mediaFixture(1, "track.mp3", `${work.primaryCode}/track.mp3`, "audio")];
+  await mockApplication(page, undefined, false, 1, 0, mediaItems, (body) => cleanupBodies.push(body), {
+    authenticated: true,
+    // Without sources:write the viewer cannot forget the work, so there is nothing to choose.
+    permissions: ["library:read", "playback:use", "downloads:manage"],
+    work: { ...work, sourcePresence: [localPresence] },
+    detailLocalFolders: [localRootFolder(102)],
+  });
+
+  await page.goto("/");
+  await page.getByText(work.title, { exact: true }).click();
+  await runSourceAction(page, "Manage files");
+  await page
+    .getByRole("dialog", { name: "Manage files" })
+    .getByRole("button", { name: "More folder actions", exact: true })
+    .click();
+  await page.getByRole("menuitem", { name: "Delete folder", exact: true }).click();
+
+  const confirmation = page.getByRole("dialog", { name: "Delete this folder?" });
+  await expect(confirmation.getByText(/The work keeps its metadata/)).toBeVisible();
+  await expect(confirmation.getByRole("radio")).toHaveCount(0);
+  await confirmation.getByRole("checkbox", { name: "I understand this cannot be undone" }).click();
+  await confirmation.getByRole("button", { name: "Delete folder", exact: true }).click();
+
+  await expect.poll(() => cleanupBodies).toHaveLength(1);
+  expect(cleanupBodies[0]).toEqual({
+    mode: "files_only",
+    targets: [
+      { kind: "local", locationId: 1 },
+      { kind: "local_root", locationId: 1, folderId: 102, expectedPath: work.primaryCode },
+    ],
+  });
+  await expect(page.getByRole("heading", { name: work.title, exact: true })).toBeVisible();
+});
+
+test("Manage files forgets a work with its whole folder", async ({ page }) => {
   const cleanupBodies: Record<string, unknown>[] = [];
   const mediaItems: MediaItem[] = [
     {
@@ -951,21 +1006,34 @@ test("Manage files forgets a work with its whole folder and confirms its data bo
   await page.getByText(work.title, { exact: true }).click();
   await runSourceAction(page, "Manage files");
 
-  // Forgetting a work deletes its whole folder, apart from the edit's own file changes.
-  await page
-    .getByRole("dialog", { name: "Manage files" })
-    .getByRole("button", { name: "Delete folder and forget work", exact: true })
-    .click();
+  // On a phone the deletions have a view once there are any, and the folder's actions wait in one menu.
+  const editor = page.getByRole("dialog", { name: "Manage files" });
+  const deletions = editor.getByRole("button", { name: /^To delete/ });
+  const folderActions = editor.getByRole("button", { name: "More folder actions", exact: true });
+  const keepTrack = editor.getByRole("checkbox", { name: /track\.mp3/ });
+  await expect(keepTrack).toBeChecked();
+  await expect(deletions).toHaveCount(0);
+  await keepTrack.click();
+  await expect(deletions).toBeVisible();
+  await folderActions.click();
+  await expect(page.getByRole("menuitem", { name: /^Refresh/ })).toBeDisabled();
+  await page.keyboard.press("Escape");
+  await editor.getByRole("button", { name: "Undo all changes", exact: true }).click();
+  await expect(deletions).toHaveCount(0);
 
-  await expect(page.getByRole("heading", { name: "Review deletion and forget work" })).toBeVisible();
-  await expect(page.getByRole("heading", { name: "Will be deleted" })).toBeVisible();
-  await expect(
-    page.getByText(/complete logical work family, all metadata, playback history, Quick mark/),
-  ).toBeVisible();
-  await expect(page.getByRole("heading", { name: "Will be kept" })).toBeVisible();
-  await expect(page.getByText(/Any other available remote, tracked, cache, or local source/)).toBeVisible();
-  await page.getByRole("button", { name: "Continue" }).click();
-  await page.getByRole("button", { name: "Delete files and forget work" }).click();
+  // Deleting the folder keeps the work unless forgetting it is chosen.
+  await folderActions.click();
+  await page.getByRole("menuitem", { name: "Delete folder", exact: true }).click();
+  const confirmation = page.getByRole("dialog", { name: "Delete this folder?" });
+  const accept = confirmation.getByRole("checkbox", { name: "I understand this cannot be undone" });
+  await expect(confirmation.getByRole("radio", { name: /^Keep the work's metadata/ })).toBeChecked();
+  await accept.click();
+  // What was accepted for the files does not carry over to the work.
+  await confirmation.getByRole("radio", { name: /^Forget the work's metadata/ }).check();
+  await expect(accept).not.toBeChecked();
+  await expect(confirmation.getByRole("button", { name: "Delete and forget", exact: true })).toBeDisabled();
+  await accept.click();
+  await confirmation.getByRole("button", { name: "Delete and forget", exact: true }).click();
 
   await expect.poll(() => cleanupBodies).toHaveLength(1);
   // A forgotten work has no detail left, so the page returns to where it was opened from.
@@ -1210,8 +1278,8 @@ test("work detail preserves Local and Tracked entry intent while keeping every r
   await page.getByRole("checkbox", { name: "Select all", exact: true }).click();
   await expect(page.getByText(/^1 selected \/ 1 deletable/)).toBeVisible();
   await page.getByRole("button", { name: "Review file deletion" }).click();
-  await page.getByRole("button", { name: "Continue" }).click();
-  await page.getByRole("button", { name: "Delete files only" }).click();
+  await page.getByRole("checkbox", { name: "I understand this cannot be undone" }).click();
+  await page.getByRole("button", { name: "Delete files", exact: true }).click();
   await expect.poll(() => cleanupBodies).toHaveLength(1);
   expect(cleanupBodies[0]).toEqual({ mode: "files_only", targets: [{ kind: "cache", locationId: 2 }] });
 });
@@ -1305,6 +1373,32 @@ test("remote-only work uses the shared mobile detail shell without becoming pers
   expect(trackRequests).toEqual([]);
 });
 
+test("a remote-only work pauses and resumes from its detail in any edition the source has", async ({ page }) => {
+  await mockRemoteSource(page, () => undefined);
+  await page.route("**/api/remote-sources/1/works/*/media?*", (route) =>
+    route.fulfill({ status: 200, contentType: "audio/wav", body: silentWav(60) }),
+  );
+  await page.goto("/RJ00000051?source=1");
+  const hero = page.getByTestId("hero-actions");
+  const audio = page.locator("audio");
+  const position = () => audio.evaluate((element: HTMLAudioElement) => element.currentTime);
+  const versionMenu = await openDirectoryEditions(page);
+  await versionMenu
+    .getByRole("menu", { name: "English DLsite codes", exact: true })
+    .getByRole("menuitemradio", { name: "RJ00000053 Official Available", exact: true })
+    .click();
+  await page.getByRole("button", { name: "Directory", exact: true }).click();
+  await expect(page.getByText("english.mp3", { exact: true })).toBeVisible();
+
+  await hero.getByRole("button", { name: "Play this work", exact: true }).click();
+  await expect.poll(position).toBeGreaterThan(0);
+  await hero.getByRole("button", { name: "Pause this work", exact: true }).click();
+  await expect(audio).toHaveJSProperty("paused", true);
+  const pausedAt = await position();
+  await hero.getByRole("button", { name: "Resume this work", exact: true }).click();
+  await expect.poll(position).toBeGreaterThan(pausedAt);
+});
+
 test("remote detail Track completes in place and makes the forked Tracked source available", async ({ page }) => {
   const trackControl: RemoteTrackControl = {
     status: "queued",
@@ -1375,4 +1469,433 @@ test("persisted remote result opens the canonical detail with its remote source 
   await closeDetailSources(page);
   await expect(page.getByText("Previewing remote files from Example Remote.", { exact: true })).toBeVisible();
   expect(trackRequests).toEqual([]);
+});
+
+test("an OpenList tab shows an unindexed source as empty and an incomplete index as incomplete", async ({ page }) => {
+  let index: OpenListIndexSummary = {
+    status: "none",
+    running: false,
+    followUp: false,
+    works: 0,
+    dirs: { listed: 0, pending: 1, failed: 0 },
+    lastCompleteAt: null,
+    lastAttemptAt: null,
+    stopReason: null,
+    cards: null,
+  };
+  const works: RemoteWork[] = [];
+  await mockRemoteSource(page, () => undefined, { role: "user" });
+  await page.route("**/api/library-sources", (route) =>
+    route.fulfill({
+      json: [
+        librarySourceFixture({
+          id: 1,
+          code: "example_remote",
+          displayName: "Example Remote",
+          sourceType: "openlist",
+          catalog: false,
+        }),
+      ] satisfies LibrarySource[],
+    }),
+  );
+  await page.route("**/api/remote-sources/1/works?*", (route) =>
+    route.fulfill({ json: remoteWorksResponseFixture(works, { index, sortApplied: false }) }),
+  );
+  await page.goto("/");
+  await selectLibrarySource(page, "Example Remote");
+
+  // Nothing indexed reads as an empty source, not as a failure.
+  await expect(page.getByText("This source has not been indexed yet.", { exact: true })).toBeVisible();
+  await expect(page.getByText("Remote source is unavailable", { exact: true })).toHaveCount(0);
+  // A reader sees the state but has no way into the index.
+  await expect(page.getByRole("button", { name: "Open index", exact: true })).toHaveCount(0);
+
+  index = {
+    ...index,
+    status: "partial",
+    works: 1,
+    dirs: { listed: 2, pending: 3, failed: 1 },
+    lastAttemptAt: "2026-01-01T00:00:00Z",
+  };
+  works.push(remoteWorkFixture({ remoteId: "51", primaryCode: "RJ00000051", title: "Indexed remote work" }));
+  await page.reload();
+  await selectLibrarySource(page, "Example Remote");
+  await expect(page.getByText("Indexed remote work", { exact: true })).toBeVisible();
+  await expect(page.getByRole("status").filter({ hasText: "The index is incomplete" })).toHaveText(
+    "The index is incomplete (3 folders not listed, 1 failed). Works in those folders are not shown.",
+  );
+});
+
+test("an OpenList tab says its cards are filling and retries the ones that failed", async ({ page }) => {
+  let phase: "pending" | "failed" | "filled" = "pending";
+  const retries: string[] = [];
+  await mockRemoteSource(page, () => undefined, { role: "user" });
+  await page.route("**/api/library-sources", (route) =>
+    route.fulfill({
+      json: [
+        librarySourceFixture({
+          id: 1,
+          code: "example_remote",
+          displayName: "Example Remote",
+          sourceType: "openlist",
+          catalog: false,
+        }),
+      ] satisfies LibrarySource[],
+    }),
+  );
+  await page.route("**/api/remote-sources/1/works?*", (route) => {
+    if (new URL(route.request().url()).searchParams.get("retryCards") === "true") {
+      retries.push(phase);
+      phase = "filled";
+    }
+    const title = phase === "filled" ? "Described remote work" : "[RJ00000051] Example folder";
+    const works = [remoteWorkFixture({ remoteId: "51", primaryCode: "RJ00000051", title })];
+    const cardMetadata = {
+      pending: { pending: 1, failed: 0 },
+      failed: { pending: 0, failed: 1 },
+      filled: undefined,
+    }[phase];
+    return route.fulfill({ json: { ...remoteWorksResponseFixture(works, { sortApplied: false }), cardMetadata } });
+  });
+  await page.goto("/");
+  await selectLibrarySource(page, "Example Remote");
+
+  // A card still showing its folder name reads as on its way.
+  await expect(page.getByText("[RJ00000051] Example folder", { exact: true })).toBeVisible();
+  await expect(page.getByRole("status").filter({ hasText: "Getting details" })).toHaveText(
+    "Getting details for 1 work…",
+  );
+  await expect(page.getByRole("button", { name: "Try again", exact: true })).toHaveCount(0);
+
+  // The page reads itself again and shows a failure with a retry.
+  phase = "failed";
+  await expect(page.getByText("Details for 1 work could not be loaded.", { exact: true })).toBeVisible({
+    timeout: 10_000,
+  });
+  await page.getByRole("button", { name: "Try again", exact: true }).click();
+  await expect(page.getByText("Described remote work", { exact: true })).toBeVisible();
+  await expect(page.getByRole("status").filter({ hasText: "Details for" })).toHaveCount(0);
+  expect(retries).toEqual(["failed"]);
+});
+
+test("a source manager opens the OpenList index from the source tab", async ({ page }) => {
+  await mockRemoteSource(page, () => undefined);
+  await page.route("**/api/library-sources", (route) =>
+    route.fulfill({
+      json: [
+        librarySourceFixture({
+          id: 1,
+          code: "example_remote",
+          displayName: "Example Remote",
+          sourceType: "openlist",
+          catalog: false,
+        }),
+      ] satisfies LibrarySource[],
+    }),
+  );
+  const summary: OpenListIndexSummary = {
+    status: "none",
+    running: false,
+    followUp: false,
+    works: 0,
+    dirs: { listed: 0, pending: 1, failed: 0 },
+    lastCompleteAt: null,
+    lastAttemptAt: null,
+    stopReason: null,
+    cards: null,
+  };
+  await page.route("**/api/remote-sources/1/works?*", (route) =>
+    route.fulfill({ json: remoteWorksResponseFixture([], { index: summary, sortApplied: false }) }),
+  );
+  await page.route("**/api/file-sources/1/openlist-index", (route) =>
+    route.fulfill({
+      json: {
+        ...summary,
+        sourceId: 1,
+        rootPath: "/works",
+        scanDepth: 3,
+        run: null,
+        refreshBypassesServerCache: null,
+      } satisfies OpenListIndexState,
+    }),
+  );
+  await page.route("**/api/file-sources/1/openlist-index/dirs", (route) =>
+    route.fulfill({ status: 404, json: { error: "Not found", code: "not_found" } satisfies ApiErrorBody }),
+  );
+  await page.goto("/");
+  await selectLibrarySource(page, "Example Remote");
+
+  await page.getByRole("button", { name: "Open index", exact: true }).click();
+  const panel = page.getByRole("dialog", { name: "OpenList index" });
+  await expect(panel.getByText("Not indexed yet", { exact: true })).toBeVisible();
+  await expect(panel.getByText("The root folder has not been listed yet.", { exact: true })).toBeVisible();
+  await expect(panel.getByRole("button", { name: "Index all", exact: true })).toBeEnabled();
+});
+
+test("a source manager fills the remaining work cards from the source tab's badge", async ({ page }, testInfo) => {
+  await mockRemoteSource(page, () => undefined);
+  await page.route("**/api/library-sources", (route) =>
+    route.fulfill({
+      json: [
+        librarySourceFixture({
+          id: 1,
+          code: "example_remote",
+          displayName: "Example Remote",
+          sourceType: "openlist",
+          catalog: false,
+        }),
+      ] satisfies LibrarySource[],
+    }),
+  );
+  const cards: OpenListCards = {
+    codes: 10,
+    described: 2,
+    found: 3,
+    notFound: 1,
+    remaining: 4,
+    foundOlderThan: { "30": 3, "90": 2, "180": 0, "365": 0 },
+    running: false,
+    waiting: false,
+    path: "",
+    retry: false,
+    auto: false,
+    cacheCovers: false,
+    current: "",
+    failed: 0,
+    etaSeconds: null,
+    secondsPerRequest: 1.5,
+    kind: "fill",
+    done: 2,
+    left: null,
+    stopReason: "read_failed",
+  };
+  const summary: OpenListIndexSummary = {
+    status: "complete",
+    running: false,
+    followUp: false,
+    works: 10,
+    dirs: { listed: 1, pending: 0, failed: 0 },
+    lastCompleteAt: null,
+    lastAttemptAt: null,
+    stopReason: null,
+    cards,
+  };
+  const state = (next: OpenListCards): OpenListIndexState => ({
+    ...summary,
+    cards: next,
+    sourceId: 1,
+    rootPath: "/works",
+    scanDepth: 3,
+    run: null,
+    refreshBypassesServerCache: null,
+  });
+  await page.route("**/api/remote-sources/1/works?*", (route) =>
+    route.fulfill({ json: remoteWorksResponseFixture([], { index: summary, sortApplied: false }) }),
+  );
+  await page.route("**/api/file-sources/1/openlist-index", (route) => route.fulfill({ json: state(cards) }));
+  await page.route("**/api/file-sources/1/openlist-index/dirs*", (route) =>
+    route.fulfill({
+      json: {
+        dir: {
+          path: "/works",
+          name: "works",
+          depth: 0,
+          status: "listed",
+          running: false,
+          errorKind: null,
+          listedAt: null,
+          attemptedAt: null,
+          dirCount: 0,
+          workCount: 10,
+          subtree: { works: 10, pending: 0, failed: 0 },
+          expandable: false,
+        },
+        children: [],
+        cards,
+      } satisfies OpenListIndexDirListing,
+    }),
+  );
+  await page.route("**/api/file-sources/1/openlist-index/works*", (route) =>
+    route.fulfill({ json: { works: [], total: 0, page: 1, pageSize: 50 } }),
+  );
+  const fills: unknown[] = [];
+  await page.route("**/api/file-sources/1/openlist-index/card-fills", (route) => {
+    fills.push(route.request().postDataJSON());
+    return route.fulfill({
+      status: 202,
+      json: state({ ...cards, running: true, cacheCovers: true, current: "RJ01000004", etaSeconds: 600 }),
+    });
+  });
+  await page.goto("/");
+  await selectLibrarySource(page, "Example Remote");
+
+  await page.getByRole("button", { name: "Work cards: 5 of 10 covered", exact: true }).click();
+  const panel = page.getByRole("dialog", { name: "OpenList index" });
+  const section = panel.getByRole("region", { name: "Work cards" }).first();
+  await expect(section.getByText("5 / 10 covered · 1 not found", { exact: false })).toBeVisible();
+  // The last fill stopped on a failed read, and says only that.
+  await expect(section.getByText("stopped because the index could not be read", { exact: false })).toBeVisible();
+  await expect(section.getByRole("button", { name: "Recheck 1 not found", exact: true })).toBeVisible();
+
+  // A refresh asks about cards older than the chosen age, and keeps each card until it is replaced.
+  await section.getByRole("button", { name: "Refresh older cards", exact: true }).click();
+  const refresh = page.getByRole("dialog", { name: "Refresh older cards" });
+  await expect(refresh.getByRole("radio", { name: "90 days" })).toHaveAttribute("aria-checked", "true");
+  await expect(refresh.getByText(/up to 2 requests/)).toBeVisible();
+  await refresh.getByRole("radio", { name: "30 days" }).click();
+  await expect(refresh.getByText(/up to 3 requests/)).toBeVisible();
+  await expect(refresh.getByText(/a failed request keeps it/)).toBeVisible();
+  await refresh.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(refresh).toBeHidden();
+
+  await section.getByRole("button", { name: "Fill 4 remaining", exact: true }).click();
+
+  // The confirmation states the requests and time, and covers cost one more request each.
+  const confirm = page.getByRole("dialog", { name: "Fill work cards" });
+  await expect(confirm.getByText(/up to 4 requests, about 1 minute/)).toBeVisible();
+  await confirm.getByRole("checkbox", { name: /Also cache covers/ }).click();
+  await expect(confirm.getByText(/up to 8 requests, about 1 minute/)).toBeVisible();
+  await page.screenshot({ path: testInfo.outputPath("card-fill-confirm.png") });
+  await confirm.getByRole("button", { name: "Start", exact: true }).click();
+
+  expect(fills).toEqual([{ cacheCovers: true }]);
+  await expect(section.getByRole("progressbar", { name: "Work cards" })).toBeVisible();
+  await expect(section.getByText("About 10 minutes left", { exact: false })).toBeVisible();
+  await expect(section.getByRole("button", { name: "Stop", exact: true })).toBeVisible();
+  await page.screenshot({ path: testInfo.outputPath("card-fill-running.png") });
+});
+
+test("@desktop the index panel offers Fill beside Retry and shows only the selected folder's cards", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await mockRemoteSource(page, () => undefined);
+  await page.route("**/api/library-sources", (route) =>
+    route.fulfill({
+      json: [
+        librarySourceFixture({
+          id: 1,
+          code: "example_remote",
+          displayName: "Example Remote",
+          sourceType: "openlist",
+          catalog: false,
+        }),
+      ] satisfies LibrarySource[],
+    }),
+  );
+  // Failed refreshes still hold their cards, so they are not among the codes left.
+  const cards: OpenListCards = {
+    codes: 100,
+    described: 10,
+    found: 70,
+    notFound: 0,
+    remaining: 20,
+    foundOlderThan: {},
+    running: false,
+    waiting: false,
+    path: "",
+    retry: false,
+    auto: false,
+    cacheCovers: false,
+    current: "",
+    failed: 50,
+    etaSeconds: null,
+    secondsPerRequest: 1.5,
+    kind: "refresh",
+    done: 0,
+    left: null,
+    stopReason: null,
+  };
+  const summary: OpenListIndexSummary = {
+    status: "complete",
+    running: false,
+    followUp: false,
+    works: 100,
+    dirs: { listed: 3, pending: 0, failed: 0 },
+    lastCompleteAt: null,
+    lastAttemptAt: null,
+    stopReason: null,
+    cards,
+  };
+  await page.route("**/api/remote-sources/1/works?*", (route) =>
+    route.fulfill({ json: remoteWorksResponseFixture([], { index: summary, sortApplied: false }) }),
+  );
+  await page.route("**/api/file-sources/1/openlist-index", (route) =>
+    route.fulfill({
+      json: {
+        ...summary,
+        sourceId: 1,
+        rootPath: "/works",
+        scanDepth: 3,
+        run: null,
+        refreshBypassesServerCache: null,
+      } satisfies OpenListIndexState,
+    }),
+  );
+  const dir = (path: string, name: string, depth: number) => ({
+    path,
+    name,
+    depth,
+    status: "listed" as const,
+    running: false,
+    errorKind: null,
+    listedAt: null,
+    attemptedAt: null,
+    dirCount: depth === 0 ? 2 : 0,
+    workCount: 0,
+    subtree: { works: depth === 0 ? 100 : 50, pending: 0, failed: 0 },
+    expandable: depth === 0,
+  });
+  const root = dir("/works", "works", 0);
+  const circleA = dir("/works/Circle A", "Circle A", 1);
+  const circleB = dir("/works/Circle B", "Circle B", 1);
+  const heldCircleB: Array<() => void> = [];
+  await page.route("**/api/file-sources/1/openlist-index/dirs*", async (route) => {
+    const path = new URL(route.request().url()).searchParams.get("path");
+    if (path === circleB.path) {
+      // Circle B's cards answer only when the test says, and then fail.
+      await new Promise<void>((resolve) => heldCircleB.push(resolve));
+      await route.fulfill({ status: 500, json: { error: "Internal error", code: "internal" } satisfies ApiErrorBody });
+      return;
+    }
+    const listing: OpenListIndexDirListing =
+      path === circleA.path
+        ? {
+            dir: circleA,
+            children: [],
+            cards: { codes: 40, described: 4, found: 6, notFound: 0, remaining: 30, foundOlderThan: {} },
+          }
+        : { dir: root, children: [circleA, circleB], cards };
+    await route.fulfill({ json: listing });
+  });
+  await page.route("**/api/file-sources/1/openlist-index/works*", (route) =>
+    route.fulfill({ json: { works: [], total: 0, page: 1, pageSize: 50 } }),
+  );
+  await page.goto("/");
+  await selectLibrarySource(page, "Example Remote");
+
+  await page.getByRole("button", { name: "Work cards: 80 of 100 covered", exact: true }).click();
+  const panel = page.getByRole("dialog", { name: "OpenList index" });
+  const source = panel.getByRole("region", { name: "Work cards" }).first();
+  await expect(source.getByRole("button", { name: "Fill 20 remaining", exact: true })).toBeVisible();
+  await expect(source.getByRole("button", { name: "Retry 50 failed", exact: true })).toBeVisible();
+
+  await panel.getByRole("button", { name: /^Circle A/ }).click();
+  const details = panel.getByRole("region", { name: "Circle A", exact: true });
+  await expect(details.getByText("10 / 40 covered", { exact: true })).toBeVisible();
+  await expect(details.getByRole("button", { name: "Fill this folder", exact: true })).toBeVisible();
+
+  // Until Circle B's cards arrive, and after they fail, nothing of Circle A's stays.
+  await panel.getByRole("button", { name: /^Circle B/ }).click();
+  const other = panel.getByRole("region", { name: "Circle B", exact: true });
+  await expect(other.getByRole("heading", { name: "Circle B", exact: true })).toBeVisible();
+  await expect(other.getByRole("region", { name: "Work cards" })).toHaveCount(0);
+  await expect.poll(() => heldCircleB.length).toBeGreaterThan(0);
+  const failed = page.waitForResponse(
+    (response) => response.url().includes("/openlist-index/dirs?") && response.status() === 500,
+  );
+  for (const answer of heldCircleB) answer();
+  await failed;
+  await expect(other.getByRole("region", { name: "Work cards" })).toHaveCount(0);
+  await expect(panel.getByRole("button", { name: "Fill this folder", exact: true })).toHaveCount(0);
 });

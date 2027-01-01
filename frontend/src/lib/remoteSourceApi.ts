@@ -4,6 +4,7 @@ import type { LibrarySort, ListeningStatus, SortDirection, SourcePresenceItem, U
 import type { LocalFolderAvailability } from "@/lib/localAvailability";
 import type { LyricsChoiceReason, MediaCacheResult } from "@/lib/mediaApi";
 import type { WorkMetadataPresentation } from "@/lib/metadataApi";
+import type { OpenListIndexSummary } from "@/lib/openListIndexApi";
 
 export type RemoteWorksResponse = {
   sourceId: number;
@@ -22,7 +23,39 @@ export type RemoteWorksResponse = {
   direction: SortDirection;
   sortApplied: boolean;
   recommendationUnavailable?: boolean;
+  /** The directory index of a source without a catalog, such as OpenList. */
+  index?: OpenListIndexSummary;
+  /** The card fill of a page of a source without a catalog, while cards are left to fill. */
+  cardMetadata?: RemoteCardMetadata;
 };
+
+/** How the server fills the cards of a page that nothing describes yet. */
+export type RemoteCardMetadata = {
+  /** Cards being requested. */
+  pending: number;
+  /** Cards whose request failed a short while ago or waits for the provider. */
+  failed: number;
+  /**
+   * When the provider stops limiting requests and the cards are asked again, in
+   * milliseconds on this device's clock: the server says how long the pause
+   * still holds, so a clock that differs from the server's still waits it out.
+   */
+  retryAt?: number;
+};
+
+/** The card fill as the server sends it: the pause as seconds left, by its own clock. */
+type RemoteCardMetadataWire = Omit<RemoteCardMetadata, "retryAt"> & { retryInSeconds?: number };
+
+type RemoteWorksWire = Omit<RemoteWorksResponse, "cardMetadata"> & { cardMetadata?: RemoteCardMetadataWire };
+
+function withLocalCardRetry({ cardMetadata, ...response }: RemoteWorksWire): RemoteWorksResponse {
+  if (!cardMetadata) return response;
+  const { retryInSeconds, ...state } = cardMetadata;
+  return {
+    ...response,
+    cardMetadata: retryInSeconds ? { ...state, retryAt: Date.now() + retryInSeconds * 1000 } : state,
+  };
+}
 
 export type RemoteWork = {
   remoteId: string;
@@ -214,7 +247,12 @@ export type RemoteWorkSavePlanItem = {
   localPaths: string[];
   targetExists: boolean;
   targetConflict: boolean;
+  /** The server's English reason, for a code this client does not know. */
   targetConflictReason: string;
+  /** Why the target cannot be taken; `targetConflictText` words it. Absent from a server before API level 3. */
+  targetConflictCode?: string;
+  /** The planned file that takes the same target, for a duplicate one. */
+  targetConflictWith?: string;
   /**
    * Why an existing entry blocks the target: a folder or other entry that is not
    * a file, which is never replaced, or a file where one of its folders belongs.
@@ -260,6 +298,9 @@ export type RemoteFetchRootReview = {
   rootPath: string;
   status: "not_applicable" | "ready" | "managed" | "legacy_managed" | "conflict";
   conflict: boolean;
+  /** Why the folder cannot be used; `fetchRootConflictText` words it. Absent from a server before API level 3. */
+  code?: string;
+  /** The server's English reason, for a code this client does not know. */
   message: string;
 };
 
@@ -367,11 +408,12 @@ export const remoteSourceApi = {
     recommendBadges = false,
     signal?: AbortSignal,
     recommendationSession = "",
+    retryCards = false,
   ) =>
-    getJSON<RemoteWorksResponse>(
-      `/api/remote-sources/${id}/works?page=${page}&pageSize=${pageSize}&sort=${encodeURIComponent(sort)}&direction=${encodeURIComponent(direction)}&seed=${seed}&recommendBadges=${recommendBadges}${query.trim() ? `&q=${encodeURIComponent(query.trim())}` : ""}${recommendationSession ? `&recommendationSession=${encodeURIComponent(recommendationSession)}` : ""}`,
+    getJSON<RemoteWorksWire>(
+      `/api/remote-sources/${id}/works?page=${page}&pageSize=${pageSize}&sort=${encodeURIComponent(sort)}&direction=${encodeURIComponent(direction)}&seed=${seed}&recommendBadges=${recommendBadges}${query.trim() ? `&q=${encodeURIComponent(query.trim())}` : ""}${recommendationSession ? `&recommendationSession=${encodeURIComponent(recommendationSession)}` : ""}${retryCards ? "&retryCards=true" : ""}`,
       signal,
-    ),
+    ).then(withLocalCardRetry),
   scoreRemoteRecommendations: (
     id: number,
     payload: {

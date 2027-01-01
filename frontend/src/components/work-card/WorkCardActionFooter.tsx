@@ -8,7 +8,9 @@ import type { CompactWorkCardLayout } from "./CompactWorkCard";
 import { workHasLibraryFiles } from "./sourceBadges";
 import { WorkCardWatchButton } from "./WorkCardWatchButton";
 import { WorkRatingControl } from "./WorkRatingControl";
-import { WorkCardDLsiteAction, WorkCardFooter, WorkCardListButton, WorkCardQuickMarkButton } from "./WorkCardShell";
+import { WorkCardDLsiteAction, WorkCardFooter } from "./WorkCardActions";
+import { WorkCardListButton } from "./WorkCardListButton";
+import { WorkCardQuickMarkButton } from "./WorkCardQuickMark";
 
 export type WorkCardActionWork = Pick<
   Work,
@@ -52,7 +54,7 @@ export function WorkCardActionFooter({
       const result = await api.updateWorkUserState(target.id, { listeningStatus: status });
       onWorkChange?.(target.id, { listeningStatus: result.listeningStatus, favorite: result.favorite });
     } catch (error) {
-      toast.notify(toastFromError(error, t("errors.unavailable")));
+      toast.notify(toastFromError(error, t("failure.markSave")));
     }
   };
   const changeRating = async (target: WorkCardActionWork, rating: number | null) => {
@@ -60,7 +62,7 @@ export function WorkCardActionFooter({
       const result = await api.updateWorkUserState(target.id, { userRating: rating });
       onWorkChange?.(target.id, { userRating: result.userRating });
     } catch (error) {
-      toast.notify(toastFromError(error, t("errors.unavailable")));
+      toast.notify(toastFromError(error, t("failure.ratingSave")));
     }
   };
   return (

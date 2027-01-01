@@ -12,6 +12,7 @@ import {
   MediaContextActionBar,
   WorkIdentityActionBar,
 } from "@/features/work-detail/WorkDetailActionBars";
+import { WorkOfflineAction } from "@/features/work-detail/offline/WorkDownloadAction";
 import { DetailSkeletonActions, HeroActionGroups } from "@/features/work-detail/WorkDetailLayout";
 
 export type PersistedDetailActionsProps = {
@@ -72,7 +73,7 @@ function identityActionsBusy(props: PersistedDetailActionsProps) {
   return props.isSyncingDetail || props.fetchBusy || props.cleanupBusy || props.isResuming;
 }
 
-/** Play or Resume, then Mark, rating, List, and Metadata. */
+/** Play or Resume, then Mark, rating, List, Download in the apps, and Metadata. */
 export function PersistedHeroActions(props: PersistedDetailActionsProps) {
   if (!props.work) return <DetailSkeletonActions />;
   const busy = identityActionsBusy(props);
@@ -99,6 +100,7 @@ export function PersistedHeroActions(props: PersistedDetailActionsProps) {
         userRating={props.work.userRating}
         onRate={props.onRate}
       />
+      <WorkOfflineAction work={props.work} />
       {props.onEditMetadata && <EditMetadataButton disabled={busy} onClick={props.onEditMetadata} />}
     </HeroActionGroups>
   );

@@ -3,7 +3,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { isActivePlaybackRequest } from "./playbackRequest";
 import { normalizePlaybackStartPosition } from "./playbackStart";
 import { playbackInstanceKey, trackPlaybackKey } from "./playerTrackMedia";
-import type { PlayerTrack } from "./playerTypes";
+import type { PlayerAudioSource } from "./audioPlaybackSource";
+import type { PlaybackMode, PlayerTrack } from "./playerTypes";
 
 export type PendingPlaybackStart = {
   queueItemId: string;
@@ -24,8 +25,15 @@ function createPlaybackRefs() {
     isPlayingRef: { current: false },
     playbackGenerationRef: { current: 0 },
     currentPlaybackInstanceKeyRef: { current: null as string | null },
-    compatibilityPlaybackEnabledRef: { current: false },
+    // The playback mode of the current track.
+    playbackModeRef: { current: "auto" as PlaybackMode },
     sourceLoadingRef: { current: false },
+    // The URL the element was given for the current source, or "" without one.
+    // An HLS playlist played through Media Source Extensions shows the element
+    // a blob: source instead, while its sections keep this URL's media ticket.
+    loadedSourceURLRef: { current: "" },
+    // How the current source is delivered, or null without one.
+    loadedSourceDeliveryRef: { current: null as PlayerAudioSource["delivery"] | null },
     // The playback instance whose start position has been applied.
     restoredMediaItemRef: { current: null as string | null },
     pendingPlaybackStartRef: { current: null as PendingPlaybackStart | null },
@@ -83,12 +91,18 @@ export function usePlaybackEngine(queue: PlayerTrack[], currentIndex: number) {
   const [duration, setDuration] = useState(0);
   const [durationLocationId, setDurationLocationId] = useState<number | null>(null);
   const [startPositionRequest, setStartPositionRequest] = useState(0);
+  // The queue item playback stopped at the end of. A new play request or a seek clears it.
+  const [endedQueueItemId, setEndedQueueItemId] = useState<string | null>(null);
+  // The queue came back from storage and its current track would start at the beginning. Its saved position, a play
+  // request, or a seek clears it.
+  const [restoredAtStart, setRestoredAtStart] = useState(queue.length > 0);
   // Changes when the player element is replaced; element-bound effects depend on it.
   const [audioElementKey, setAudioElementKey] = useState(0);
 
   const currentTrack = queue[currentIndex] ?? null;
   const currentPlaybackKey = trackPlaybackKey(currentTrack);
   const currentPlaybackInstanceKey = playbackInstanceKey(currentTrack, playbackReloadToken);
+  const playbackEnded = !isPlaying && endedQueueItemId !== null && currentTrack?.queueItemId === endedQueueItemId;
   refs.isPlayingRef.current = isPlaying;
   refs.queueRef.current = queue;
   refs.currentIndexRef.current = currentIndex;
@@ -105,7 +119,11 @@ export function usePlaybackEngine(queue: PlayerTrack[], currentIndex: number) {
     (next: PlayingStateUpdate) => {
       const previous = refs.isPlayingRef.current;
       const resolved = typeof next === "function" ? next(previous) : next;
-      if (resolved) cancelPlaybackErrorCheck();
+      if (resolved) {
+        cancelPlaybackErrorCheck();
+        setEndedQueueItemId(null);
+        setRestoredAtStart(false);
+      }
       refs.isPlayingRef.current = resolved;
       setIsPlaying(resolved);
       if (resolved && !previous) refs.playRequestRef.current();
@@ -218,6 +236,10 @@ export function usePlaybackEngine(queue: PlayerTrack[], currentIndex: number) {
     isPlaying,
     isBuffering,
     setIsBuffering,
+    playbackEnded,
+    setEndedQueueItemId,
+    restoredAtStart,
+    setRestoredAtStart,
     currentTime,
     setCurrentTime,
     commitCurrentTime,

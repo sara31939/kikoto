@@ -8,13 +8,9 @@ import {
   WorkCardStatusBadge,
   type WorkCardStatusTone,
 } from "@/components/work-card/WorkCardContext";
-import {
-  WorkCardActionButton,
-  WorkCardDLsiteAction,
-  WorkCardFooter,
-  WorkCardSelection,
-  type WorkCardViewModel,
-} from "@/components/work-card/WorkCardShell";
+import { WorkCardActionButton, WorkCardDLsiteAction, WorkCardFooter } from "@/components/work-card/WorkCardActions";
+import { WorkCardSelection } from "@/components/work-card/WorkCardMedia";
+import type { WorkCardViewModel } from "@/components/work-card/workCardModel";
 import { dlsiteWorkURL } from "@/features/work-detail/workDetailShared";
 import { formatRelativeTime, parseWorkflowTimestamp } from "@/features/workflows/runPresentation";
 import { workflowCopy } from "@/features/workflows/workflowPageModel";
@@ -22,7 +18,9 @@ import type { AvailabilityWatchTarget } from "@/lib/api";
 
 import {
   watchTargetAllows,
+  watchTargetError,
   watchTargetGroup,
+  watchTargetHasFiles,
   watchTargetOtherEdition,
   watchTargetRun,
   type WatchTargetGroup,
@@ -86,9 +84,10 @@ export type WatchCardPermissions = {
  * its state, then the source that made it available or when it was last
  * checked, the edition found, and how many other editions the family has; a
  * failed check states its error, and a started Track or Fetch links to its
- * run. The footer keeps the shared order: DLsite, then Track and Fetch on an
- * available work, Check now on a waiting or failed one, and Remove on every
- * card, which confirms on a second press. Selecting the card opens the family.
+ * run. The footer keeps the shared order: DLsite, then Track and Fetch on a
+ * work whose source holds its files, Check now on any other, and Remove on
+ * every card, which confirms on a second press. Selecting the card opens the
+ * family.
  */
 export function AvailabilityWatchTargetCard({
   target,
@@ -134,7 +133,7 @@ export function AvailabilityWatchTargetCard({
   const offered = group === "available" || (group === "inProgress" && Boolean(target.availableSourceId));
   const detail = [
     group === "failed" || (group === "inProgress" && target.lastError)
-      ? target.lastError
+      ? watchTargetError(target)
       : offered || group === "inLibrary"
         ? sourceName
         : checkedAt
@@ -165,7 +164,7 @@ export function AvailabilityWatchTargetCard({
       left={<WorkCardDLsiteAction href={dlsiteWorkURL(target.workCode)} />}
       right={
         <>
-          {offered && !target.inLibrary && (
+          {offered && watchTargetHasFiles(target) && !target.inLibrary && (
             <WatchTrackFetchButtons
               target={target}
               canTrack={permissions.track}

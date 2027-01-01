@@ -2,13 +2,17 @@ import { ArrowRight, CornerDownLeft, GitMerge, Plus, Search, Undo2, X } from "lu
 import { useEffect, useId, useState, type KeyboardEvent, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 
+import { FailureNotice } from "@/components/failure/FailureNotice";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogBody, DialogFooter, DialogHeader } from "@/components/ui/dialog";
+import { Skeleton } from "@/components/ui/skeleton";
+import { toastFromError, useToast } from "@/components/ui/toast";
 import { useStableCallback } from "@/hooks/useStableCallback";
 import { formatDateTime } from "@/i18n/format";
 import { useLocale } from "@/i18n/LocaleProvider";
 import { api, type VoiceAlias, type VoiceAliasCandidate, type VoiceMergeReview } from "@/lib/api";
 import { startLoad } from "@/lib/effectScope";
+import { isEnterKey } from "@/lib/keyboard";
 import { cn } from "@/lib/tailwindClassNames";
 
 const aliasSuggestMinChars = 2;
@@ -23,15 +27,14 @@ const mergedAliasSources = new Set([
   "identity_merged_alias",
 ]);
 
-export type VoiceAliasMessageTone = "success" | "error";
-
-type CandidateResult = { query: string; items: VoiceAliasCandidate[] };
+/** The answer for a query; `error` says why it has none. */
+type CandidateResult = { query: string; items: VoiceAliasCandidate[]; error: unknown };
 
 /**
  * Alias review for one voice actor: the confirmed alias chips, one field that
  * either adds its text as an alias or merges a matching duplicate person, and
- * the undoable merge history. The host decides where feedback goes and how the
- * surrounding record is refreshed.
+ * the undoable merge history. The host decides how the surrounding record is
+ * refreshed.
  */
 export function VoiceAliasPanel({
   personId,
@@ -41,7 +44,6 @@ export function VoiceAliasPanel({
   readOnly = false,
   onAliasesChange,
   onMerged,
-  onMessage,
 }: {
   personId: number;
   personName: string;
@@ -51,9 +53,11 @@ export function VoiceAliasPanel({
   readOnly?: boolean;
   onAliasesChange: (aliases: VoiceAlias[]) => void;
   onMerged: () => void;
-  onMessage: (message: string, tone: VoiceAliasMessageTone) => void;
 }) {
   const { t } = useTranslation();
+  const toast = useToast();
+  const [historyError, setHistoryError] = useState<unknown>(null);
+  const [searchAttempt, setSearchAttempt] = useState(0);
   const [aliasDraft, setAliasDraft] = useState("");
   const [candidateResult, setCandidateResult] = useState<CandidateResult | null>(null);
   const [mergeReviews, setMergeReviews] = useState<VoiceMergeReview[]>([]);
@@ -65,12 +69,8 @@ export function VoiceAliasPanel({
 
   const draft = aliasDraft.trim();
   const searching = canManage && draft.length >= aliasSuggestMinChars;
-  const candidates = candidateResult?.query === draft ? candidateResult.items : null;
+  const candidates = candidateResult?.query === draft ? candidateResult : null;
   const existingAlias = aliases.find((alias) => alias.alias.toLowerCase() === draft.toLowerCase());
-
-  // Hosts pass an inline onMessage; reporting through a stable callback keeps
-  // a parent re-render from restarting the history load or candidate search.
-  const reportError = useStableCallback((key: string) => onMessage(t(key), "error"));
 
   const loadMergeReviews = useStableCallback(async () => {
     if (!canManage && !readOnly) {
@@ -79,8 +79,9 @@ export function VoiceAliasPanel({
     }
     try {
       setMergeReviews(await api.listVoiceMergeReviews(personId));
-    } catch {
-      reportError("creatorBrowse.mergeHistoryFailed");
+      setHistoryError(null);
+    } catch (error) {
+      setHistoryError(error);
     }
   });
 
@@ -93,15 +94,12 @@ export function VoiceAliasPanel({
     return startLoad(
       () => api.listVoiceAliasCandidates(personId, draft),
       {
-        onSuccess: (items) => setCandidateResult({ query: draft, items }),
-        onError: () => {
-          setCandidateResult({ query: draft, items: [] });
-          reportError("creatorBrowse.aliasCandidateSearchFailed");
-        },
+        onSuccess: (items) => setCandidateResult({ query: draft, items, error: null }),
+        onError: (error) => setCandidateResult({ query: draft, items: [], error }),
       },
       { delayMs: 180 },
     );
-  }, [draft, personId, reportError, searching]);
+  }, [draft, personId, searchAttempt, searching]);
 
   const addAlias = async () => {
     if (!draft || existingAlias || pending) return;
@@ -110,9 +108,8 @@ export function VoiceAliasPanel({
       const next = await api.createVoiceAlias(personId, draft);
       onAliasesChange(next);
       setAliasDraft("");
-      onMessage(t("creatorBrowse.aliasSaved"), "success");
-    } catch {
-      onMessage(t("creatorBrowse.aliasSaveFailed"), "error");
+    } catch (error) {
+      toast.notify(toastFromError(error, t("creatorBrowse.aliasSaveFailed")));
     } finally {
       setPending(false);
     }
@@ -122,9 +119,9 @@ export function VoiceAliasPanel({
     try {
       const result = await api.deleteVoiceAlias(personId, alias.id);
       onAliasesChange(result.aliases);
-      onMessage(result.deleted > 0 ? t("creatorBrowse.aliasDeleted") : t("creatorBrowse.primaryAliasKept"), "success");
-    } catch {
-      onMessage(t("creatorBrowse.aliasDeleteFailed"), "error");
+      if (result.deleted === 0) toast.info(t("creatorBrowse.primaryAliasKept"));
+    } catch (error) {
+      toast.notify(toastFromError(error, t("creatorBrowse.aliasDeleteFailed")));
     }
   };
 
@@ -132,15 +129,15 @@ export function VoiceAliasPanel({
     setPending(true);
     try {
       const result = await api.mergeVoiceAliasCandidate(personId, candidate.personId);
-      onMessage(t("creatorBrowse.aliasMerged", { merged: result.mergedName, target: result.targetName }), "success");
+      toast.success(t("creatorBrowse.aliasMerged", { merged: result.mergedName, target: result.targetName }));
       onMerged();
       setCandidateResult((current) =>
         current ? { ...current, items: current.items.filter((item) => item.personId !== candidate.personId) } : current,
       );
       setMergeTarget(null);
       void loadMergeReviews();
-    } catch {
-      onMessage(t("creatorBrowse.aliasMergeFailed"), "error");
+    } catch (error) {
+      toast.notify(toastFromError(error, t("creatorBrowse.aliasMergeFailed")));
     } finally {
       setPending(false);
     }
@@ -149,16 +146,16 @@ export function VoiceAliasPanel({
   const undoMerge = async (review: VoiceMergeReview) => {
     try {
       const result = await api.undoVoiceMerge(personId, review.id);
-      onMessage(t("creatorBrowse.mergeRestored", { name: result.restoredName }), "success");
+      toast.success(t("creatorBrowse.mergeRestored", { name: result.restoredName }));
       onMerged();
       void loadMergeReviews();
-    } catch {
-      onMessage(t("creatorBrowse.mergeUndoFailed"), "error");
+    } catch (error) {
+      toast.notify(toastFromError(error, t("creatorBrowse.mergeUndoFailed")));
     }
   };
 
   const handleDraftKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
-    if (event.key !== "Enter" || event.nativeEvent.isComposing || event.keyCode === 229) return;
+    if (!isEnterKey(event)) return;
     event.preventDefault();
     void addAlias();
   };
@@ -227,13 +224,25 @@ export function VoiceAliasPanel({
                   )}
                 </button>
                 {searching && (
-                  <CandidateList candidates={candidates} onMerge={(candidate) => setMergeTarget(candidate)} />
+                  <CandidateList
+                    result={candidates}
+                    onMerge={(candidate) => setMergeTarget(candidate)}
+                    onRetry={() => setSearchAttempt((value) => value + 1)}
+                  />
                 )}
               </div>
             )}
           </div>
         )}
       </section>
+      {historyError !== null && (
+        <FailureNotice
+          size="line"
+          title={t("failure.mergeHistory")}
+          error={historyError}
+          onRetry={() => void loadMergeReviews()}
+        />
+      )}
       {mergeReviews.length > 0 && (
         <section aria-labelledby={historyLabelId} className="space-y-2.5">
           <SectionLabel id={historyLabelId}>{t("creatorBrowse.mergeHistory")}</SectionLabel>
@@ -317,24 +326,39 @@ function AliasChip({ alias, canDelete, onDelete }: { alias: VoiceAlias; canDelet
 }
 
 function CandidateList({
-  candidates,
+  result,
   onMerge,
+  onRetry,
 }: {
-  candidates: VoiceAliasCandidate[] | null;
+  result: CandidateResult | null;
   onMerge: (candidate: VoiceAliasCandidate) => void;
+  onRetry: () => void;
 }) {
   const { t } = useTranslation();
   const labelId = useId();
+  const candidates = result?.items ?? null;
   const tooManyCandidates = candidates !== null && candidates.length > aliasSuggestMaxResults;
+  if (result && result.error !== null) {
+    return (
+      <div className="border-t p-2">
+        <FailureNotice size="line" title={t("failure.voiceSearch")} error={result.error} onRetry={onRetry} />
+      </div>
+    );
+  }
   return (
     <div className="border-t">
       <div id={labelId} className="px-3 pb-1 pt-2 text-xs font-medium text-muted-foreground">
         {t("creatorBrowse.duplicateCandidates")}
       </div>
       {candidates === null ? (
-        <div className="space-y-2 px-3 pb-3 pt-1" role="status" aria-label={t("common.loading")} aria-busy="true">
-          <div className="h-3 w-2/5 animate-pulse rounded bg-muted" />
-          <div className="h-3 w-3/5 animate-pulse rounded bg-muted" />
+        <div
+          className="skeleton-reveal space-y-2 px-3 pb-3 pt-1"
+          role="status"
+          aria-label={t("common.loading")}
+          aria-busy="true"
+        >
+          <Skeleton className="h-3 w-2/5" />
+          <Skeleton className="h-3 w-3/5" />
         </div>
       ) : tooManyCandidates ? (
         <p className="px-3 pb-2.5 text-xs text-muted-foreground">{t("creatorBrowse.tooManyMatches")}</p>

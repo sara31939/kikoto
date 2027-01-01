@@ -225,7 +225,7 @@ test("mobile reaches personal pages from the account menu without adding bottom 
   await expect(page.getByRole("heading", { name: "Tags", exact: true, level: 1 })).toBeVisible();
   await expect(page.getByRole("list", { name: "Personal tags" }).getByText("Unused")).toBeVisible();
 
-  // Your data is reached through Settings and Quick actions, not the account menu.
+  // Your data is reached through Settings, not the account menu.
   await page.getByRole("button", { name: "Account menu" }).click();
   await expect(account.getByRole("button", { name: "Tags", exact: true })).toBeVisible();
   await expect(account.getByRole("button", { name: "Your data", exact: true })).toHaveCount(0);
@@ -238,11 +238,11 @@ test("@desktop personal pages sit in the sidebar's Personal group", async ({ pag
   const personal = sidebar.getByRole("button", { name: "Personal", exact: true });
   await expect(personal).toHaveAttribute("aria-expanded", "false");
   for (const name of ["History", "Insights", "Tags", "Your data", "Settings"]) {
-    await expect(sidebar.getByRole("button", { name, exact: true })).toHaveCount(0);
+    await expect(sidebar.getByRole("link", { name, exact: true })).toHaveCount(0);
   }
   // A listener has no Manage group, and the account panel repeats only its tiles, Tags, and Settings.
   await expect(sidebar.getByRole("button", { name: "Manage", exact: true })).toHaveCount(0);
-  await expect(sidebar.getByRole("button", { name: "About", exact: true })).toHaveAttribute("aria-current", "page");
+  await expect(sidebar.getByRole("link", { name: "About", exact: true })).toHaveAttribute("aria-current", "page");
   await page.getByRole("button", { name: "User menu" }).click();
   const account = page.getByRole("dialog", { name: "Account" });
   await expect(account.getByRole("button", { name: "About", exact: true })).toHaveCount(0);
@@ -253,17 +253,17 @@ test("@desktop personal pages sit in the sidebar's Personal group", async ({ pag
 
   await personal.click();
   for (const name of ["Tags", "Settings"]) {
-    await expect(sidebar.getByRole("button", { name, exact: true })).toBeVisible();
+    await expect(sidebar.getByRole("link", { name, exact: true })).toBeVisible();
   }
-  await sidebar.getByRole("button", { name: "Settings", exact: true }).click();
+  await sidebar.getByRole("link", { name: "Settings", exact: true }).click();
   // Your data is a section of Settings, which holds no tags.
   await expect(page.getByRole("heading", { name: "Your data", exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "Export", exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "Import", exact: true })).toBeVisible();
 
-  await sidebar.getByRole("button", { name: "Tags", exact: true }).click();
+  await sidebar.getByRole("link", { name: "Tags", exact: true }).click();
   await expect(page).toHaveURL(/\/tags$/);
-  await expect(sidebar.getByRole("button", { name: "Tags", exact: true })).toHaveAttribute("aria-current", "page");
+  await expect(sidebar.getByRole("link", { name: "Tags", exact: true })).toHaveAttribute("aria-current", "page");
   await expect(page.getByRole("list", { name: "Personal tags" })).toBeVisible();
 
   // A link to the former Settings tab opens the Tags page.
@@ -307,7 +307,7 @@ test("merging a tag into a selected existing tag updates the list", async ({ pag
   await expect(list.getByRole("listitem")).toHaveCount(2);
   await expect(list.getByRole("listitem").filter({ hasText: "Example Tag 2" })).toContainText("Used by 6");
 
-  await page.getByRole("radio", { name: "Circles" }).click();
+  await page.getByRole("tab", { name: "Circles" }).click();
   await expect(list.getByText("Example Circle Tag")).toBeVisible();
   expect(log.tagRequests.at(-1)?.searchParams.get("scope")).toBe("circle");
 });
@@ -336,7 +336,7 @@ test("import previews the chosen file, recovers from a failed preview, and impor
     buffer: Buffer.from(JSON.stringify(exportFile)),
   });
 
-  const failure = dialog.getByRole("alert").filter({ hasText: "Preview failed" });
+  const failure = dialog.getByRole("alert").filter({ hasText: "The data could not be previewed." });
   await expect(failure).toBeVisible();
   await expect(failure).not.toContainText("/data/private");
   await expect(importButton).toBeDisabled();

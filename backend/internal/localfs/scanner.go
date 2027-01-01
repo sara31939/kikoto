@@ -7,8 +7,10 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strings"
+	"unicode"
 
 	"github.com/yexca/kikoto/backend/internal/workcode"
 )
@@ -168,7 +170,7 @@ func DiscoverFolders(root string, options Options) ([]WorkFolder, Summary, error
 func walkDiscoveryStart(absRoot string, start string, visit fs.WalkDirFunc, unreadable *unreadableFolders) error {
 	info, err := os.Lstat(start)
 	if err != nil || info.IsDir() {
-		return filepath.WalkDir(start, visit)
+		return walkDir(start, visit)
 	}
 	if !sameFilesystemPath(start, absRoot) {
 		unreadable.add(start)
@@ -188,7 +190,7 @@ func walkFollowingDataRoot(absRoot string, start string, visit fs.WalkDirFunc) e
 			return visit(filepath.Join(start, filepath.FromSlash(name)), entry, walkErr)
 		})
 	}
-	return filepath.WalkDir(start, visit)
+	return walkDir(start, visit)
 }
 
 func discoveryStarts(absRoot string, subRoots []string) ([]string, error) {
@@ -600,19 +602,42 @@ func chooseOutermost(candidates []WorkFolder) []WorkFolder {
 	})
 
 	chosen := make([]WorkFolder, 0, len(candidates))
+	selectedPaths := make(map[string]struct{}, len(candidates))
 	for _, candidate := range candidates {
-		overlaps := false
-		for _, existing := range chosen {
-			if isAncestorOrSame(candidate.AbsPath, existing.AbsPath) || isAncestorOrSame(existing.AbsPath, candidate.AbsPath) {
-				overlaps = true
-				break
-			}
+		// Candidates in a scan share the same root and use slash-separated paths.
+		path := candidate.RelPath
+		if runtime.GOOS == "windows" {
+			path = strings.Map(pathFoldRune, path)
 		}
-		if !overlaps {
+		if !hasSelectedAncestor(path, selectedPaths) {
 			chosen = append(chosen, candidate)
+			selectedPaths[path] = struct{}{}
 		}
 	}
 	return chosen
+}
+
+func hasSelectedAncestor(path string, selected map[string]struct{}) bool {
+	for {
+		if _, found := selected[path]; found {
+			return true
+		}
+		slash := strings.LastIndexByte(path, '/')
+		if slash < 0 {
+			return false
+		}
+		path = path[:slash]
+	}
+}
+
+// filepath.Rel compares path components with Unicode simple folding on Windows.
+func pathFoldRune(char rune) rune {
+	for next := unicode.SimpleFold(char); ; next = unicode.SimpleFold(char) {
+		if next <= char {
+			return next
+		}
+		char = next
+	}
 }
 
 func CollectWorkFiles(root string, workPath string) ([]LocalFile, error) {
@@ -687,21 +712,6 @@ func collectFiles(root string, workPath string) ([]LocalFile, error) {
 // identity. Nanosecond mtime detects same-size replacements during rescanning.
 func FileVersion(info os.FileInfo) string {
 	return fmt.Sprintf("%d:%d", info.Size(), info.ModTime().UnixNano())
-}
-
-func normalizeExtensions(values []string) map[string]struct{} {
-	extensions := make(map[string]struct{}, len(values))
-	for _, value := range values {
-		value = strings.TrimSpace(strings.ToLower(value))
-		if value == "" {
-			continue
-		}
-		if !strings.HasPrefix(value, ".") {
-			value = "." + value
-		}
-		extensions[value] = struct{}{}
-	}
-	return extensions
 }
 
 func relativeDepth(root string, path string) (int, string, error) {

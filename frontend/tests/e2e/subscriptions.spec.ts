@@ -6,13 +6,13 @@ import {
   circleDetailFixture,
   circleSummaryFixture,
   creatorSubscriptionFixture,
+  intervalScheduleFixture,
   librarySourceFixture,
   releaseFeedFamilyFixture,
   releaseFeedPageFixture,
   rolePermissions,
   runtimeSettingsFixture,
   subscriptionLookupFixture,
-  subscriptionScheduleFixture,
   subscriptionViewFixture,
   workFixture,
   workflowRunDetailFixture,
@@ -22,7 +22,7 @@ import {
 } from "./fixtures/api";
 import type {
   CreatorSubscriptionLookup,
-  CreatorSubscriptionSchedule,
+  IntervalSchedule,
   RankingItem,
   RankingList,
   RankingOrder,
@@ -32,6 +32,7 @@ import type {
   RankingSnapshotRef,
   RankingTimeline,
   RankingVariant,
+  RecommendationEventInput,
   ReleaseFeedPage,
   ShownWorksActionResult,
   WorkflowRun,
@@ -50,7 +51,7 @@ type SubscriptionServer = {
   /** The runs a ranking refresh queues. */
   refreshRuns?: RankingRefreshRun[];
   /** The subscription refresh schedule. */
-  schedule?: CreatorSubscriptionSchedule;
+  schedule?: IntervalSchedule;
   /** The newest run of each workflow, as the run list answers by workflow code. */
   workflowRuns?: Record<string, WorkflowRun>;
   /**
@@ -66,6 +67,14 @@ type SubscriptionServer = {
   runs?: Record<string, WorkflowRunDetail>;
   /** The For you draw requests; each answer names its draw number in the work titles. */
   forYouDraws?: ForYouDrawRequest[];
+  /** How many works a For you column draws; one when absent. */
+  forYouWorks?: number;
+  /** Holds back the answer to a For you draw until it resolves. */
+  forYouGate?: Promise<void>;
+  /** The server records a For you draw itself, as one before API level 3 does. */
+  recordsForYouDraws?: boolean;
+  /** The recommendation events reported. */
+  recommendationEvents?: RecommendationEventInput[];
   requests: Array<{ method: string; path: string; body: unknown }>;
   feedQueries: string[];
 };
@@ -201,27 +210,28 @@ function rankingPageFixture(
 /** Waits until the location names these query values; null means the key is absent. */
 const FOR_YOU_COLUMNS: ForYouColumn[] = ["maybe_like", "try_new", "listen_again"];
 
-/** A For you draw of `columns` whose one work per column is titled after the draw number. */
-function forYouDrawFixture(draw: number, columns: ForYouColumn[]): ForYouDraw {
+/** A For you draw of `columns` with `works` works each, titled after the draw number. */
+function forYouDrawFixture(draw: number, columns: ForYouColumn[], works = 1): ForYouDraw {
   return {
     temperature: 3,
     algorithmVersion: "for-you-v1",
     columns: columns.map((column) => {
-      const ordinal = FOR_YOU_COLUMNS.indexOf(column) + 1;
+      const first = FOR_YOU_COLUMNS.indexOf(column) + 1;
       return {
         column,
         coldStart: false,
-        items: [
-          {
+        items: Array.from({ length: works }, (_, index) => {
+          const ordinal = first + index * FOR_YOU_COLUMNS.length;
+          return {
             work: workFixture({
               id: ordinal,
               primaryCode: syntheticWorkCode("RJ", ordinal),
               title: `Example Work ${ordinal} from draw ${draw}`,
             }),
             score: 50,
-            reason: { kind: "unexplored" },
-          },
-        ],
+            reason: { kind: "unexplored" as const },
+          };
+        }),
       };
     }),
   };
@@ -424,8 +434,17 @@ async function mockSubscriptions(page: Page, server: SubscriptionServer) {
     }
     if (url.pathname === "/api/for-you/draw" && server.forYouDraws) {
       const body = request.postDataJSON() as ForYouDrawRequest;
-      server.forYouDraws.push(body);
-      await route.fulfill({ json: forYouDrawFixture(server.forYouDraws.length, body.columns ?? [...FOR_YOU_COLUMNS]) });
+      const number = server.forYouDraws.push(body);
+      const draw = forYouDrawFixture(number, body.columns ?? [...FOR_YOU_COLUMNS], server.forYouWorks);
+      if (!server.recordsForYouDraws) draw.drawId = `draw-${number}`;
+      await server.forYouGate;
+      await route.fulfill({ json: draw });
+      return;
+    }
+    if (url.pathname === "/api/recommendation-events") {
+      const { events } = request.postDataJSON() as { events: RecommendationEventInput[] };
+      server.recommendationEvents?.push(...events);
+      await route.fulfill({ status: 201, json: { recorded: events.length } });
       return;
     }
     if (url.pathname === "/api/circles/RG00001") {
@@ -492,7 +511,7 @@ test.skip("@desktop the feed groups families by day, pages by days, and opening 
   server.feed!.totalDays = 12;
   await mockSubscriptions(page, server);
   await page.goto("/");
-  const navigation = page.getByRole("button", { name: /^Discover/ });
+  const navigation = page.getByRole("link", { name: /^Discover/ });
   await expect(navigation.getByLabel("1 new release")).toBeVisible();
 
   await navigation.click();
@@ -521,10 +540,10 @@ test.skip("@desktop the feed groups families by day, pages by days, and opening 
   await expect(navigation.getByLabel("1 new release")).toHaveCount(0);
 
   // The settings open in a dialog named in the address; Close ends it.
-  const settingsButton = page.getByRole("button", { name: "Subscription settings" });
+  const settingsButton = page.getByRole("button", { name: "Discover settings" });
   await settingsButton.click();
   await expect(page).toHaveURL(/\/discover\?panel=subscriptions$/);
-  const settings = page.getByRole("dialog", { name: "Subscription settings" });
+  const settings = page.getByRole("dialog", { name: "Discover settings" });
   await expect(settings.getByRole("tab", { name: "Subscriptions", selected: true })).toBeVisible();
   await expect(settings.getByText("Refresh schedule")).toBeVisible();
   await settings.getByRole("button", { name: "Close settings" }).click();
@@ -657,8 +676,8 @@ test.skip("@desktop rankings mark changes since the last visit and compare with 
   await expect(ranking.getByRole("listitem", { name: "Example Work 9" })).toContainText("Was #3");
 
   // The settings icon opens the ranking settings from this view.
-  await page.getByRole("button", { name: "Subscription settings" }).click();
-  const settings = page.getByRole("dialog", { name: "Subscription settings" });
+  await page.getByRole("button", { name: "Discover settings" }).click();
+  const settings = page.getByRole("dialog", { name: "Discover settings" });
   await expect(settings.getByRole("tab", { name: "Rankings", selected: true })).toBeVisible();
   await expect(
     settings
@@ -824,7 +843,7 @@ test.skip("@desktop a ranking's orders keep their own place in the location and 
   const ranking = page.getByRole("region", { name: "Rankings", exact: true });
   const items = ranking.getByRole("list").first().getByRole("listitem");
   const sortOrder = ranking.getByRole("radiogroup", { name: "Ranking order" });
-  const newReleases = ranking.getByRole("switch", { name: "Released within 30 days" });
+  const newReleases = ranking.getByRole("switch", { name: "Released in the last 30 days" });
 
   // The chips follow the fixed order, and each dot reflects the order its chip shows.
   await expect(ranking.getByRole("tab")).toHaveCount(2);
@@ -902,7 +921,7 @@ test.skip("@desktop annual rankings share one chip and finished years read as an
   await expect(ranking.getByRole("tab", { name: "DLsite · Annual", selected: true })).toBeVisible();
   // An annual ranking is ordered by popularity or sales, without the 30-day window.
   await expect(ranking.getByRole("radio", { name: "Sales" })).toBeVisible();
-  await expect(ranking.getByRole("switch", { name: "Released within 30 days" })).toHaveCount(0);
+  await expect(ranking.getByRole("switch", { name: "Released in the last 30 days" })).toHaveCount(0);
 
   await ranking.getByRole("combobox", { name: "Year" }).click();
   await page.getByRole("option", { name: "2025" }).click();
@@ -926,7 +945,7 @@ test.skip("@desktop ranking settings show fixed rows and start a ranking when it
   };
   await mockSubscriptions(page, server);
   await page.goto("/discover?view=rankings&panel=rankings");
-  const settings = page.getByRole("dialog", { name: "Subscription settings" });
+  const settings = page.getByRole("dialog", { name: "Discover settings" });
   const dlsite = settings.getByRole("region", { name: "DLsite voice rankings" });
   // The rows follow the fixed order of the chips.
   await expect
@@ -946,7 +965,7 @@ test.skip("@desktop ranking settings show fixed rows and start a ranking when it
   const summary = dayRow.getByRole("button", { name: "24 hours: Every hour · Top 100" });
   await summary.click();
   await expect(summary).toHaveAttribute("aria-expanded", "true");
-  await dayRow.getByRole("combobox", { name: "Pull interval · 24 hours" }).click();
+  await dayRow.getByRole("combobox", { name: "Interval · 24 hours" }).click();
   await page.getByRole("option", { name: "20 minutes" }).click();
   await dayRow.getByRole("combobox", { name: "Depth · 24 hours" }).click();
   await page.getByRole("option", { name: "Top 50" }).click();
@@ -1033,7 +1052,7 @@ test.skip("@desktop the settings state each workflow's latest run and open it in
     }),
     rankingPages: { "1:": rankingPageFixture(day, null, []) },
     refreshRuns: [{ runId: 65, status: "queued", workflowCode: "dlsite_popular_collection" }],
-    schedule: subscriptionScheduleFixture({ latestRun: { id: 62, status: "succeeded" } }),
+    schedule: intervalScheduleFixture({ latestRun: { id: 62, status: "succeeded" } }),
     workflowRuns: {
       dlsite_popular_collection: endedRun(61, "dlsite_popular_collection", "failed"),
       creator_subscription_refresh: endedRun(62, "creator_subscription_refresh", "succeeded"),
@@ -1042,7 +1061,7 @@ test.skip("@desktop the settings state each workflow's latest run and open it in
   };
   await mockSubscriptions(page, server);
   await page.goto("/discover?view=rankings&panel=rankings");
-  const settings = page.getByRole("dialog", { name: "Subscription settings" });
+  const settings = page.getByRole("dialog", { name: "Discover settings" });
 
   // A failed pull is named with its time and opens its run. A remote workflow shows once a remote list exists.
   const pull = settings.getByRole("group", { name: "Latest DLsite pull" });
@@ -1068,7 +1087,7 @@ test.skip("@desktop the settings state each workflow's latest run and open it in
   await page.getByRole("button", { name: "View run" }).click();
   await expect(page).toHaveURL(/\/workflows\?run=63$/);
 
-  // The watch has no schedule of its own; its latest run is whichever ran last, a subscription refresh's included.
+  // The watch's latest run is whichever ran last, its schedule's or one started by hand.
   await page.goto("/discover?view=watch&panel=watch");
   const check = settings.getByRole("group", { name: "Latest check" });
   await expect(check).toContainText("Succeeded");
@@ -1084,7 +1103,7 @@ test.skip("@desktop an account that only syncs metadata runs the refresh and see
     requests: [],
     feedQueries: [],
     permissions: ["library:read", "metadata:sync"],
-    schedule: subscriptionScheduleFixture({
+    schedule: intervalScheduleFixture({
       latestRun: { id: 62, status: "failed" },
       lastRunAt: "2026-10-14 09:00:00",
       lastError: "upstream refused",
@@ -1092,12 +1111,12 @@ test.skip("@desktop an account that only syncs metadata runs the refresh and see
   };
   await mockSubscriptions(page, server);
   await page.goto("/discover?panel=subscriptions");
-  const settings = page.getByRole("dialog", { name: "Subscription settings" });
+  const settings = page.getByRole("dialog", { name: "Discover settings" });
   const refresh = settings.getByRole("group", { name: "Latest refresh" });
   await expect(refresh).toContainText("Failed");
   await expect(refresh.getByRole("button")).toHaveCount(0);
   await expect(settings.getByRole("button", { name: "Refresh now" })).toBeEnabled();
-  await expect(settings.getByRole("switch", { name: "Refresh automatically" })).toBeEnabled();
+  await expect(settings.getByRole("switch", { name: "Run automatically" })).toBeEnabled();
   await settings.getByRole("button", { name: "Refresh now" }).click();
   await expect.poll(() => server.requests.some((request) => request.path === "/api/subscriptions/refresh")).toBe(true);
   // The notice has no run to open.
@@ -1258,11 +1277,10 @@ test.skip("@desktop release cards offer the watch action and light it on watched
   const watch = entry.getByRole("button", { name: "Add to Availability Watch" });
   await expect(watch).toBeVisible();
   await watch.click();
-  await expect(page.getByText(`${syntheticWorkCode("RJ", 1)} is now in Availability Watch.`)).toBeVisible();
+  await expect(entry.getByRole("img", { name: "In Availability Watch" })).toBeVisible();
   expect(server.requests.find((request) => request.path === "/api/availability-watch/targets")?.body).toEqual({
     targetCodes: [syntheticWorkCode("RJ", 1)],
   });
-  await expect(entry.getByRole("img", { name: "In Availability Watch" })).toBeVisible();
 });
 
 test.skip("@desktop the feed page's works can have their metadata synced and their sources checked", async ({
@@ -1360,10 +1378,10 @@ test("@desktop For you keeps its draw across pages and reloads until a column is
   await expect(maybeLike.getByText("Example Work 1 from draw 1")).toBeVisible();
   const sidebar = page.locator("aside nav");
 
-  await expect(sidebar.getByRole("button", { name: "Discover", exact: true })).toHaveCount(0);
-  await sidebar.getByRole("button", { name: "Library", exact: true }).click();
+  await expect(sidebar.getByRole("link", { name: "Discover", exact: true })).toHaveCount(0);
+  await sidebar.getByRole("link", { name: "Library", exact: true }).click();
   await expect(page).toHaveURL(/\/$/);
-  await sidebar.getByRole("button", { name: "For you", exact: true }).click();
+  await sidebar.getByRole("link", { name: "For you", exact: true }).click();
   await expect(maybeLike.getByText("Example Work 1 from draw 1")).toBeVisible();
   await page.reload();
   await expect(maybeLike.getByText("Example Work 1 from draw 1")).toBeVisible();
@@ -1373,8 +1391,8 @@ test("@desktop For you keeps its draw across pages and reloads until a column is
   await page.getByRole("button", { name: "Draw Maybe like again" }).click();
   await expect(maybeLike.getByText("Example Work 1 from draw 2")).toBeVisible();
   expect(server.forYouDraws?.[1]?.columns).toEqual(["maybe_like"]);
-  await sidebar.getByRole("button", { name: "Library", exact: true }).click();
-  await sidebar.getByRole("button", { name: "For you", exact: true }).click();
+  await sidebar.getByRole("link", { name: "Library", exact: true }).click();
+  await sidebar.getByRole("link", { name: "For you", exact: true }).click();
   await expect(maybeLike.getByText("Example Work 1 from draw 2")).toBeVisible();
   expect(server.forYouDraws).toHaveLength(2);
 
@@ -1399,6 +1417,115 @@ test("For you opens again on the column last chosen on a narrow screen", async (
   await page.goto("/for-you");
   await expect(columns.getByRole("tab", { name: "Try new" })).toHaveAttribute("aria-selected", "true");
   await expect(page.getByText("Example Work 2 from draw 1")).toBeVisible();
+});
+
+test("For you reports a column's works once, when the column is on screen", async ({ page }) => {
+  const events: RecommendationEventInput[] = [];
+  const server: SubscriptionServer = { requests: [], feedQueries: [], forYouDraws: [], recommendationEvents: events };
+  await mockSubscriptions(page, server);
+  const reported = () => events.map((event) => `${event.eventType} ${event.contextId} ${event.workId}`);
+  const columns = page.getByRole("tablist", { name: "For you column" });
+  await page.goto("/for-you");
+  await expect(page.getByText("Example Work 1 from draw 1")).toBeVisible();
+  await expect.poll(reported).toEqual(["impression maybe_like 1"]);
+  expect(events[0]).toMatchObject({ surface: "for_you", rank: 1, score: 50, algorithmVersion: "for-you-v1" });
+
+  await columns.getByRole("tab", { name: "Try new" }).click();
+  await expect(page.getByText("Example Work 2 from draw 1")).toBeVisible();
+  await expect.poll(reported).toEqual(["impression maybe_like 1", "impression try_new 2"]);
+
+  // Showing the same draw again, by its tab or after a reload, adds nothing:
+  // the next report is the column shown for the first time by a wide window,
+  // tall enough here to hold all three.
+  await columns.getByRole("tab", { name: "Maybe like" }).click();
+  await expect(page.getByText("Example Work 1 from draw 1")).toBeVisible();
+  await page.reload();
+  await expect(page.getByText("Example Work 1 from draw 1")).toBeVisible();
+  await page.setViewportSize({ width: 1600, height: 1300 });
+  await expect(page.getByText("Example Work 3 from draw 1")).toBeVisible();
+  const shown = ["impression maybe_like 1", "impression try_new 2", "impression listen_again 3"];
+  await expect.poll(reported).toEqual(shown);
+
+  await page.getByRole("button", { name: "Draw Try new again" }).click();
+  await expect(page.getByText("Example Work 2 from draw 2")).toBeVisible();
+  await expect.poll(reported).toEqual([...shown, "impression try_new 2"]);
+});
+
+test("@desktop For you reports a column below the fold once its works are scrolled into view", async ({ page }) => {
+  // Simple cards stack the three columns, each most of a screen tall.
+  await page.setViewportSize({ width: 1600, height: 900 });
+  const events: RecommendationEventInput[] = [];
+  const server: SubscriptionServer = {
+    requests: [],
+    feedQueries: [],
+    forYouDraws: [],
+    forYouWorks: 6,
+    recommendationEvents: events,
+  };
+  await mockSubscriptions(page, server);
+  // Each report holds the whole column, so its first work stands for it.
+  const reported = () => events.filter((event) => event.rank === 1).map((event) => event.contextId);
+  const works = (name: string) => page.getByRole("region", { name }).getByRole("list").first();
+  /** Scrolls so that `visible` pixels of the works show at the bottom of the window, and lets it settle. */
+  const reveal = (name: string, visible: number) =>
+    works(name).evaluate(async (list, pixels) => {
+      window.scrollBy(0, list.getBoundingClientRect().top - window.innerHeight + pixels);
+      for (let frame = 0; frame < 3; frame += 1) await new Promise(requestAnimationFrame);
+    }, visible);
+
+  await page.goto("/for-you");
+  await expect(page.getByText("Example Work 1 from draw 1")).toBeVisible();
+  await expect.poll(reported).toEqual(["maybe_like"]);
+  expect(events).toHaveLength(6);
+
+  // The heading and the edge of the first cards are not the works, and neither
+  // is what the page header covers: with just over half of its works left in the
+  // window, Try new is still unreported when Listen again is.
+  await reveal("Try new", 60);
+  await expect(page.getByRole("heading", { name: "Try new" })).toBeInViewport();
+  await works("Try new").evaluate((list) => {
+    const { bottom, height } = list.getBoundingClientRect();
+    window.scrollBy(0, bottom - height / 2 - 20);
+  });
+  await expect.poll(reported).toEqual(["maybe_like", "listen_again"]);
+
+  await reveal("Try new", 600);
+  await expect.poll(reported).toEqual(["maybe_like", "listen_again", "try_new"]);
+
+  // Scrolling back shows no new draw. One that arrives while its column is out
+  // of view waits for it, and one of the column in view does not.
+  await page.getByRole("button", { name: "Draw Maybe like again" }).scrollIntoViewIfNeeded();
+  let release = () => {};
+  server.forYouGate = new Promise((resolve) => {
+    release = resolve;
+  });
+  await page.getByRole("button", { name: "Draw Maybe like again" }).click();
+  await reveal("Listen again", 600);
+  release();
+  await expect(page.getByText("Example Work 1 from draw 2")).toBeAttached();
+  await page.getByRole("button", { name: "Draw Listen again again" }).click();
+  await expect.poll(reported).toEqual(["maybe_like", "listen_again", "try_new", "listen_again"]);
+  await reveal("Maybe like", 600);
+  await expect.poll(reported).toEqual(["maybe_like", "listen_again", "try_new", "listen_again", "maybe_like"]);
+  expect(events).toHaveLength(30);
+});
+
+test("For you leaves showings to a server that records them at the draw", async ({ page }) => {
+  const events: RecommendationEventInput[] = [];
+  const server: SubscriptionServer = {
+    requests: [],
+    feedQueries: [],
+    forYouDraws: [],
+    recordsForYouDraws: true,
+    recommendationEvents: events,
+  };
+  await mockSubscriptions(page, server);
+  await page.goto("/for-you");
+  const work = page.getByText("Example Work 1 from draw 1");
+  await expect(work).toBeVisible();
+  await work.click();
+  // Opens are reported either way, and nothing was reported before this one.
+  await expect.poll(() => events.map((event) => event.eventType)).toEqual(["open"]);
 });
 
 test.skip("Demo shows a sample feed without actions", async ({ page }) => {

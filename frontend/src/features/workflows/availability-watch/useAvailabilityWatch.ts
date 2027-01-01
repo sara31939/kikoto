@@ -1,24 +1,24 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import { workflowCopy } from "@/features/workflows/workflowPageModel";
-import { api, type AvailabilityWatch, type LibrarySource } from "@/lib/api";
+import { api, type AvailabilityWatch, type AvailabilityWatchSource } from "@/lib/api";
 import { startLoad } from "@/lib/effectScope";
+import { remoteSourceServesFiles } from "@/lib/remoteSourceCapabilities";
 
 const POLL_INTERVAL_MS = 5000;
 
 export type AvailabilityWatchState = ReturnType<typeof useAvailabilityWatch>;
 
 /**
- * The shared watch, its compatible remote sources, and one poll, for every
+ * The shared watch, the sources it can check, and one poll, for every
  * surface of a page that shows the watch. It loads the first time it becomes
  * active, reads the watch again on each later activation, and polls only
  * while active and the page is visible.
  */
 export function useAvailabilityWatch(active: boolean) {
   const [watch, setWatch] = useState<AvailabilityWatch | null>(null);
-  const [sources, setSources] = useState<LibrarySource[]>([]);
+  const [remoteSources, setRemoteSources] = useState<AvailabilityWatchSource[]>([]);
   const [loading, setLoading] = useState(false);
-  const [loadError, setLoadError] = useState("");
+  const [loadError, setLoadError] = useState<unknown>(null);
   const [loadKey, setLoadKey] = useState(0);
   const loaded = watch !== null;
   // The first load needs no immediate second read when polling starts.
@@ -27,7 +27,7 @@ export function useAvailabilityWatch(active: boolean) {
   const refresh = useCallback(async () => {
     const next = await api.getAvailabilityWatch();
     setWatch(next);
-    setLoadError("");
+    setLoadError(null);
     return next;
   }, []);
 
@@ -38,16 +38,10 @@ export function useAvailabilityWatch(active: boolean) {
       onSuccess: ([next, nextSources]) => {
         fresh.current = true;
         setWatch(next);
-        setSources(
-          nextSources.filter(
-            (source) =>
-              source.enabled && ["kikoeru_compatible", "kikoeru_compatible_number178"].includes(source.sourceType),
-          ),
-        );
-        setLoadError("");
+        setRemoteSources(nextSources.filter((source) => source.enabled && remoteSourceServesFiles(source)));
+        setLoadError(null);
       },
-      onError: (error) =>
-        setLoadError(error instanceof Error ? error.message : workflowCopy("availabilityWatchLoadFailed")),
+      onError: setLoadError,
       onSettled: () => setLoading(false),
     });
   }, [active, loaded, loadKey]);
@@ -69,6 +63,8 @@ export function useAvailabilityWatch(active: boolean) {
     };
   }, [active, loaded, refresh]);
 
+  const indexSources = watch?.indexSources;
+  const sources = useMemo(() => [...remoteSources, ...(indexSources ?? [])], [remoteSources, indexSources]);
   const sourceName = useCallback(
     (sourceId: number | null) =>
       sourceId ? (sources.find((source) => source.id === sourceId)?.displayName ?? `#${sourceId}`) : "",
@@ -78,14 +74,14 @@ export function useAvailabilityWatch(active: boolean) {
   return {
     watch,
     sources,
-    loading: loading || (active && !loaded && !loadError),
+    loading: loading || (active && !loaded && loadError === null),
     loadError,
     setWatch,
     refresh,
     sourceName,
     /** Loads the watch and its sources again after a failed first load. */
     retry: () => {
-      setLoadError("");
+      setLoadError(null);
       setLoadKey((value) => value + 1);
     },
   };

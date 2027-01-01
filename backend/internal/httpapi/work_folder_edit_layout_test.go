@@ -87,6 +87,7 @@ func move(locationID int64, path string) map[string]any {
 }
 
 func TestWorkFolderEditMovesFilesAndKeepsTheirMediaItems(t *testing.T) {
+	t.Parallel()
 	fixture := newFolderEditFixture(t, serveFolderEditMedia)
 	before := fixture.withSecondTrack(t)
 	originalName := filepath.ToSlash(fixture.originalPath)[len(fixture.root)+1:]
@@ -127,6 +128,7 @@ func TestWorkFolderEditMovesFilesAndKeepsTheirMediaItems(t *testing.T) {
 }
 
 func TestWorkFolderEditLetsFilesTradePlaces(t *testing.T) {
+	t.Parallel()
 	fixture := newFolderEditFixture(t, serveFolderEditMedia)
 	before := fixture.withSecondTrack(t)
 	originalName := filepath.ToSlash(fixture.originalPath)[len(fixture.root)+1:]
@@ -200,7 +202,7 @@ func (fixture folderEditFixture) cancelRun(t *testing.T, runID int64) {
 // place and its staging folder is gone.
 func (fixture folderEditFixture) waitForPutBack(t *testing.T, originalName, stagingAbs string) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(testHangTimeout)
 	for {
 		content, err := os.ReadFile(fixture.targetFile(originalName))
 		if err == nil && string(content) == "synthetic audio" {
@@ -211,7 +213,7 @@ func (fixture folderEditFixture) waitForPutBack(t *testing.T, originalName, stag
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	for deadline := time.Now().Add(5 * time.Second); ; {
+	for deadline := time.Now().Add(testHangTimeout); ; {
 		if _, err := os.Stat(filepath.Dir(stagingAbs)); os.IsNotExist(err) {
 			break
 		}
@@ -224,7 +226,7 @@ func (fixture folderEditFixture) waitForPutBack(t *testing.T, originalName, stag
 
 func (fixture folderEditFixture) waitForJobStatus(t *testing.T, jobID int64, want string) {
 	t.Helper()
-	for deadline := time.Now().Add(5 * time.Second); ; {
+	for deadline := time.Now().Add(testHangTimeout); ; {
 		var status string
 		if err := fixture.db.QueryRow("SELECT status FROM workflow_job WHERE id = ?", jobID).Scan(&status); err != nil {
 			t.Fatal(err)
@@ -240,6 +242,7 @@ func (fixture folderEditFixture) waitForJobStatus(t *testing.T, jobID int64, wan
 }
 
 func TestWorkFolderEditCancelledWhileWaitingPutsMovedFilesBack(t *testing.T) {
+	t.Parallel()
 	fixture := newFolderEditFixture(t, serveFolderEditMedia)
 	job, originalName, stagingAbs := fixture.queueLiftedFolderEdit(t)
 	fixture.cancelRun(t, job.RunID)
@@ -262,13 +265,14 @@ func waitForWorker(t *testing.T, result <-chan error) error {
 	select {
 	case err := <-result:
 		return err
-	case <-time.After(5 * time.Second):
+	case <-time.After(testHangTimeout):
 		t.Fatal("a job waiting for the library folders kept waiting after its run stopped")
 		return nil
 	}
 }
 
 func TestWorkFolderEditCancelledWhileWaitingForLibraryFoldersPutsMovedFilesBack(t *testing.T) {
+	t.Parallel()
 	fixture := newFolderEditFixture(t, serveFolderEditMedia)
 	job, originalName, stagingAbs := fixture.queueLiftedFolderEdit(t)
 	result := fixture.runQueuedJobBehindLibraryHolder(t, context.Background(), job.ID)
@@ -283,6 +287,7 @@ func TestWorkFolderEditCancelledWhileWaitingForLibraryFoldersPutsMovedFilesBack(
 }
 
 func TestWorkFolderEditStoppedWhileWaitingForLibraryFoldersStaysRecoverable(t *testing.T) {
+	t.Parallel()
 	fixture := newFolderEditFixture(t, serveFolderEditMedia)
 	job, originalName, stagingAbs := fixture.queueLiftedFolderEdit(t)
 	lifetime, stop := context.WithCancelCause(context.Background())
@@ -311,6 +316,7 @@ func TestWorkFolderEditStoppedWhileWaitingForLibraryFoldersStaysRecoverable(t *t
 }
 
 func TestStartupSettlesCancelledWorkFolderEditWhoseSettlementStopped(t *testing.T) {
+	t.Parallel()
 	fixture := newFolderEditFixture(t, serveFolderEditMedia)
 	job, originalName, stagingAbs := fixture.queueLiftedFolderEdit(t)
 	fixture.server.mediaCleanupMu.Lock()
@@ -331,6 +337,7 @@ func TestStartupSettlesCancelledWorkFolderEditWhoseSettlementStopped(t *testing.
 }
 
 func TestWorkFolderEditPutsMovedFilesBackWhenItStops(t *testing.T) {
+	t.Parallel()
 	fixture := newFolderEditFixture(t, serveFolderEditMedia)
 	siblingFolderID := fixture.addSiblingFolder(t, map[string]string{"selected.txt": "copied into the edited folder"})
 	originalName := filepath.ToSlash(fixture.originalPath)[len(fixture.root)+1:]
@@ -369,17 +376,8 @@ func TestWorkFolderEditPutsMovedFilesBackWhenItStops(t *testing.T) {
 	if err := fixture.server.retryFailedWorkflowJob(context.Background(), job.RunID); err != nil {
 		t.Fatal(err)
 	}
-	if err := fixture.db.QueryRow(`SELECT payload_json, checkpoint_json, retry_count, max_retries FROM workflow_job WHERE id = ?`, job.ID).Scan(
-		&job.PayloadJSON, &job.CheckpointJSON, &job.RetryCount, &job.MaxRetries,
-	); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := fixture.db.Exec("UPDATE workflow_job SET status = 'running' WHERE id = ?", job.ID); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := fixture.db.Exec("UPDATE workflow_run SET status = 'running' WHERE id = ?", job.RunID); err != nil {
-		t.Fatal(err)
-	}
+	job = claimTestJob(t, fixture.server, job.ID)
+
 	if err := fixture.server.executeWorkFolderEditJob(context.Background(), job); err != nil {
 		t.Fatal(err)
 	}
@@ -390,6 +388,7 @@ func TestWorkFolderEditPutsMovedFilesBackWhenItStops(t *testing.T) {
 }
 
 func TestWorkFolderEditMovedOntoARemovedFileKeepsItsOwnItem(t *testing.T) {
+	t.Parallel()
 	fixture := newFolderEditFixture(t, serveFolderEditMedia)
 	before := fixture.withSecondTrack(t)
 	originalName := filepath.ToSlash(fixture.originalPath)[len(fixture.root)+1:]
@@ -410,6 +409,7 @@ func TestWorkFolderEditMovedOntoARemovedFileKeepsItsOwnItem(t *testing.T) {
 }
 
 func TestWorkFolderEditRetryFinishesAfterAMergedSourceWasCleared(t *testing.T) {
+	t.Parallel()
 	fixture := newFolderEditFixture(t, serveFolderEditMedia)
 	siblingFolderID := fixture.addSiblingFolder(t, map[string]string{"selected.txt": "copied into the edited folder"})
 	job := fixture.apply(t, map[string]any{
@@ -469,20 +469,8 @@ func TestWorkFolderEditRetryFinishesAfterAMergedSourceWasCleared(t *testing.T) {
 	if err := fixture.server.retryFailedWorkflowJob(ctx, job.RunID); err != nil {
 		t.Fatal(err)
 	}
-	if err := fixture.db.QueryRow(`SELECT payload_json, checkpoint_json, retry_count, max_retries FROM workflow_job WHERE id = ?`, job.ID).Scan(
-		&job.PayloadJSON, &job.CheckpointJSON, &job.RetryCount, &job.MaxRetries,
-	); err != nil {
-		t.Fatal(err)
-	}
-	for _, statement := range []string{"UPDATE workflow_job SET status = 'running' WHERE id = ?", "UPDATE workflow_run SET status = 'running' WHERE id = ?"} {
-		id := job.ID
-		if strings.Contains(statement, "workflow_run") {
-			id = job.RunID
-		}
-		if _, err := fixture.db.Exec(statement, id); err != nil {
-			t.Fatal(err)
-		}
-	}
+	job = claimTestJob(t, fixture.server, job.ID)
+
 	if err := fixture.server.executeWorkFolderEditJob(ctx, job); err != nil {
 		t.Fatalf("retrying an edit whose merged source is gone: %v", err)
 	}
@@ -495,6 +483,7 @@ func TestWorkFolderEditRetryFinishesAfterAMergedSourceWasCleared(t *testing.T) {
 }
 
 func TestWorkFolderEditMergeKeepsAFileWhoseReviewedCopyIsGone(t *testing.T) {
+	t.Parallel()
 	fixture := newFolderEditFixture(t, serveFolderEditMedia)
 	originalName := filepath.ToSlash(fixture.originalPath)[len(fixture.root)+1:]
 	siblingFolderID := fixture.addSiblingFolder(t, map[string]string{"Same/copy.mp3": "synthetic audio"})
@@ -525,6 +514,7 @@ func TestWorkFolderEditMergeKeepsAFileWhoseReviewedCopyIsGone(t *testing.T) {
 }
 
 func TestWorkFolderEditRejectsLayoutsThatCollide(t *testing.T) {
+	t.Parallel()
 	fixture := newFolderEditFixture(t, serveFolderEditMedia)
 	before := fixture.withSecondTrack(t)
 	originalName := filepath.ToSlash(fixture.originalPath)[len(fixture.root)+1:]
@@ -546,6 +536,7 @@ func TestWorkFolderEditRejectsLayoutsThatCollide(t *testing.T) {
 }
 
 func TestWorkFolderEditPlacesAnAddedFileAtItsTargetPath(t *testing.T) {
+	t.Parallel()
 	fixture := newFolderEditFixture(t, serveFolderEditMedia)
 	siblingFolderID := fixture.addSiblingFolder(t, map[string]string{folderEditVTTPath: lyricsFetchVTT})
 	addition := localAddition(siblingFolderID, folderEditVTTPath)
@@ -575,6 +566,7 @@ func (fixture folderEditFixture) mergeCheck(t *testing.T, body map[string]any) w
 }
 
 func TestWorkFolderEditMergeReportsLostFilesAndDeletesTheFolder(t *testing.T) {
+	t.Parallel()
 	fixture := newFolderEditFixture(t, serveFolderEditMedia)
 	siblingFolderID := fixture.addSiblingFolder(t, map[string]string{
 		"only-here.txt":  "a note no other folder holds",
@@ -624,6 +616,7 @@ func TestWorkFolderEditMergeReportsLostFilesAndDeletesTheFolder(t *testing.T) {
 }
 
 func TestWorkFolderEditMergeKeepsAFolderThatChangedAfterReview(t *testing.T) {
+	t.Parallel()
 	fixture := newFolderEditFixture(t, serveFolderEditMedia)
 	siblingFolderID := fixture.addSiblingFolder(t, map[string]string{"reviewed.txt": "reviewed"})
 	job := fixture.apply(t, map[string]any{"mergeFolderIds": []int64{siblingFolderID}})
@@ -650,6 +643,7 @@ func TestWorkFolderEditMergeKeepsAFolderThatChangedAfterReview(t *testing.T) {
 }
 
 func TestWorkFolderEditMergeKeepsAFileRewrittenWithTheSameSize(t *testing.T) {
+	t.Parallel()
 	fixture := newFolderEditFixture(t, serveFolderEditMedia)
 	siblingFolderID := fixture.addSiblingFolder(t, map[string]string{"reviewed.txt": "reviewed"})
 	job := fixture.apply(t, map[string]any{"mergeFolderIds": []int64{siblingFolderID}})
@@ -686,6 +680,7 @@ func (fixture folderEditFixture) siblingMerge(t *testing.T, folderID int64) work
 }
 
 func TestWorkFolderEditMergedFileReadsUnavailableOnceDeleted(t *testing.T) {
+	t.Parallel()
 	fixture := newFolderEditFixture(t, serveFolderEditMedia)
 	siblingFolderID := fixture.addSiblingFolder(t, map[string]string{"first.mp3": "first synthetic audio", "second.mp3": "second synthetic audio"})
 	merge := fixture.siblingMerge(t, siblingFolderID)
@@ -719,6 +714,7 @@ func TestWorkFolderEditMergedFileReadsUnavailableOnceDeleted(t *testing.T) {
 }
 
 func TestWorkFolderEditMergeResumesAfterTheFolderWasCleared(t *testing.T) {
+	t.Parallel()
 	fixture := newFolderEditFixture(t, serveFolderEditMedia)
 	siblingFolderID := fixture.addSiblingFolder(t, map[string]string{"reviewed.mp3": "synthetic audio"})
 	job := fixture.apply(t, map[string]any{"mergeFolderIds": []int64{siblingFolderID}})
@@ -749,6 +745,7 @@ func TestWorkFolderEditMergeResumesAfterTheFolderWasCleared(t *testing.T) {
 }
 
 func TestWorkFolderEditMergeRequiresTheReviewOfTheSameFiles(t *testing.T) {
+	t.Parallel()
 	fixture := newFolderEditFixture(t, serveFolderEditMedia)
 	siblingFolderID := fixture.addSiblingFolder(t, map[string]string{"reviewed.txt": "reviewed"})
 	body := map[string]any{"mergeFolderIds": []int64{siblingFolderID}}
@@ -771,6 +768,7 @@ func TestWorkFolderEditMergeRequiresTheReviewOfTheSameFiles(t *testing.T) {
 }
 
 func TestWorkFolderEditRefusesToMergeAFolderOfAWorkAFetchIsFilling(t *testing.T) {
+	t.Parallel()
 	fixture := newFolderEditFixture(t, serveFolderEditMedia)
 	siblingFolderID := fixture.addSiblingFolder(t, map[string]string{"reviewed.txt": "reviewed"})
 	body := map[string]any{"mergeFolderIds": []int64{siblingFolderID}}
@@ -797,6 +795,7 @@ func TestWorkFolderEditRefusesToMergeAFolderOfAWorkAFetchIsFilling(t *testing.T)
 }
 
 func TestWorkFolderEditMergeCheckDoesNotKeepAFileTheEditReplaces(t *testing.T) {
+	t.Parallel()
 	fixture := newFolderEditFixture(t, serveFolderEditMedia)
 	originalName := filepath.ToSlash(fixture.originalPath)[len(fixture.root)+1:]
 	siblingFolderID := fixture.addSiblingFolder(t, map[string]string{
@@ -815,6 +814,7 @@ func TestWorkFolderEditMergeCheckDoesNotKeepAFileTheEditReplaces(t *testing.T) {
 }
 
 func TestWorkFolderEditRefusesToMergeTheEditedFolder(t *testing.T) {
+	t.Parallel()
 	fixture := newFolderEditFixture(t, serveFolderEditMedia)
 	response := fixture.request(t, fixture.server.planWorkFolderEdit, map[string]any{"mergeFolderIds": []int64{fixture.folderID}})
 	if response.Code != http.StatusBadRequest {
@@ -823,6 +823,7 @@ func TestWorkFolderEditRefusesToMergeTheEditedFolder(t *testing.T) {
 }
 
 func TestWorkFolderEditMovedFileKeepsItsItemWhenItsOtherCopyIsMergedAway(t *testing.T) {
+	t.Parallel()
 	fixture := newFolderEditFixture(t, serveFolderEditMedia)
 	originalName := filepath.ToSlash(fixture.originalPath)[len(fixture.root)+1:]
 	copyPath := filepath.Join(fixture.dataRoot, "RJ00000001 copy", filepath.FromSlash(originalName))
@@ -860,6 +861,7 @@ func TestWorkFolderEditMovedFileKeepsItsItemWhenItsOtherCopyIsMergedAway(t *test
 }
 
 func TestWorkFolderEditMergeRefusesALossTheReviewDidNotReport(t *testing.T) {
+	t.Parallel()
 	fixture := newFolderEditFixture(t, serveFolderEditMedia)
 	siblingFolderID := fixture.addSiblingFolder(t, map[string]string{"Same/copy.mp3": "synthetic audio"})
 	body := map[string]any{"mergeFolderIds": []int64{siblingFolderID}}
@@ -884,6 +886,7 @@ func TestWorkFolderEditMergeRefusesALossTheReviewDidNotReport(t *testing.T) {
 }
 
 func TestWorkFolderEditMergeLeavesNASMetadataOutOfTheReview(t *testing.T) {
+	t.Parallel()
 	fixture := newFolderEditFixture(t, serveFolderEditMedia)
 	siblingFolderID := fixture.addSiblingFolder(t, map[string]string{
 		"only-here.txt": "a note no other folder holds",
@@ -907,6 +910,7 @@ func TestWorkFolderEditMergeLeavesNASMetadataOutOfTheReview(t *testing.T) {
 }
 
 func TestWorkFolderEditKeepsARemovedFileRewrittenAfterPlanning(t *testing.T) {
+	t.Parallel()
 	fixture := newFolderEditFixture(t, serveFolderEditMedia)
 	job := fixture.apply(t, map[string]any{"removeLocationIds": []int64{fixture.originalLocationID}})
 	// Another writer, such as a Fetch, puts a new version at the path.
@@ -926,6 +930,7 @@ func TestWorkFolderEditKeepsARemovedFileRewrittenAfterPlanning(t *testing.T) {
 }
 
 func TestWorkFolderEditReplacesOnlyTheExactRemovedFile(t *testing.T) {
+	t.Parallel()
 	fixture := newFolderEditFixture(t, serveFolderEditMedia)
 	originalName := strings.TrimPrefix(fixture.originalPath, fixture.root+"/")
 	otherName := strings.ToLower(originalName)

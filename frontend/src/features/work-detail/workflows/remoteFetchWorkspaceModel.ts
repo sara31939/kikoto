@@ -1,3 +1,4 @@
+import i18n from "@/i18n";
 import {
   type RemoteFetchFileDecision,
   type RemoteFetchEdition,
@@ -8,7 +9,7 @@ import {
   type RemoteWorkSavePlan,
   type SourceAvailabilitySource,
 } from "../../../lib/api";
-import { buildRemoteTree, type TreeNode, type TreeTrack } from "../media/mediaTreeModel";
+import { buildRemoteTree, flattenTreeFiles, type TreeNode } from "../media/mediaTreeModel";
 import { formatRemoteFetchPlanConflict, hasRemoteFetchConflicts } from "../../../lib/remoteFetchPlan";
 
 /** The folders an edition is stored in, also when a response omits the list. */
@@ -328,7 +329,7 @@ function createDemoFetchPreparation(
           {
             remoteCode: canonicalCode,
             language: "",
-            label: "Origin edition",
+            label: i18n.t("remoteFetch.originEdition"),
             displayOrder: 0,
             current: true,
             origin: true,
@@ -339,7 +340,7 @@ function createDemoFetchPreparation(
     primaryCode: edition.remoteCode || canonicalCode,
     title: detail.title,
     metadataLanguage: edition.language,
-    editionLabel: edition.label || (edition.origin ? "Origin edition" : "Language edition"),
+    editionLabel: edition.label || i18n.t(edition.origin ? "remoteFetch.originEdition" : "remoteFetch.languageEdition"),
     translationKind: edition.origin ? "origin" : "unknown",
     classificationSource: "demo-preview",
     makerId: "",
@@ -352,7 +353,7 @@ function createDemoFetchPreparation(
     requestedCode,
     canonicalCode,
     metadataStatus: "complete",
-    warnings: ["Demo mode: Fetch is preview-only; no files will be written."],
+    warnings: [i18n.t("remoteFetch.demoPreviewOnly")],
     editions,
   };
 }
@@ -375,16 +376,6 @@ function demoSourceAvailability(detail: RemoteWorkDetail): SourceAvailabilitySou
     error: "",
     elapsedMs: 0,
   };
-}
-
-function flattenTreeFiles(root: TreeNode) {
-  const files: TreeTrack[] = [];
-  const visit = (node: TreeNode) => {
-    files.push(...node.files);
-    for (const child of node.children.values()) visit(child);
-  };
-  visit(root);
-  return files;
 }
 
 function normalizeDemoFetchRoot(targetRoot: string, code: string) {

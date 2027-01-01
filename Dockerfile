@@ -1,7 +1,7 @@
 # Both build stages run on the builder's own platform: the web assets are
 # platform-independent and Go cross-compiles, so a multi-platform build
 # emulates only the runtime stage.
-FROM --platform=$BUILDPLATFORM node:24.22.1@sha256:6449e19d8184d84062525b6a7524def03146c2cb04a7f08b076680d0e8e4240a AS frontend-build
+FROM --platform=$BUILDPLATFORM node:24.24.0@sha256:2eff7bfe375e165896a9398f15ec98647a1882909c9fb31fca16dd3e1dfe3624 AS frontend-build
 
 WORKDIR /src/frontend
 COPY frontend/package*.json frontend/.npmrc ./
@@ -10,7 +10,7 @@ COPY VERSION /src/VERSION
 COPY frontend/ ./
 RUN npm run build
 
-FROM --platform=$BUILDPLATFORM golang:1.26.12@sha256:32e4116251cf38ec753a68834050bf4c973d3fd6678ffc02a0d932d1bcd4b0f3 AS backend-build
+FROM --platform=$BUILDPLATFORM golang:1.26.12@sha256:805f66418d40714e1e2d270cf9f67d6e5e058bb059f0a39d3e51e924b27e33a8 AS backend-build
 
 WORKDIR /src/backend
 COPY backend/go.mod backend/go.sum ./
@@ -23,7 +23,7 @@ RUN VERSION="$(cat /src/VERSION)" \
     -ldflags "-X github.com/yexca/kikoto/backend/internal/buildinfo.Version=${VERSION}" \
     -o /out/kikoto ./cmd/kikoto
 
-FROM debian:bookworm-slim@sha256:734a72b3d6142a71993b4bc580ca01d8ca687f77a2c422d96a961d3376b179bc
+FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c
 
 # Debian packages float within the digest-pinned release so each build takes
 # current security updates; the published image SBOM records exact versions.

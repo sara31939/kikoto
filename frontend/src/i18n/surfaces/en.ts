@@ -3034,6 +3034,19 @@ export const surfaceEnglish = {
     arrangeHint:
       "Drag files and folders within this folder to move them, or drop files here from another pane to copy them. Each row's menu does the same.",
     forget: "Delete folder and forget work",
+    removeRegistration: "Remove registration only",
+    keepMedia: "The folder and its files will stay in place.",
+    registrationWarning:
+      "Remove every edition listed here from Kikoto. All users lose their favorites, ratings and playback positions permanently. Local scans will skip this folder.",
+    registrationBlocked:
+      "Could not remove the registration. Check for other folders or cached copies and reopen the work.",
+    registrationRemoved: "Registration removed. The files are unchanged.",
+    refreshAfterRemoval: "Reload the library to refresh the list.",
+    scanExclusions: "Manage scan exclusions",
+    noExclusions: "No folders are excluded.",
+    restoreScan: "Allow scanning",
+    scanRestored: "The next scan can add the work again. Previous ratings and playback positions will not return.",
+    exclusionsFailed: "Could not access scan exclusions.",
     forgetHint: "Deletes this whole folder and every copy of its files, then forgets the work if no source remains.",
     refresh: "Refresh",
     refreshHint: "Reads this folder from disk again, for files added, changed, or removed outside Kikoto.",

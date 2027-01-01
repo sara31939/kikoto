@@ -382,7 +382,12 @@ func (s *Server) persistIncrementalLocalScanResults(
 		return localScanResult{}, nil, 0, err
 	}
 	persistence := newIncrementalLocalScanPersistence(s, ctx, tx, payload, scope, fileSourceID, knownRoots)
-	if err := persistence.persistFolders(workFolders); err != nil {
+	included, err := includedScanFolders(ctx, tx, fileSourceID, workFolders)
+	if err != nil {
+		return localScanResult{}, nil, 0, err
+	}
+	scanSummary.DetectedWorks -= len(workFolders) - len(included)
+	if err := persistence.persistFolders(included); err != nil {
 		return localScanResult{}, nil, 0, err
 	}
 	if err := persistence.markMissingRoots(); err != nil {

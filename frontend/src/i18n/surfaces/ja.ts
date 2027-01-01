@@ -2987,6 +2987,18 @@ export const surfaceJapanese = {
     arrangeHint:
       "このフォルダー内でファイルやフォルダーをドラッグすると移動し、ほかのペインからドロップするとコピーします。各行のメニューでも同じ操作ができます。",
     forget: "フォルダーを削除して作品を忘れる",
+    removeRegistration: "作品登録だけを削除",
+    keepMedia: "フォルダーとファイルはそのまま残ります。",
+    registrationWarning:
+      "表示されたすべての版の登録をKikotoから削除します。全ユーザーのお気に入り、評価、再生位置も削除され、元に戻せません。このフォルダーは今後のローカルスキャンから除外されます。",
+    registrationBlocked: "登録を削除できません。別のフォルダーやキャッシュがないか確認し、作品を開き直してください。",
+    registrationRemoved: "作品登録を削除しました。ファイルは残っています。",
+    refreshAfterRemoval: "一覧を再読み込みしてください。",
+    scanExclusions: "スキャン除外の管理",
+    noExclusions: "除外中のフォルダーはありません。",
+    restoreScan: "除外を解除",
+    scanRestored: "次回のスキャンで再登録できます。以前の評価や再生位置は復元されません。",
+    exclusionsFailed: "スキャン除外の設定を確認できませんでした。",
     forgetHint: "このフォルダー全体とそのファイルのすべてのコピーを削除し、ソースが残らなければ作品を忘れます。",
     refresh: "更新",
     refreshHint:

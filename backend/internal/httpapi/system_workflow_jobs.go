@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/yexca/kikoto/backend/internal/library"
 	"github.com/yexca/kikoto/backend/internal/localfs"
 	"github.com/yexca/kikoto/backend/internal/metasync"
 	"github.com/yexca/kikoto/backend/internal/workflow"
@@ -264,10 +265,12 @@ func (s *Server) persistLocalScanResults(ctx context.Context, job workflowJobRec
 	unseenFolders := []string{}
 	for start := 0; start < len(workFolders); start += localScanFolderCommitBatch {
 		batch := workFolders[start:min(start+localScanFolderCommitBatch, len(workFolders))]
-		if err := s.persistLocalScanFolderBatch(ctx, fileSourceID, batch, &state, seenRoots); err != nil {
+		included, err := s.persistLocalScanFolderBatch(ctx, fileSourceID, batch, &state, seenRoots)
+		if err != nil {
 			return localScanResult{}, nil, err
 		}
-		for _, folder := range batch {
+		scanSummary.DetectedWorks -= len(batch) - len(included)
+		for _, folder := range included {
 			checked, updated, missing, err := s.refreshIndexedLocalScanFolder(ctx, fileSourceID, folder, scope)
 			if errors.Is(err, errLocalScanFolderUnseen) {
 				// A folder the scan cannot read completely keeps its index; the
@@ -370,19 +373,39 @@ func (s *Server) ensureLocalScanFileSource(ctx context.Context, scanDepth int) (
 	return fileSourceID, tx.Commit()
 }
 
-func (s *Server) persistLocalScanFolderBatch(ctx context.Context, fileSourceID int64, folders []localfs.WorkFolder, state *localScanPersistState, seenRoots map[string]bool) error {
+// Read exclusions in the same transaction as the scan writes so a scan
+// already in progress cannot resurrect a registration removed meanwhile.
+func includedScanFolders(ctx context.Context, tx *sql.Tx, sourceID int64, folders []localfs.WorkFolder) ([]localfs.WorkFolder, error) {
+	exclusions, err := library.ScanExclusions(ctx, tx)
+	if err != nil || len(exclusions) == 0 {
+		return folders, err
+	}
+	skip := make(map[library.ScanExclusion]bool, len(exclusions))
+	for _, item := range exclusions {
+		skip[item] = true
+	}
+	return slices.DeleteFunc(slices.Clone(folders), func(f localfs.WorkFolder) bool {
+		return skip[library.ScanExclusion{SourceID: sourceID, Code: strings.ToUpper(f.Code), Root: normalizeFolderRootPath(f.RelPath)}]
+	}), nil
+}
+
+func (s *Server) persistLocalScanFolderBatch(ctx context.Context, fileSourceID int64, folders []localfs.WorkFolder, state *localScanPersistState, seenRoots map[string]bool) ([]localfs.WorkFolder, error) {
 	tx, err := beginTxWithDatabaseBusyRetry(ctx, s.db)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer func() { _ = tx.Rollback() }()
+	folders, err = includedScanFolders(ctx, tx, fileSourceID, folders)
+	if err != nil {
+		return nil, err
+	}
 	for _, folder := range folders {
 		seenRoots[normalizeFolderRootPath(folder.RelPath)] = true
 		if _, err := s.persistLocalScanFolder(ctx, tx, fileSourceID, folder, state); err != nil {
-			return err
+			return nil, err
 		}
 	}
-	return tx.Commit()
+	return folders, tx.Commit()
 }
 
 type localScanPersistState struct {

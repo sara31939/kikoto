@@ -166,8 +166,7 @@ export function FileManagerPanes({
           header={<PendingHeader pending={manage.pending} />}
           footer={
             manage.forget && (
-              <div className="shrink-0 border-t bg-card px-3 py-2.5">
-                <p className="px-1 pb-1.5 text-2xs text-muted-foreground">{t("fileWorkspace.forgetHint")}</p>
+              <div className="flex shrink-0 flex-col items-start gap-2 border-t bg-card px-3 py-2.5">
                 {manage.forget}
               </div>
             )

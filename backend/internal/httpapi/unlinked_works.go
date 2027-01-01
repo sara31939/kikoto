@@ -355,6 +355,10 @@ func (s *Server) deleteUnlinkedWorkFamiliesTx(ctx context.Context, tx *sql.Tx, w
 	if err != nil {
 		return unlinkedWorkDeleteResult{}, err
 	}
+	return deleteWorkFamiliesTx(ctx, tx, families, skipped)
+}
+
+func deleteWorkFamiliesTx(ctx context.Context, tx *sql.Tx, families []unlinkedWorkFamily, skipped []unlinkedWorkMaintenanceSkip) (unlinkedWorkDeleteResult, error) {
 	result := unlinkedWorkDeleteResult{DeletedWorkIDs: []int64{}, DeletedCodes: []string{}, Skipped: skipped}
 	for _, family := range families {
 		placeholders := sqlPlaceholders(len(family.WorkIDs))

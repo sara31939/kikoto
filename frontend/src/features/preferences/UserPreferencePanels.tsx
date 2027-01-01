@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Button } from "@/components/ui/button";
+import { FailureNotice } from "@/components/failure/FailureNotice";
+import { Skeleton } from "@/components/ui/skeleton";
 import { toastFromError, useToast } from "@/components/ui/toast";
 import { api, type UserPreferences } from "@/lib/api";
 import { currentClientStorageScope } from "@/lib/clientStorageScope";
@@ -21,15 +22,15 @@ export function UserPreferencePanels({
   const { t } = useTranslation();
   const toast = useToast();
   const [preferences, setPreferences] = useState<UserPreferences | null>(null);
-  const [error, setError] = useState(false);
+  const [loadError, setLoadError] = useState<unknown>(null);
   const [retry, setRetry] = useState(0);
   const [saving, setSaving] = useState(false);
   useEffect(() => {
     setPreferences(null);
-    setError(false);
+    setLoadError(null);
     return startLoad((signal) => api.getUserPreferences(signal), {
       onSuccess: setPreferences,
-      onError: () => setError(true),
+      onError: setLoadError,
     });
   }, [userId, retry]);
   const save = async () => {
@@ -52,27 +53,24 @@ export function UserPreferencePanels({
       window.dispatchEvent(new CustomEvent(USER_PREFERENCES_CHANGED, { detail: scope }));
       toast.success(t("maintenance.settingsSaved"));
     } catch (error) {
-      toast.notify(toastFromError(error, t("maintenance.settingsApiUnavailable")));
+      toast.notify(toastFromError(error, t("failure.settingsSave")));
     } finally {
       setSaving(false);
     }
   };
-  if (error)
+  if (loadError !== null)
     return (
-      <div role="alert" className="rounded-lg border p-4">
-        <p>{t("maintenance.settingsApiUnavailable")}</p>
-        <Button variant="outline" onClick={() => setRetry((value) => value + 1)}>
-          {t("admin.retry")}
-        </Button>
-      </div>
+      <FailureNotice
+        title={t("failure.preferencesLoad")}
+        error={loadError}
+        onRetry={() => setRetry((value) => value + 1)}
+      />
     );
   if (!preferences)
     return (
-      <div
-        role="status"
-        className="min-h-40 animate-pulse rounded-lg border bg-muted"
-        aria-label={t("common.loading")}
-      />
+      <div role="status" aria-label={t("common.loading")}>
+        <Skeleton reveal className="min-h-40 rounded-lg border" />
+      </div>
     );
   return (
     <fieldset disabled={readOnly || saving} aria-busy={saving} className="min-w-0 border-0 p-0">

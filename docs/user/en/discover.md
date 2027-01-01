@@ -3,18 +3,21 @@
 
 Discover is where you find what to listen to next beyond your own library.
 **New releases** collects new works from the circles, series, and voice
-actors you subscribe to, and works that Availability Watch finds on a remote
-source; **Rankings** follows popular rankings and shows how they change; and
-**Watch** holds the works Availability Watch waits for. The switch at the top
-chooses the view, and `/discover` opens **New releases**; a dot on
-**Rankings** means a ranking changed since you last looked at it. **Watch** is
-shown to accounts that can open Workflows. Links to `/subscriptions` open
+actors you subscribe to, and works that Availability Watch finds on a
+source; **Rankings** follows popular rankings and shows how they change;
+**Listed** browses the works your DLTree sources list; and **Watch** holds the
+works Availability Watch waits for. The switch at the top chooses the view,
+and `/discover` opens **New releases**; a dot on **Rankings** means a ranking
+changed since you last looked at it, and a dot on **Listed** that works you
+do not own were newly listed since you last opened it. On a phone the switch
+scrolls sideways. **Listed** is shown while at least one DLTree source is
+enabled, and **Watch** to accounts that can open Workflows. Links to `/subscriptions` open
 Discover. Draws from your own library are [For you](for-you.md), a page of
 its own.
 
 ## Cards and Display Options
 
-The three views show works the same way, as [For you](for-you.md) does.
+The views show works the same way, as [For you](for-you.md) does.
 
 - A line above each card says why the work is there: what happened in New
   releases and through which subscription, how long a
@@ -23,7 +26,7 @@ The three views show works the same way, as [For you](for-you.md) does.
   is available, amber a check that failed, and a dot a new release you have
   not seen yet.
 - **Display options**, at the top right, hold the **Cards** choice and the
-  cards per row for all three views. Discover and For you keep one choice,
+  cards per row for every view. Discover and For you keep one choice,
   apart from the Library's, and start with **Simple**: the cover, the title, and the
   circle and voice actors, with the other facts and the actions on demand, as
   described in [Library](library.md). **Compact** puts a small cover beside
@@ -37,9 +40,9 @@ The three views show works the same way, as [For you](for-you.md) does.
   cached files, and not tracked from a remote source), and the personal
   buttons for a work Kikoto knows.
 - A work Kikoto has no metadata for shows its code on the cover, the title
-  and circle the ranking or catalog gives, and no rating line.
+  and circle the ranking, catalog, or list gives, and no rating line.
 - The top right always shows **Actions**, **Display options**, and
-  **Subscription settings** in the same places.
+  **Discover settings** in the same places.
 - Each group of cards, such as a day of New releases or the available works
   in Watch, starts with a heading that counts its works.
 
@@ -78,10 +81,10 @@ The three views show works the same way, as [For you](for-you.md) does.
     feed is new releases, so they carry no label.
   - **New edition**: a new language edition of a work released long before,
     such as a translation.
-  - **Now available**: Availability Watch found the work on a remote source.
+  - **Now available**: Availability Watch found the work on a source.
     Every account that can open Workflows receives these. While the library
-    does not have the work, its card offers **Track** and **Fetch**, as in
-    [Watch](#watch).
+    does not have the work and the source has its files, its card offers
+    **Track** and **Fetch**, as in [Watch](#watch).
   A family with several events keeps one card, on the day of its newest event.
 - **Display options** also choose how many days a page holds: 5, 10 (the
   default), or 15. Days without new works are skipped, so a page holds that
@@ -96,6 +99,8 @@ The three views show works the same way, as [For you](for-you.md) does.
 - **Actions** syncs the metadata of the works on the page or checks their
   sources; see
   [Syncing and checking shown works](#syncing-and-checking-shown-works).
+- **Listed only**, at the top right while a DLTree source is enabled, keeps the
+  works an enabled DLTree source lists. The address keeps the choice.
 - Cards added since you last opened the feed are marked with a dot. The
   navigation shows how many there are, and opening the feed clears the count.
   A refresh that adds entries to your feed also sends one notification.
@@ -117,8 +122,8 @@ The three views show works the same way, as [For you](for-you.md) does.
   opened it. The annual rankings share **Annual**, with a **Year** choice
   beside it. On a phone, the row scrolls sideways.
 - **Popularity** and **Sales** choose how a DLsite ranking is ordered, and
-  **Released within 30 days**, on the 24-hour, 7-day, and 30-day rankings,
-  keeps only works released within the last 30 days. Each choice is a ranking
+  **Released in the last 30 days**, on the 24-hour, 7-day, and 30-day
+  rankings, keeps only those works. Each choice is a ranking
   of its own, with its own updates, history, and seen state. The address keeps
   the choice, so a link opens the same order and Back returns to the previous
   choice; each ranking opens in the choice you last made on it on this device.
@@ -126,8 +131,10 @@ The three views show works the same way, as [For you](for-you.md) does.
   the order, narrow the list and show how many works each keeps. **Not in
   library** keeps works your library has no files for: no local or cached
   files, and not tracked from a remote source. **On a source** keeps works a
-  remote source is known to have. On a phone, the order and the filters share
-  one row that scrolls sideways.
+  remote source is known to have. While a DLTree source is enabled, **Listed
+  only** beside them keeps the works an enabled DLTree source lists, and the
+  address keeps it. On a phone, the order and the filters share one row that
+  scrolls sideways.
 - The status at the end of the toolbar, such as **Updated 12:31 PM · vs your
   last visit**, says when the ranking was last updated and what it is compared
   with. Select it for the full times and **Compare with**: your last visit,
@@ -179,14 +186,97 @@ The three views show works the same way, as [For you](for-you.md) does.
 - For dates before the full history, only the order at the end of each day is
   kept, and History says so.
 
+## Listed
+
+**Listed** browses the works your enabled
+[DLTree sources](sources.md#dltree-sources) list, owned or not, in three
+sections from top to bottom: **New listings**, **Maybe like**, and **All**.
+Every account that can open the Library sees it while a DLTree source is
+enabled. With more than one DLTree source, **List source** at the top right
+chooses one source or **All sources**; a work several sources list shows
+once. The address keeps the section, the source, and every filter, so a link
+or Back opens the same view.
+
+- A work Kikoto knows shows as in the Library. Any other work shows what its
+  card holds: the facts DLsite gave when the card was filled, or, until then,
+  the title and circle the list gives, with a dashed badge that names the
+  source and **Filling card**. Kikoto fills those cards as you
+  browse, and the cards update on their own. A work DLsite does not list
+  shows **Not on DLsite**.
+- Opening **Listed** records your visit, which clears the dot on the switch.
+- Works count as owned when the library has local or cached files for them.
+  The **Ownership** choice keeps **Not owned** works (the default),
+  **Not owned or remote**, which adds works only a remote source holds, or
+  **All works**.
+- **Display options** also choose how many works a page of **New listings**
+  and **All** holds: 24, 48, or 96.
+
+### New listings
+
+**New listings** shows the works a sync added to a list since the source's
+first complete sync, one batch at a time: works the source listed together
+form a batch. The chips above the cards choose one of the latest 12
+batches, the first labelled **Latest** with its day; the heading counts the
+batch's works. Batches the list already held when the source first synced
+have no date: they come last and read **Before first sync**, numbered when
+there are several. Until a sync brings a dated batch, New listings is hidden
+and **Listed** opens on **Maybe like** and **All**. It shows works you do not own; **Include owned** adds the
+others. **View all** opens **All** ordered by the date works were listed,
+newest first. A source's first sync, and the sync that follows a change of
+its address, add no new listings.
+
+### Maybe like
+
+**Maybe like** draws a few listed works you do not own, with the reason
+above each card, as in [For you](for-you.md): a circle or voice actor you
+like, or a high rating. A draw holds at most two works of one circle unless
+there are too few others to fill it. Until your listening says what you like,
+it picks by DLsite rating and sales, and the heading says so. **Draw again**
+draws other works; the draw stays the same while the tab stays open.
+
+Tags and ratings come from cards, so works without a card can only match by
+circle or voice actor. When many works by circles and voice actors you like
+have no card yet, an account that manages sources sees how many and **Fill
+cards**. It confirms first with the number of works, the most DLsite requests
+that takes, and about how long, and offers **Also cache covers**; the fill
+then runs like a source's [work card fill](sources.md#work-cards). While it
+runs, also after a reload, the section shows its progress and **Stop**.
+
+### All
+
+**All** lists every listed work, by code with the newest first. The toolbar
+searches titles, circles, voice actors, and codes, and chooses **Browse by**
+**Works** or **Circles**, the order, and **Ownership**. Works can be ordered
+by **Code**, **Listed date**, **Release date**, **Rating**, or **Sales**.
+**Type** filters by work type when a DLTree source provides it.
+
+Above the works, a bar shows how much of the list a card describes: through
+a library work, a DLsite card, or DLsite not listing the work. Tag and rating
+filters and orders match only works with a card.
+
+**Circles** shows the circles of the listed works as tiles, ordered by
+**Most not owned**, **Most listed**, **Name**, or **Latest work**. Each tile
+counts the circle's listed works and those you do not own, and its bar shows
+local works, remote works, and, striped, listed works you do not own. A tile
+for a circle Kikoto knows opens its circle page with the **Listed** filter;
+any other tile lists that circle's works in **All**, with a chip that removes
+the filter.
+
 ## Watch
 
 **Watch** shows the Availability Watch pool, which every account that can
 open Workflows shares. Availability Watch only monitors: it reports when a
-remote source offers a watched work and never tracks or fetches on its own.
+source offers a watched work and never tracks or fetches on its own.
 Each check first refreshes the code's DLsite family, and any edition of the
-family on a remote source makes the work available. What to do with an
+family on a source makes the work available. What to do with an
 available work is your choice, here.
+
+A [DLTree source](sources.md#dltree-sources) counts as well, although it only
+lists works and has no files. A work found only there is **Available**
+without **Track** and **Fetch**, and checks go on looking until a source that
+has its files offers it. When a DLTree sync or an OpenList index run finds a
+watched work, the work becomes available then, without waiting for the next
+check.
 
 - At the top are how many works the pool watches, how many are available, in
   progress, waiting, or failed their last check, and when it last checked
@@ -197,13 +287,15 @@ available work is your choice, here.
 - Below them, search the pool by code or title, choose **Date added** or
   **Release date** to order it, newest first, and **Select** works.
 - The works come in five groups, in this order:
-  - **Available**: a remote source offers the work, or another edition of
+  - **Available**: a source offers the work, or another edition of
     its family, and the library does not have it.
   - **In progress**: a Track or Fetch was started. The line above the card
     says whether it is queued, running, failed, or done, with **View run**.
   - **Waiting**: no source has the work yet.
-  - **Check failed**: the last check failed; the line above the card says
-    why.
+  - **Check failed**: a source did not answer the last check, and no other
+    has the work; the line above the card says why. An OpenList source whose
+    [index](sources.md#openlist-index) is incomplete cannot answer for a work
+    the index does not hold yet.
   - **Already in library**: the work has local or cached files or is tracked
     from a remote source, the same rule as a ranking's **Not in library**.
     These stay in the pool until you clean them up.
@@ -213,25 +305,29 @@ available work is your choice, here.
   match.
 - A watched work need not be in the library, so its card shows the code and
   the title and cover Kikoto knows for its family. The line above it shows
-  its state, then the remote source for an available work, with the edition
+  its state, then the source for an available work, with the edition
   found when it is another edition of the family, when it was last checked
   for a waiting work, or why the last check failed.
 - The bottom of a card holds, after DLsite, **Track** and **Fetch** on an
-  available work, as on a remote source's cards. When a source offers only
-  another edition, the buttons name that edition's code and Fetch shows it,
-  since that is the code tracked or fetched. A waiting or failed work has
+  available work whose source has its files, as on a remote source's cards.
+  When a source offers only another edition, the buttons name that edition's
+  code and Fetch shows it, since that is the code tracked or fetched. A
+  waiting or failed work, and one found only on a DLTree source, has
   **Check now**, which checks only that work. Every card has **Remove**,
   which removes the work from the pool after a second press.
 - Select a card to open the work's family: every known edition, which one a
-  remote source offers, and **Open**, **Track**, **Fetch**, **Check now**, and
-  **Remove from watch**.
+  source offers, and **Open**, **Track**, **Fetch**, **Check now**, and
+  **Remove from watch**. A work found only on a DLTree source has **Open**
+  once Kikoto has its metadata.
 - **Select** turns on checkboxes on the cards and a bar with **Fetch**,
   **Track**, **Check now**, and **Remove**. Each action counts the selected
   works it applies to; in a mixed selection it says so, such as "3 of 5 can
   be fetched", and acts only on those. Removing several works asks first.
 - **Actions** at the top right has:
-  - **Check now**: checks every waiting work and failed check.
-  - **Fetch all available**: fetches every available work.
+  - **Check now**: checks every waiting work, failed check, and work found
+    only on a DLTree source.
+  - **Fetch all available**: fetches every available work whose source has
+    its files.
   - **Clean up**: removes the works already in the library and the works
     whose Track or Fetch is done, after a confirmation that counts both.
 - Fetch asks first. The confirmation states how many works it fetches, which
@@ -265,45 +361,55 @@ most 100 at a time, and says so when none does.
 Both run in the background. A line above the works shows the run with **View
 run**, and the page reloads when it ends.
 
-## Subscription Settings
+## Discover Settings
 
-The settings icon at the top right, **Subscription settings**, opens the
-settings with three tabs: **Subscriptions**, **Rankings**, and **Availability
-Watch**. They open in a dialog, or a sheet on a phone, on the tab of the
-view: **Subscriptions** from New releases, **Rankings** from Rankings, and
-**Availability Watch** from Watch. Close them with the `×`, Escape, or by
-selecting outside.
+The settings icon at the top right, **Discover settings**, opens the
+settings with three tabs: **Subscriptions**, **Rankings**, and **Watch**. They
+open in a dialog, or a sheet on a phone, on the tab of the view:
+**Subscriptions** from New releases and Listed, **Rankings** from Rankings, and
+**Watch** from Watch. Close them with the `×`, Escape, or by selecting outside.
 
-- **Subscriptions** lists your circle, series, and voice actor subscriptions
-  with their state (**Active** or **Waiting for first pull**), when the catalog
-  was last pulled, and their **Watch availability** option.
-- **Refresh schedule** is shared by every account. One refresh pulls each
-  subscribed catalog once, syncs the metadata of new works, adds them to the
-  subscribers' feeds, and then checks Availability Watch. A catalog pulled in
-  the last six hours, for example by a detail page refresh, is not pulled
-  again, and one refresh syncs at most 60 new works; the rest wait for the
-  next refresh.
-- Accounts that may sync metadata can turn **Refresh automatically** on or off,
-  choose **Refresh every** (1 hour to 7 days; 24 hours by default), choose
-  whether each refresh checks Availability Watch, and **Refresh now**; this
-  does not need permission to change subscriptions. The notice after **Refresh
-  now** has **View run**.
-- **Latest refresh** shows how the last refresh stands, such as **Running** or
-  **Succeeded · 2 hr. ago**, or **Failed**, and opens that run in Workflows,
-  where a failure's details are. It shows for everyone who can open the
-  settings; the time and the link need the permission to open Workflows.
+Every account shares the schedules, so each tab starts with one in the same
+form:
+
+- What one run does, and a button that starts one now. Its notice has **View
+  run**.
+- **Run automatically** and **Interval**, which save as you change them. Each
+  ranking has these in its own row.
+- When it runs next, and how the last run stands, such as **Running**,
+  **Succeeded · 2 hr. ago**, or **Failed**. The last run opens in Workflows,
+  where a failure's details are; the time and the link need the permission to
+  open Workflows.
+
+Accounts that may sync metadata change the schedules and start runs; the
+others can read them.
+
+The **Subscriptions** tab holds:
+
+- **Refresh schedule**: one refresh pulls each subscribed catalog once, syncs
+  the metadata of new works, and adds them to the subscribers' feeds. A
+  catalog pulled in the last six hours, for example by a detail page refresh,
+  is not pulled again, and one refresh syncs at most 60 new works; the rest
+  wait for the next refresh. The interval is 1 hour to 7 days, 24 hours by
+  default, and **Refresh now** starts a refresh at any time. Neither needs
+  permission to change subscriptions.
+- Your circle, series, and voice actor subscriptions with their state
+  (**Active** or **Waiting for first pull**), when the catalog was last
+  pulled, and their **Watch availability** option.
 
 ## Availability Watch
 
-- The **Availability Watch** tab of the settings holds the watch's one
-  setting: the remote source it checks, **Any healthy source** or one source,
-  and **Save**. The works it watches, and what to do with them, are in the
-  [Watch](#watch) view. The tab is shown to accounts that can open Workflows;
-  changing the source needs the permission to sync metadata.
-- The subscription refresh checks the watch on its schedule; **Check now** in
-  Watch checks it at any time. **Latest check** at the top of the tab shows
-  the last check from either, such as **Succeeded · 2 hr. ago**, and opens it
-  in Workflows, which keeps the watch's run history.
+- The **Watch** tab of the settings holds the watch's own
+  **Check schedule**, from 1 hour to 7 days, 24 hours by default, and the
+  **Source** it checks: **Any healthy source**, or one remote or DLTree
+  source. The works it watches, and what to do with them, are in the
+  [Watch](#watch) view. The tab is shown to accounts that can open Workflows.
+- **Check now**, in the tab and in Watch, checks at any time. A check that
+  falls due during a subscription refresh starts when the refresh ends, so it
+  includes the works the refresh added to the watch. An empty pool is not
+  checked.
+- **Latest check** shows the last check, on schedule or started by hand;
+  Workflows keeps the watch's run history.
 - A notification about newly available works opens **Watch** at its
   **Available** works with the works that check found already selected, so
   **Fetch** in the selection bar fetches them.
@@ -313,13 +419,12 @@ selecting outside.
 The **Rankings** tab lists every ranking Kikoto can follow. Accounts that may
 sync metadata change them; others can only read them.
 
-- The top line says that rankings are shared by every account and when one was
-  last pulled. **Refresh all** pulls every shown ranking now; its notice has
-  **View run**, or **View runs** when it queued several pulls. **Latest DLsite
-  pull** and, once a remote source's list is shown, **Latest remote source
-  pull** show how each last ended, such as **Failed · 2 hr. ago**, and open
-  that run in Workflows. Accounts that cannot open Workflows see the state
-  without a time or link.
+- **Pull schedule** shows when the next ranking is pulled; each ranking has
+  its own interval, in its row. **Refresh all** pulls every shown ranking now;
+  its notice has **View run**, or **View runs** when it queued several pulls.
+  **Latest DLsite pull** and, once a remote source's list is shown, **Latest
+  remote source pull** show how each last ended, such as **Failed · 2 hr.
+  ago**.
 - **DLsite voice rankings** has, in the order of the Rankings toolbar, a row
   for 24 hours, 7 days, and 30 days, **Annual** for the year in progress,
   **Earlier years**, and **All time**. A pull of a DLsite ranking pulls each
@@ -331,7 +436,7 @@ sync metadata change them; others can only read them.
   Showing a ranking for the first time starts it and queues its first pull. A
   ranking that is not shown is dimmed and keeps only its switch.
 - The summary at the end of a shown row, such as **Every hour · Top 100**,
-  opens the row in place: **Pull automatically** with its interval, how many
+  opens the row in place: **Run automatically**, its **Interval**, how many
   places to keep (**Top 10** to **Top 100**), **Pull now** for this ranking
   alone, and **Delete with history…**, which asks before it deletes the
   ranking and every update recorded for it.

@@ -3,7 +3,6 @@ package httpapi
 import (
 	"bytes"
 	"context"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,21 +10,20 @@ import (
 	"log/slog"
 	"mime"
 	"net/http"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
-
-	"github.com/yexca/kikoto/backend/internal/buildinfo"
-	"github.com/yexca/kikoto/backend/internal/kikoeru"
 )
 
+// realtimeProbeTimeout bounds one playback probe, the wait for a probe slot
+// included. It is a variable only so that the package's tests, which run
+// probes beside many other tests, can set a longer bound before they start.
+var realtimeProbeTimeout = 5 * time.Second
+
 const (
-	realtimeProbeTimeout          = 5 * time.Second
 	realtimeProbeQueueTimeout     = 1 * time.Second
 	realtimeProbeSlotsSize        = 2
 	realtimeProbeQueueSize        = 2
@@ -41,7 +39,6 @@ const (
 	realtimeTranscodeSlotsMinimum = 1
 	realtimeTranscodeSlotsMaximum = 5
 	realtimeTranscodeQueueSize    = 2
-	remotePlaybackTimeout         = 2 * time.Hour
 	realtimeProbeOutputLimit      = 128 << 10
 )
 
@@ -205,6 +202,14 @@ func forcePlaybackTranscode(r *http.Request) bool {
 
 func forcePlaybackDirect(r *http.Request) bool {
 	value := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("forceDirect")))
+	return value == "1" || value == "true" || value == "yes"
+}
+
+// playbackOriginal reports a stream request for the file itself, which the
+// player's direct mode sends: nothing is probed or converted, whatever the
+// file holds.
+func playbackOriginal(r *http.Request) bool {
+	value := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("original")))
 	return value == "1" || value == "true" || value == "yes"
 }
 
@@ -404,11 +409,27 @@ func playbackFormatIncludes(probe playbackProbe, name string) bool {
 	return false
 }
 
+// playbackProbeHasMovingPicture reports whether a file holds a video stream
+// other than cover art.
+func playbackProbeHasMovingPicture(probe playbackProbe) bool {
+	for _, stream := range probe.Streams {
+		if strings.EqualFold(strings.TrimSpace(stream.CodecType), "video") && stream.Disposition.AttachedPic == 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// directPlaybackContentType answers whether a client plays the file itself
+// under profile, and as what. The audio profile never plays a file with moving
+// pictures directly: a mobile browser pauses a media element that decodes a
+// picture once the page is hidden, so the audio of a video is always encoded
+// on its own and keeps playing with the screen off.
 func directPlaybackContentType(probe playbackProbe, profile string, capabilities map[string]bool) (string, bool) {
 	audio := firstPlaybackStream(probe, "audio")
 	video := firstPlaybackStream(probe, "video")
 	if profile == playbackProfileAudio {
-		if audio == nil {
+		if audio == nil || playbackProbeHasMovingPicture(probe) {
 			return "", false
 		}
 		switch strings.ToLower(strings.TrimSpace(audio.CodecName)) {
@@ -457,13 +478,18 @@ func directPlaybackContentType(probe playbackProbe, profile string, capabilities
 	return directVideoContentType(probe, video, audioCodec, capabilities)
 }
 
+// fallbackDirectPlaybackContentType decides direct playback from the file
+// extension alone, for a file the probe could not read. The audio profile
+// plays only audio-only extensions directly: an .mp4 or .webm may hold a
+// picture, and the sound of a video is always converted, never served as the
+// video file, which a phone pauses once the page is hidden.
 func fallbackDirectPlaybackContentType(path string, profile string) (string, bool) {
 	extension := strings.ToLower(filepath.Ext(path))
 	if profile == playbackProfileAudio {
 		switch extension {
 		case ".mp3":
 			return "audio/mpeg", true
-		case ".m4a", ".mp4":
+		case ".m4a":
 			return "audio/mp4", true
 		case ".wav":
 			return "audio/wav", true
@@ -471,8 +497,6 @@ func fallbackDirectPlaybackContentType(path string, profile string) (string, boo
 			return "audio/flac", true
 		case ".oga", ".ogg", ".opus":
 			return "audio/ogg", true
-		case ".webm":
-			return "audio/webm", true
 		}
 		return "", false
 	}
@@ -483,6 +507,23 @@ func fallbackDirectPlaybackContentType(path string, profile string) (string, boo
 		return "video/webm", true
 	}
 	return "", false
+}
+
+// originalPlaybackContentType names a media file served as it is by its
+// extension. Only an audio or video type is ever named: any other extension is
+// served as bytes, so a file of the library never renders as a page.
+func originalPlaybackContentType(path string) string {
+	if contentType, ok := fallbackDirectPlaybackContentType(path, playbackProfileAudio); ok {
+		return contentType
+	}
+	if contentType, ok := fallbackDirectPlaybackContentType(path, playbackProfileVideo); ok {
+		return contentType
+	}
+	contentType, _, _ := mime.ParseMediaType(mime.TypeByExtension(strings.ToLower(filepath.Ext(path))))
+	if strings.HasPrefix(contentType, "audio/") || strings.HasPrefix(contentType, "video/") {
+		return contentType
+	}
+	return "application/octet-stream"
 }
 
 func effectiveMediaKind(kind string, mediaPath string) string {
@@ -511,6 +552,11 @@ func (s *Server) serveAutomaticLocalPlayback(w http.ResponseWriter, r *http.Requ
 	capabilities := playbackCapabilities(r)
 	forceTranscode := forcePlaybackTranscode(r)
 	forceDirect := forcePlaybackDirect(r)
+	if !forceTranscode && playbackOriginal(r) {
+		setUntrustedFileHeaders(w)
+		s.serveDirectPlaybackFile(w, r, path, originalPlaybackContentType(path))
+		return
+	}
 	if !forceTranscode {
 		if forceDirect {
 			// The current player deliberately trusts a known media extension first.
@@ -556,7 +602,7 @@ func (s *Server) serveAutomaticLocalPlayback(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	if err := s.streamFFmpegFile(w, r, path, profile); err != nil {
-		slog.Warn("realtime media transcode failed", "path", path, "profile", profile, "error", err)
+		logRequestFailure(w, slog.LevelWarn, "realtime media transcode failed", 0, err, "path", path, "profile", profile)
 	}
 }
 
@@ -730,287 +776,4 @@ func (s *Server) streamFFmpegFileWithLease(w http.ResponseWriter, r *http.Reques
 		return waitErr
 	}
 	return nil
-}
-
-func remotePlaybackURLAllowed(value string, source remoteSourceForUse) (*url.URL, error) {
-	parsed, err := url.Parse(strings.TrimSpace(value))
-	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.User != nil {
-		return nil, fmt.Errorf("remote media URL is not allowed")
-	}
-	if !remotePreviewURLAllowed(parsed, source) {
-		return nil, fmt.Errorf("remote media URL is not allowed")
-	}
-	return parsed, nil
-}
-
-var errRemotePlaybackSourceUnavailable = errors.New("remote playback source is unavailable")
-
-func remotePlaybackSourceUsable(source remoteSourceForUse) bool {
-	return source.ID > 0 && source.Enabled && isKikoeruSourceType(source.SourceType) && strings.TrimSpace(source.Endpoint.APIURL) != ""
-}
-
-func (s *Server) loadRemotePlaybackSource(ctx context.Context, sourceID int64) (remoteSourceForUse, error) {
-	if sourceID <= 0 || s.db == nil {
-		return remoteSourceForUse{}, errRemotePlaybackSourceUnavailable
-	}
-	source, err := s.loadRemoteSourceForUse(ctx, sourceID)
-	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return remoteSourceForUse{}, errRemotePlaybackSourceUnavailable
-		}
-		return remoteSourceForUse{}, err
-	}
-	if !remotePlaybackSourceUsable(source) {
-		return remoteSourceForUse{}, errRemotePlaybackSourceUnavailable
-	}
-	return source, nil
-}
-
-func writeRemotePlaybackSourceError(w http.ResponseWriter, err error) bool {
-	if errors.Is(err, errRemotePlaybackSourceUnavailable) || errors.Is(err, sql.ErrNoRows) {
-		writeAPIError(w, http.StatusNotFound, "not_found", "remote media source is not available", false)
-		return true
-	}
-	return false
-}
-
-func (s *Server) openRemotePlaybackResponse(ctx context.Context, r *http.Request, source remoteSourceForUse, parsed *url.URL) (*http.Response, error) {
-	request, err := http.NewRequestWithContext(ctx, r.Method, parsed.String(), nil)
-	if err != nil {
-		return nil, err
-	}
-	request.Header.Set("User-Agent", buildinfo.UserAgent()+" Kikoeru-compatible client")
-	request.Header.Set("Accept-Encoding", "identity")
-	for _, header := range []string{"Range", "If-Range", "If-Match", "If-None-Match", "If-Modified-Since", "If-Unmodified-Since"} {
-		if value := strings.TrimSpace(r.Header.Get(header)); value != "" {
-			request.Header.Set(header, value)
-		}
-	}
-	request.Header.Set("Accept-Language", s.remoteSourceAcceptLanguage(r.Context(), source))
-	return s.sourcePlaybackHTTPClient(source, 0).Do(request)
-}
-
-func remotePlaybackContentType(response *http.Response, path string) string {
-	contentType := strings.TrimSpace(response.Header.Get("Content-Type"))
-	if strings.HasPrefix(strings.ToLower(contentType), "audio/") || strings.HasPrefix(strings.ToLower(contentType), "video/") {
-		return contentType
-	}
-	extension := strings.ToLower(filepath.Ext(path))
-	switch extension {
-	case ".mp3":
-		return "audio/mpeg"
-	case ".m4a":
-		return "audio/mp4"
-	case ".flac":
-		return "audio/flac"
-	case ".wav":
-		return "audio/wav"
-	case ".wma":
-		return "audio/x-ms-wma"
-	case ".aiff", ".aif":
-		return "audio/aiff"
-	case ".mka":
-		return "audio/x-matroska"
-	case ".oga", ".ogg", ".opus":
-		return "audio/ogg"
-	case ".aac":
-		return "audio/aac"
-	case ".mp4", ".m4v", ".ism", ".ismv":
-		return "video/mp4"
-	case ".webm":
-		return "video/webm"
-	case ".mkv":
-		return "video/x-matroska"
-	case ".mov":
-		return "video/quicktime"
-	case ".avi", ".divx", ".xvid":
-		return "video/x-msvideo"
-	case ".wmv":
-		return "video/x-ms-wmv"
-	case ".flv", ".f4v":
-		return "video/x-flv"
-	case ".mpeg", ".mpg", ".mpe", ".m2v", ".vob":
-		return "video/mpeg"
-	case ".m2ts", ".mts", ".ts":
-		return "video/mp2t"
-	case ".3gp":
-		return "video/3gpp"
-	case ".3g2":
-		return "video/3gpp2"
-	case ".ogv", ".ogm":
-		return "video/ogg"
-	case ".asf":
-		return "video/x-ms-asf"
-	case ".mjpeg", ".mjpg":
-		return "video/x-motion-jpeg"
-	case ".y4m":
-		return "video/x-yuv4mpeg"
-	}
-	if guessed := mime.TypeByExtension(extension); strings.HasPrefix(strings.ToLower(guessed), "audio/") || strings.HasPrefix(strings.ToLower(guessed), "video/") {
-		return guessed
-	}
-	return ""
-}
-
-func copyRemotePlaybackHeaders(w http.ResponseWriter, response *http.Response, contentType string, maxBytes int64) {
-	if contentType != "" {
-		w.Header().Set("Content-Type", contentType)
-	}
-	for _, header := range []string{"Content-Range", "Accept-Ranges", "ETag", "Last-Modified"} {
-		if value := response.Header.Get(header); value != "" {
-			w.Header().Set(header, value)
-		}
-	}
-	if response.ContentLength >= 0 && (maxBytes <= 0 || response.ContentLength <= maxBytes) {
-		w.Header().Set("Content-Length", strconv.FormatInt(response.ContentLength, 10))
-	}
-	w.Header().Set("Cache-Control", "private, no-cache")
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-}
-
-func (s *Server) serveRemotePlaybackResponse(w http.ResponseWriter, r *http.Request, response *http.Response, path string, maxBytes int64) error {
-	defer func() { _ = response.Body.Close() }()
-	if response.StatusCode == http.StatusNotModified || response.StatusCode == http.StatusRequestedRangeNotSatisfiable {
-		copyRemotePlaybackHeaders(w, response, "", maxBytes)
-		w.WriteHeader(response.StatusCode)
-		return nil
-	}
-	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		writeAPIError(w, http.StatusBadGateway, "remote_media_unavailable", "remote media source could not be read", true)
-		return fmt.Errorf("remote media returned status %d", response.StatusCode)
-	}
-	if response.ContentLength > maxBytes && maxBytes > 0 {
-		writeAPIError(w, http.StatusRequestEntityTooLarge, "remote_media_too_large", "remote media is too large to play", false)
-		return fmt.Errorf("remote media exceeds stream limit")
-	}
-	contentType := remotePlaybackContentType(response, path)
-	if contentType == "" {
-		writeAPIError(w, http.StatusBadGateway, "remote_media_type_unknown", "remote media type could not be determined", true)
-		return fmt.Errorf("remote media content type is not supported")
-	}
-	copyRemotePlaybackHeaders(w, response, contentType, maxBytes)
-	w.WriteHeader(response.StatusCode)
-	if r.Method == http.MethodHead {
-		return nil
-	}
-	if maxBytes <= 0 {
-		_, err := io.Copy(w, response.Body)
-		return err
-	}
-	limited := &io.LimitedReader{R: response.Body, N: maxBytes}
-	if _, err := io.Copy(w, limited); err != nil {
-		return err
-	}
-	if limited.N > 0 {
-		return nil
-	}
-	var extra [1]byte
-	read, err := io.ReadFull(response.Body, extra[:])
-	if read > 0 {
-		return fmt.Errorf("remote media exceeded stream limit")
-	}
-	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
-		return nil
-	}
-	return err
-}
-
-func (s *Server) streamRemoteURL(w http.ResponseWriter, r *http.Request, source remoteSourceForUse, remoteURL string, path string, kind string) {
-	_, err := s.playbackProfile(r, kind)
-	if err != nil {
-		writeAPIError(w, http.StatusBadRequest, "invalid_request", err.Error(), false)
-		return
-	}
-	if !remotePlaybackSourceUsable(source) {
-		writeAPIError(w, http.StatusNotFound, "not_found", "remote media source is not available", false)
-		return
-	}
-	parsed, err := remotePlaybackURLAllowed(remoteURL, source)
-	if err != nil {
-		writeAPIError(w, http.StatusBadGateway, "remote_media_blocked", "remote media source is not allowed", true)
-		return
-	}
-	method := r.Method
-	if method != http.MethodGet && method != http.MethodHead {
-		w.WriteHeader(http.StatusMethodNotAllowed)
-		return
-	}
-	contextWithTimeout, cancel := context.WithTimeout(r.Context(), remotePlaybackTimeout)
-	defer cancel()
-	response, err := s.openRemotePlaybackResponse(contextWithTimeout, r, source, parsed)
-	if err != nil {
-		writeUpstreamError(w, err)
-		return
-	}
-	maxBytes := s.remoteMediaDownloadLimitBytes(r.Context())
-	if response.ContentLength > maxBytes && maxBytes > 0 {
-		_ = response.Body.Close()
-		writeAPIError(w, http.StatusRequestEntityTooLarge, "remote_media_too_large", "remote media is too large to play", false)
-		return
-	}
-	if err := s.serveRemotePlaybackResponse(w, r, response, path, maxBytes); err != nil {
-		slog.Warn("remote media proxy failed", "path", path, "error", err)
-	}
-}
-
-func (s *Server) streamRemoteSourceMedia(w http.ResponseWriter, r *http.Request) {
-	id, err := parseInt64PathValue(r, "id")
-	if err != nil {
-		writeAPIError(w, http.StatusBadRequest, "invalid_request", "invalid source id", false)
-		return
-	}
-	code := remoteWorkCodeFromPath(r)
-	if refuseCustomWorkCode(w, code) {
-		return
-	}
-	path := cleanRemoteRelativePath(r.URL.Query().Get("path"))
-	if code == "" || path == "" {
-		writeAPIError(w, http.StatusBadRequest, "invalid_request", "work code and media path are required", false)
-		return
-	}
-	source, err := s.loadRemotePlaybackSource(r.Context(), id)
-	if err != nil {
-		if writeRemotePlaybackSourceError(w, err) {
-			return
-		}
-		writeUpstreamError(w, err)
-		return
-	}
-	_, _, tracks, err := s.loadRemoteWorkTracksCached(r.Context(), id, code)
-	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			writeAPIError(w, http.StatusNotFound, "not_found", "work not found", false)
-			return
-		}
-		writeUpstreamError(w, err)
-		return
-	}
-	remoteURL, kind, ok := remoteMediaTrackURL(tracks, path, "")
-	if !ok || (kind != "audio" && kind != "video") {
-		writeAPIError(w, http.StatusNotFound, "not_found", "remote media file was not found", false)
-		return
-	}
-	s.streamRemoteURL(w, r, source, remoteURL, path, kind)
-}
-
-func remoteMediaTrackURL(nodes []kikoeru.Track, targetPath string, basePath string) (string, string, bool) {
-	for index, node := range nodes {
-		path := remoteTrackPath(basePath, remoteTrackName(node.Title, index))
-		kind := remoteTrackKindForPath(node.Type, path)
-		if len(node.Children) > 0 || kind == "folder" {
-			if value, childKind, ok := remoteMediaTrackURL(node.Children, targetPath, path); ok {
-				return value, childKind, true
-			}
-			continue
-		}
-		if path != targetPath {
-			continue
-		}
-		remoteURL := firstNonEmpty(node.MediaStreamURL, node.StreamLowQualityURL, node.MediaDownloadURL)
-		if remoteURL == "" {
-			return "", "", false
-		}
-		return remoteURL, kind, true
-	}
-	return "", "", false
 }

@@ -19,26 +19,26 @@ import (
 	"github.com/yexca/kikoto/backend/internal/textdecode"
 )
 
-// kikoeruClientForSource asks in the request viewer's languages.
-func (s *Server) kikoeruClientForSource(ctx context.Context, source remoteSourceForUse) *kikoeru.Client {
-	return s.kikoeruClientForSourceClass(ctx, source, sourceRequestInteractive)
+// remoteClientForSource asks in the request viewer's languages.
+func (s *Server) remoteClientForSource(ctx context.Context, source remoteSourceForUse) remoteSourceClient {
+	return s.remoteClientForSourceClass(ctx, source, sourceRequestInteractive)
 }
 
-// kikoeruCrawlClientForSource asks in the instance default languages: crawl
+// remoteCrawlClientForSource asks in the instance default languages: crawl
 // results are stored for every user.
-func (s *Server) kikoeruCrawlClientForSource(ctx context.Context, source remoteSourceForUse) *kikoeru.Client {
-	return s.kikoeruClientForSourceClass(ctx, source, sourceRequestCrawl)
+func (s *Server) remoteCrawlClientForSource(ctx context.Context, source remoteSourceForUse) remoteSourceClient {
+	return s.remoteClientForSourceClass(ctx, source, sourceRequestCrawl)
 }
 
-func (s *Server) kikoeruClientForSourceClass(ctx context.Context, source remoteSourceForUse, class sourceRequestClass) *kikoeru.Client {
+func (s *Server) remoteClientForSourceClass(ctx context.Context, source remoteSourceForUse, class sourceRequestClass) remoteSourceClient {
 	languages := s.viewerMetadataLanguages(ctx)
 	if class == sourceRequestCrawl {
 		languages = s.instanceMetadataLanguages(ctx)
 	}
-	return s.kikoeruClientForSourceWithLanguages(source, class, languages)
+	return s.remoteClientForSourceWithLanguages(source, class, languages)
 }
 
-func (s *Server) kikoeruClientForSourceWithLanguages(source remoteSourceForUse, class sourceRequestClass, languages []string) *kikoeru.Client {
+func (s *Server) remoteClientForSourceWithLanguages(source remoteSourceForUse, class sourceRequestClass, languages []string) remoteSourceClient {
 	acceptLanguage := remoteAcceptLanguage(remoteSourceLanguageList(languages, source.Config.RequestLanguage))
 	var httpClient *http.Client
 	switch class {
@@ -48,6 +48,9 @@ func (s *Server) kikoeruClientForSourceWithLanguages(source remoteSourceForUse, 
 		httpClient = s.sourceDownloadHTTPClient(source, 20*time.Second)
 	default:
 		httpClient = s.sourceHTTPClient(source, 20*time.Second)
+	}
+	if source.SourceType == sourceTypeOpenList {
+		return s.openListClientForSource(source, httpClient)
 	}
 	if source.SourceType == sourceTypeKikoeruCompatible178 {
 		return kikoeru.NewNumber178Client(source.Endpoint.APIURL, httpClient).WithAcceptLanguage(acceptLanguage)
@@ -126,7 +129,7 @@ func (err remoteTextError) Error() string { return err.message }
 func writeRemoteTextError(w http.ResponseWriter, err error) {
 	var textErr remoteTextError
 	if errors.As(err, &textErr) {
-		writeAPIError(w, http.StatusBadGateway, "upstream_unavailable", textErr.message, true)
+		writeAPIFailure(w, err, http.StatusBadGateway, "upstream_unavailable", textErr.message, true)
 		return
 	}
 	writeUpstreamError(w, err)
@@ -147,7 +150,7 @@ func (s *Server) readRemoteText(ctx context.Context, source remoteSourceForUse, 
 	if err != nil {
 		return nil, "", err
 	}
-	defer response.Body.Close()
+	defer func() { _ = response.Body.Close() }()
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
 		return nil, "", remoteTextError{message: fmt.Sprintf("remote text returned HTTP %d", response.StatusCode)}
 	}
@@ -171,7 +174,7 @@ func remoteTextTrackURL(nodes []kikoeru.Track, targetPath string, basePath strin
 			continue
 		}
 		if path == targetPath && isTextPreviewFile(remoteTrackKindForPath(node.Type, path), path) {
-			return firstNonEmpty(node.MediaStreamURL, node.MediaDownloadURL, node.StreamLowQualityURL), true
+			return firstNonBlankTrimmed(node.MediaStreamURL, node.MediaDownloadURL, node.StreamLowQualityURL), true
 		}
 	}
 	return "", false
@@ -210,7 +213,7 @@ func (s *Server) downloadRemoteCover(ctx context.Context, source remoteSourceFor
 	if err != nil {
 		return err
 	}
-	defer response.Body.Close()
+	defer func() { _ = response.Body.Close() }()
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
 		return fmt.Errorf("cover download returned HTTP %d", response.StatusCode)
 	}

@@ -21,15 +21,19 @@ import {
 } from "react";
 import { useTranslation } from "react-i18next";
 
-import { openPlayingRecordFolder, openPlayingWorkDetail } from "@/app/playingWorkNavigation";
+import { FailureNotice } from "@/components/failure/FailureNotice";
+import { openPlayingRecordFolder, openPlayingWorkDetail } from "@/lib/playingWorkNavigation";
 import { useAuth } from "@/auth/AuthProvider";
 import { useArmedConfirm } from "@/hooks/useArmedConfirm";
 import { NATIVE_BACK_EVENT } from "@/lib/appEvents";
+import { OverflowMarqueeLines } from "@/components/ui/overflow-marquee";
 import { useToast } from "@/components/ui/toast";
+import { useOfflineSwitch, useOfflineWorkState } from "@/hooks/useOfflineDownloads";
 import { assetURL } from "@/lib/api";
 import { currentClientStorageScope } from "@/lib/clientStorageScope";
 import { cn } from "@/lib/tailwindClassNames";
 import type { TimedLyricLine } from "@/lib/timedLyrics";
+import { playsDownloadedCopy } from "@/player/audioPlaybackSource";
 import { usePlayerTime, type usePlayer } from "@/player/PlayerProvider";
 import type { useScreenLyrics } from "@/player/screenLyrics";
 import type { DockMode, PlayerTrack } from "@/player/playerTypes";
@@ -39,7 +43,7 @@ import { orderedTrackLocations } from "@/player/trackLocations";
 
 import { ClearQueueButton } from "./ClearQueueButton";
 import { formatRemaining, formatTime } from "./playerFormat";
-import { CoverImage, GlyphButton, PlayPauseGlyph, SeekBar, SeekIcon } from "./playerControls";
+import { CoverImage, GlyphButton, PlayPauseGlyph, SeekBar, SeekIcon, type SeekKeyStep } from "./playerControls";
 import { LyricsLoadingSkeleton, LyricsPanel } from "./PlayerLyricsPanel";
 import { locationLabel, MoreOptionsMenu, SleepRemaining, SleepTimerMenu, SourceMenu } from "./PlayerMenus";
 import { PlayerQueuePanel } from "./PlayerQueuePanel";
@@ -92,7 +96,14 @@ export function FullPlayer({
   const availableLocations = orderedTrackLocations(track);
   const currentLocation =
     availableLocations.find((location) => location.locationId === track.locationId) ?? availableLocations[0];
-  const canSwitchSource = player.sourceSwitchingEnabled && availableLocations.length > 1;
+  // A downloaded copy plays whichever server location is chosen, so it names no server source.
+  // Subscribing to the work's download state renders again when the copy completes or goes away,
+  // and to the offline switches when reading downloads online is turned on or off.
+  useOfflineWorkState(track.workCode);
+  useOfflineSwitch();
+  const downloadedCopy = playsDownloadedCopy(track);
+  const sourceLabel = downloadedCopy ? t("offline.downloaded") : locationLabel(currentLocation, t);
+  const canSwitchSource = !downloadedCopy && player.sourceSwitchingEnabled && availableLocations.length > 1;
   const modeLabel = t(`player.modes.${player.mode}`, { defaultValue: player.mode });
   const atQueueStart = player.currentIndex <= 0 && player.mode !== "loop";
   const atQueueEnd = player.currentIndex >= player.queue.length - 1 && player.mode !== "loop";
@@ -201,7 +212,7 @@ export function FullPlayer({
       ref={moreButtonRef}
       data-player-no-drag
       className="h-9 w-9 bg-foreground/[0.07] text-foreground/80"
-      selected={player.playbackRate !== 1 || player.compatibilityPlaybackEnabled}
+      selected={player.playbackRate !== 1 || player.currentPlaybackMode !== "auto"}
       onClick={() => setIsMoreOpen((value) => !value)}
       aria-label={t("player.moreOptions")}
       aria-expanded={isMoreOpen}
@@ -213,8 +224,13 @@ export function FullPlayer({
   );
 
   const lyricsContent = activeLyricsLocationId ? (
-    lyrics.lyricsError ? (
-      <div className="p-5 text-sm text-muted-foreground">{lyrics.lyricsError}</div>
+    lyrics.lyricsError !== null ? (
+      <FailureNotice
+        className="m-5 border-0 bg-transparent"
+        title={t("failure.lyrics")}
+        error={lyrics.lyricsError}
+        onRetry={lyrics.reloadLyrics}
+      />
     ) : lyrics.lyricsText === null ? (
       <LyricsLoadingSkeleton />
     ) : (
@@ -351,14 +367,13 @@ export function FullPlayer({
               <div className="animate-player-panel-enter flex h-full min-h-0 flex-col gap-3 pb-2">
                 <div data-player-drag-zone className="flex min-h-[60px] shrink-0 touch-none items-center gap-3">
                   <CoverImage track={track} className="h-12 w-16 rounded-lg shadow-md" />
-                  <div className="min-w-0 flex-1">
-                    <div className="truncate text-[15px] font-semibold" title={titleHint}>
-                      {title}
-                    </div>
-                    <div className="truncate text-sm text-muted-foreground" title={subtitle}>
-                      {subtitle}
-                    </div>
-                  </div>
+                  <OverflowMarqueeLines
+                    className="flex-1"
+                    lines={[
+                      { text: title, hint: titleHint, className: "text-[15px] font-semibold" },
+                      { text: subtitle, hint: subtitle, className: "text-sm text-muted-foreground" },
+                    ]}
+                  />
                   {moreButton}
                 </div>
                 <div className="-mx-2 min-h-0 flex-1 overflow-hidden rounded-3xl bg-foreground/[0.04] ring-1 ring-foreground/[0.06]">
@@ -408,14 +423,17 @@ export function FullPlayer({
             {!sidePanelOpen && (
               <>
                 <div data-player-title-block className="flex items-center gap-3">
-                  <div className="min-w-0 flex-1">
-                    <div className="truncate text-xl font-semibold leading-tight tracking-tight" title={titleHint}>
-                      {title}
-                    </div>
-                    <div className="truncate text-base leading-snug text-muted-foreground" title={subtitle}>
-                      {subtitle}
-                    </div>
-                  </div>
+                  <OverflowMarqueeLines
+                    className="flex-1"
+                    lines={[
+                      {
+                        text: title,
+                        hint: titleHint,
+                        className: "text-xl font-semibold leading-tight tracking-tight",
+                      },
+                      { text: subtitle, hint: subtitle, className: "text-base leading-snug text-muted-foreground" },
+                    ]}
+                  />
                   {moreButton}
                 </div>
                 {parsedLyrics.timed && parsedLyrics.lines.length > 0 && (
@@ -431,7 +449,11 @@ export function FullPlayer({
               </>
             )}
 
-            <PlayerTimeline duration={player.duration} onSeek={player.seekTo}>
+            <PlayerTimeline
+              duration={player.duration}
+              onSeek={player.seekTo}
+              keyStep={{ backward: player.seekBackwardSeconds, forward: player.seekForwardSeconds }}
+            >
               {canSwitchSource ? (
                 <button
                   ref={sourceButtonRef}
@@ -446,12 +468,12 @@ export function FullPlayer({
                   aria-expanded={isSourceOpen}
                 >
                   <HardDrive className="h-3 w-3 shrink-0" />
-                  <span className="truncate">{locationLabel(currentLocation, t)}</span>
+                  <span className="truncate">{sourceLabel}</span>
                 </button>
               ) : (
                 <span className={sourceLabelClassName} title={t("player.playbackSource")}>
                   <HardDrive className="h-3 w-3 shrink-0" aria-hidden="true" />
-                  <span className="truncate">{locationLabel(currentLocation, t)}</span>
+                  <span className="truncate">{sourceLabel}</span>
                 </span>
               )}
             </PlayerTimeline>
@@ -612,16 +634,18 @@ export function FullPlayer({
 function PlayerTimeline({
   duration,
   onSeek,
+  keyStep,
   children,
 }: {
   duration: number;
   onSeek: (seconds: number) => void;
+  keyStep: SeekKeyStep;
   children: ReactNode;
 }) {
   const { currentTime } = usePlayerTime();
   return (
     <div className="mt-3">
-      <SeekBar currentTime={currentTime} duration={duration} onSeek={onSeek} />
+      <SeekBar currentTime={currentTime} duration={duration} onSeek={onSeek} keyStep={keyStep} />
       <div className="flex items-center justify-between gap-2 text-[11px] font-medium tabular-nums text-muted-foreground">
         <span className="min-w-12">{formatTime(currentTime)}</span>
         {children}

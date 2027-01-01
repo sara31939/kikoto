@@ -46,6 +46,7 @@ func keyframesEvery(step float64, end float64) []float64 {
 }
 
 func TestVideoRemuxCutsAtTheKeyframeNearestEachTarget(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		name      string
 		keyframes []float64
@@ -90,6 +91,7 @@ func TestVideoRemuxCutsAtTheKeyframeNearestEachTarget(t *testing.T) {
 }
 
 func TestVideoKeyframePacketsBuildTheRemuxPlaylist(t *testing.T) {
+	t.Parallel()
 	output := strings.Join([]string{
 		"packet|pts_time=1.400000|flags=K__",
 		"packet|pts_time=1.483333|flags=___",
@@ -126,6 +128,7 @@ func TestVideoKeyframePacketsBuildTheRemuxPlaylist(t *testing.T) {
 }
 
 func TestVideoRemuxFFmpegArgsCutAtTheIndexedKeyframes(t *testing.T) {
+	t.Parallel()
 	index := &videoKeyframeIndex{cuts: []float64{0, 5, 10, 15}, packets: []int{0, 120, 240, 360}, end: 18}
 	args := videoRemuxHLSFFmpegArgs("input.mkv", filepath.Join("cache", "100%"), 1, index)
 	hasPair := func(key string, value string) bool {
@@ -161,6 +164,7 @@ func TestVideoRemuxFFmpegArgsCutAtTheIndexedKeyframes(t *testing.T) {
 }
 
 func TestVideoRemuxRequiresADecodableStreamWithinTheBitrateLimit(t *testing.T) {
+	t.Parallel()
 	source := func(codec string, profile string, level int, pixelFormat string) hlsPlaybackSource {
 		return hlsPlaybackSource{Duration: 100, Probe: playbackProbe{
 			Format: playbackProbeFormat{FormatName: "matroska,webm"},
@@ -216,6 +220,7 @@ func mergeCapabilities(sets ...map[string]bool) map[string]bool {
 }
 
 func TestVideoRemuxRevisionsAreSeparateForEachCodec(t *testing.T) {
+	t.Parallel()
 	source := hlsPlaybackSource{Revision: "source"}
 	h264, hevc := videoH264Remux.revision(source), videoHEVCRemux.revision(source)
 	if h264 == hevc || h264 == source.Revision || hevc == source.Revision {
@@ -233,6 +238,7 @@ func TestVideoRemuxRevisionsAreSeparateForEachCodec(t *testing.T) {
 }
 
 func TestVideoHEVCRemuxWritesFMP4SegmentsWithAnInitializationSection(t *testing.T) {
+	t.Parallel()
 	index := &videoKeyframeIndex{cuts: []float64{0, 5, 10, 15}, packets: []int{0, 120, 240, 360}, end: 18.5}
 	args := videoHEVCRemuxHLSFFmpegArgs("input.mkv", filepath.Join("cache", "100%"), 1, index)
 	for _, expected := range [][2]string{
@@ -425,6 +431,7 @@ func (fixture *videoRemuxTestServer) packetTimes(t *testing.T, path string, stre
 }
 
 func TestVideoPlaybackChoosesDirectRemuxOrTranscode(t *testing.T) {
+	t.Parallel()
 	fixture := newVideoRemuxTestServer(t)
 	high := "capabilities=video-mp4-h264-aac,video-h264-main,video-h264-high"
 	for _, test := range []struct {
@@ -436,6 +443,7 @@ func TestVideoPlaybackChoosesDirectRemuxOrTranscode(t *testing.T) {
 		{"direct MP4", 843, high, "none"},
 		{"remux Matroska with FLAC", 841, high, "remux"},
 		{"transcode after direct playback failed", 841, high + "&forceTranscode=1", "transcode"},
+		{"direct mode plays the Matroska file itself", 841, high + "&forceDirect=1", "none"},
 		{"transcode without a High decoder", 841, "capabilities=video-mp4-h264-aac", "transcode"},
 		{"transcode keyframes 25 s apart", 842, high, "transcode"},
 		{"transcode MPEG-4 Part 2", 844, high, "transcode"},
@@ -446,6 +454,9 @@ func TestVideoPlaybackChoosesDirectRemuxOrTranscode(t *testing.T) {
 				t.Fatalf("conversion = %q, want %q", info.Conversion, test.conversion)
 			}
 			if test.conversion == "none" {
+				if original := strings.Contains(info.URL, "original=1"); info.Delivery != "direct" || original != strings.Contains(test.query, "forceDirect=1") {
+					t.Fatalf("direct playback info = %+v", info)
+				}
 				return
 			}
 			playlistURL, err := url.Parse(info.URL)
@@ -473,6 +484,7 @@ func TestVideoPlaybackChoosesDirectRemuxOrTranscode(t *testing.T) {
 }
 
 func TestVideoRemuxSegmentsStartAtTheirKeyframesAcrossEncodes(t *testing.T) {
+	t.Parallel()
 	fixture := newVideoRemuxTestServer(t)
 	info := fixture.playbackInfo(t, 841, "capabilities=video-mp4-h264-aac,video-h264-main,video-h264-high")
 	playlistURL, err := url.Parse(info.URL)
@@ -547,6 +559,7 @@ func TestVideoRemuxSegmentsStartAtTheirKeyframesAcrossEncodes(t *testing.T) {
 }
 
 func TestVideoHEVCRemuxSegmentsShareOneInitializationSection(t *testing.T) {
+	t.Parallel()
 	fixture := newVideoRemuxTestServer(t)
 	if encoders, err := exec.Command(fixture.ffmpeg, "-hide_banner", "-encoders").Output(); err != nil || !bytes.Contains(encoders, []byte(" libx265 ")) {
 		t.Skip("ffmpeg has no libx265 encoder")
@@ -617,7 +630,11 @@ func TestVideoHEVCRemuxSegmentsShareOneInitializationSection(t *testing.T) {
 		}
 		want := videoHLSTimelineOffsetSeconds + float64(index)*5
 		videoStart, keyframe, videoEnd := fixture.packetTimes(t, path, "v:0")
-		if !keyframe || math.Abs(videoStart-want) > 0.001 || math.Abs(videoEnd-(want+5)) > 1.0/24+0.001 {
+		// A segment starts within half a frame of its time. The source's
+		// timestamps are whole milliseconds, and the MP4 muxer starts each later
+		// segment where the earlier samples' durations end, so a segment may
+		// start a millisecond early; the wrong keyframe would be a frame off.
+		if !keyframe || math.Abs(videoStart-want) > 1.0/48 || math.Abs(videoEnd-(want+5)) > 1.0/24+0.001 {
 			t.Fatalf("segment %d video covers %.4f to %.4f (keyframe %t), want %.1f to %.1f", index, videoStart, videoEnd, keyframe, want, want+5)
 		}
 		audioStart, _, _ := fixture.packetTimes(t, path, "a:0")

@@ -1,11 +1,15 @@
 import { apiMutationResources, apiReadResources } from "@/lib/apiRequestResources";
-import { apiSessionSignal, apiSessionVersion, assertApiSession } from "@/lib/apiSession";
+import { apiSessionSignal, apiSessionVersion, assertApiSession, reportSessionRejected } from "@/lib/apiSession";
 import { SITE_MAINTENANCE_EVENT } from "@/lib/appEvents";
+import { SERVER_UNREACHABLE_CODE, ServerConnectionError } from "@/lib/connectionFailure";
 import { DEMO_METADATA_LANGUAGES_HEADER, demoMetadataLanguagesHeaderValue } from "@/lib/demoMetadataLanguages";
 import { combineAbortSignals, retryInvalidatedRequest, sharedInflightRequests } from "@/lib/inflightRequests";
+import { withMediaTicket } from "@/lib/mediaTicket";
 import { recordApiError } from "@/lib/mobileDiagnostics";
 import { nativeAssetURL } from "@/lib/nativeAssetTransport";
+import { assertServerRequestsAllowed, isOfflineURL, manualOfflineOn } from "@/lib/offlineSwitch";
 import { getStoredServerURL, getStoredSessionToken, isNativeApp } from "@/lib/serverConfig";
+import { reportAnsweredRequest, reportUnansweredRequest } from "@/lib/serverReachability";
 
 const BUILD_API_BASE = import.meta.env.VITE_API_BASE_URL ?? "";
 
@@ -38,7 +42,11 @@ function addressesKikoto(path: string, base = API_BASE()) {
 
 export function assetURL(path: string) {
   if (!path) return "";
-  return nativeAssetURL(apiURL(path), API_BASE());
+  if (isOfflineURL(path)) return path;
+  const base = API_BASE();
+  // Offline mode turned on by hand loads nothing from the server, as if it were out of reach.
+  if (manualOfflineOn() && addressesKikoto(path, base)) return "";
+  return nativeAssetURL(withMediaTicket(apiURL(path, base), base), base);
 }
 
 /** A text resource longer than the caller's `maxLength`. */
@@ -99,8 +107,11 @@ export class ApiError extends Error {
 export async function responseError(response: Response, fallback: string) {
   try {
     assertResponseCurrent(response);
-    const payload = await response.json().catch(() => ({ error: fallback, code: "", retryable: false }));
+    // Every Kikoto error is JSON, so a server error that is not comes from a gateway that found no Kikoto.
+    const gatewayError = { error: fallback, code: response.status >= 500 ? SERVER_UNREACHABLE_CODE : "" };
+    const payload = await response.json().catch(() => ({ ...gatewayError, retryable: response.status >= 500 }));
     assertResponseCurrent(response);
+    if (payload.code === SERVER_UNREACHABLE_CODE) reportUnansweredRequest();
     const message = payload.error ?? fallback;
     recordApiError({
       method: "HTTP",
@@ -155,7 +166,14 @@ export function completeResponse(response: Response) {
 export async function readApiJSON<T>(response: Response): Promise<T> {
   try {
     assertResponseCurrent(response);
-    return (await response.json()) as T;
+    const payload = (await response.json()) as T;
+    // JSON is Kikoto's own answer; a page that a gateway serves in its place fails to parse.
+    reportAnsweredRequest();
+    return payload;
+  } catch (error) {
+    // The connection dropped while the body was still arriving.
+    if (error instanceof TypeError) throw unansweredRequest(error);
+    throw error;
   } finally {
     // A session or caller can change while the response body is being read,
     // including when decoding fails. Neither old results nor old errors escape.
@@ -277,7 +295,14 @@ function requestInit(init: RequestInit = {}, authenticate = true): RequestInit {
   };
 }
 
+function unansweredRequest(error: unknown) {
+  reportUnansweredRequest();
+  return new ServerConnectionError(error);
+}
+
 export async function fetchAPI(path: string, init: RequestInit = {}, baseURL?: string, authenticate = true) {
+  // Offline mode turned on by hand sends nothing, as if the server were out of reach.
+  assertServerRequestsAllowed();
   const url = apiURL(path, baseURL);
   const method = (init.method ?? "GET").toUpperCase();
   const version = apiSessionVersion();
@@ -311,6 +336,8 @@ export async function fetchAPI(path: string, init: RequestInit = {}, baseURL?: s
     const response = await fetch(url, requestInit({ ...init, signal }, authenticate));
     assertApiSession(version);
     signal.throwIfAborted();
+    // Kikoto answers 401 only when a request has no session it accepts.
+    if (authenticate && response.status === 401) reportSessionRejected(version);
     responseContexts.set(response, { version, signal, complete });
     returnedResponse = true;
     return response;
@@ -323,7 +350,9 @@ export async function fetchAPI(path: string, init: RequestInit = {}, baseURL?: s
       path: url,
       message: error instanceof Error ? error.message : "Network request failed.",
     });
-    throw error;
+    // An address outside Kikoto says nothing about the server.
+    if (!authenticate) throw error;
+    throw unansweredRequest(error);
   } finally {
     // JSON/error decoding completes successful transports. Network failures
     // complete here. Old writes never affect reads in a newer session.

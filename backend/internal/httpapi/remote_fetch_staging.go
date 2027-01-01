@@ -2,23 +2,17 @@ package httpapi
 
 import (
 	"context"
-	"crypto/sha256"
 	"database/sql"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
-	"github.com/yexca/kikoto/backend/internal/sqlutil"
 	"github.com/yexca/kikoto/backend/internal/storagepool"
-	"github.com/yexca/kikoto/backend/internal/workflow"
 )
 
 type remoteFetchManifestRecord struct {
@@ -168,7 +162,7 @@ func (s *Server) stageAndPublishRemoteFetch(ctx context.Context, manifest remote
 	if err != nil {
 		return 0, err
 	}
-	if manifest.State == "published" || manifest.State == "registered" || manifest.State == "completed" {
+	if remoteFetchManifestPublished(manifest.State) {
 		return countPromotedFetchItems(plan.Items), nil
 	}
 	if countPromotedFetchItems(plan.Items) == 0 {
@@ -411,14 +405,16 @@ func (files distinctFetchFiles) claim(info os.FileInfo, relativePath string) str
 // replaced file stays recoverable until the Fetch completes. Cancellation may
 // prevent publication from starting, but once started it must record where
 // the files are, so a service stop cannot leave finished renames marked as
-// still publishing. No custom work renames a folder while files are placed;
-// a scan or cleanup may hold the lock for a long time, so the wait stays
-// cancellable and the time limit covers only the placement.
+// still publishing. No scan, folder edit, cleanup, or custom work changes
+// library folders while files are placed; a scan or cleanup may hold them for
+// a long time, so the wait stays cancellable and the time limit covers only
+// the placement.
 func (s *Server) publishRemoteFetchFiles(ctx context.Context, manifest remoteFetchManifestRecord, paths remoteFetchPublishPaths) error {
-	if err := s.mediaCleanupMu.LockContext(ctx); err != nil {
+	release, err := s.holdLibraryFoldersForFetch(ctx)
+	if err != nil {
 		return err
 	}
-	defer s.mediaCleanupMu.Unlock()
+	defer release()
 	root, scoped, err := s.openRemoteFetchPublishPaths(paths)
 	if err != nil {
 		return err
@@ -689,205 +685,57 @@ func countPromotedFetchItems(items []remoteWorkSavePlanItem) int {
 	return count
 }
 
-func hashFile(path string) (string, int64, error) {
-	file, err := os.Open(path)
-	if err != nil {
-		return "", 0, err
-	}
-	defer file.Close()
-	hash := sha256.New()
-	size, err := io.Copy(hash, file)
-	if err != nil {
-		return "", 0, err
-	}
-	return hex.EncodeToString(hash.Sum(nil)), size, nil
+func remoteFetchManifestPublished(state string) bool {
+	return state == "published" || state == "registered" || state == "completed"
 }
 
-func copyDirectoryTree(sourceRoot string, targetRoot string) error {
-	return filepath.WalkDir(sourceRoot, func(path string, entry fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return walkErr
+// remoteFetchFolderHold keeps Server.mediaCleanupMu from the first file a
+// Fetch places until its files are registered, so no scan, folder edit, or
+// cleanup sees a published target before the Fetch records it. The hold is
+// taken at the first placement, so staging and downloads never wait for it,
+// and it belongs to one goroutine.
+type remoteFetchFolderHold struct {
+	mu   *contextMutex
+	held bool
+}
+
+type remoteFetchFolderHoldKey struct{}
+
+// withRemoteFetchFolderHold returns a context in which publication and
+// registration share one hold of the library folders, and the release that
+// ends it. Release is safe to call more than once.
+func (s *Server) withRemoteFetchFolderHold(ctx context.Context) (context.Context, func()) {
+	hold := &remoteFetchFolderHold{mu: &s.mediaCleanupMu}
+	ctx = context.WithValue(ctx, remoteFetchFolderHoldKey{}, hold)
+	return ctx, func() { s.endRemoteFetchFolderHold(ctx) }
+}
+
+// holdLibraryFoldersForFetch takes the library folders for a Fetch step that
+// places or registers files, waiting until ctx ends. Within a context from
+// withRemoteFetchFolderHold the folders stay held after the step, and the
+// returned release does nothing; otherwise it frees them.
+func (s *Server) holdLibraryFoldersForFetch(ctx context.Context) (func(), error) {
+	hold, scoped := ctx.Value(remoteFetchFolderHoldKey{}).(*remoteFetchFolderHold)
+	if !scoped {
+		if err := s.mediaCleanupMu.LockContext(ctx); err != nil {
+			return nil, err
 		}
-		relative, err := filepath.Rel(sourceRoot, path)
-		if err != nil {
-			return err
+		return s.mediaCleanupMu.Unlock, nil
+	}
+	if !hold.held {
+		if err := hold.mu.LockContext(ctx); err != nil {
+			return nil, err
 		}
-		target := filepath.Join(targetRoot, relative)
-		if entry.IsDir() {
-			return os.MkdirAll(target, 0o755)
-		}
-		if entry.Type()&os.ModeSymlink != 0 {
-			return fmt.Errorf("fetch root contains unsupported symbolic link: %s", filepath.ToSlash(relative))
-		}
-		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
-			return err
-		}
-		return copyFile(path, target)
-	})
+		hold.held = true
+	}
+	return func() {}, nil
 }
 
-func (s *Server) reconcileRemoteFetchManifests(ctx context.Context) error {
-	rows, err := s.db.QueryContext(ctx, `
-		SELECT manifest.workflow_run_id, run.status
-		FROM remote_fetch_manifest AS manifest
-		INNER JOIN workflow_run AS run ON run.id = manifest.workflow_run_id
-		WHERE manifest.state <> 'completed'
-			OR run.status <> 'succeeded'
-			OR EXISTS (SELECT 1 FROM workflow_job AS job WHERE job.id = manifest.workflow_job_id AND job.status <> 'succeeded')
-		ORDER BY manifest.id ASC
-	`)
-	if err != nil {
-		return err
+// endRemoteFetchFolderHold frees the library folders a context from
+// withRemoteFetchFolderHold holds.
+func (s *Server) endRemoteFetchFolderHold(ctx context.Context) {
+	if hold, ok := ctx.Value(remoteFetchFolderHoldKey{}).(*remoteFetchFolderHold); ok && hold.held {
+		hold.held = false
+		hold.mu.Unlock()
 	}
-	type pendingManifest struct {
-		runID     int64
-		runStatus string
-	}
-	pending := []pendingManifest{}
-	for rows.Next() {
-		var item pendingManifest
-		if err := rows.Scan(&item.runID, &item.runStatus); err != nil {
-			_ = rows.Close()
-			return err
-		}
-		pending = append(pending, item)
-	}
-	if err := rows.Close(); err != nil {
-		return err
-	}
-	for _, item := range pending {
-		if err := s.reconcileRemoteFetchManifest(ctx, item.runID, item.runStatus); err != nil {
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			// On an offline pool every root looks absent. The manifest keeps its
-			// state until the pool is back and the run is retried.
-			if errors.Is(err, errStoragePoolOffline) || errors.Is(err, errLibraryOffline) {
-				slog.Warn("interrupted remote Fetch waits for its storage pool", "run_id", item.runID)
-				continue
-			}
-			// One unrecoverable Fetch must not keep the server from starting.
-			slog.Error("recover interrupted remote Fetch", "run_id", item.runID, "error", err)
-			if err := recordRemoteFetchRecoveryFailure(ctx, s.db, item.runID); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
-}
-
-func (s *Server) reconcileRemoteFetchManifest(ctx context.Context, runID int64, runStatus string) error {
-	manifest, err := s.loadRemoteFetchManifest(ctx, runID)
-	if err != nil {
-		return err
-	}
-	if _, resumed, err := s.resumeRemoteFetchPublication(ctx, manifest); resumed || err != nil {
-		return err
-	}
-	if !workflowRunCanResume(runStatus) {
-		return nil
-	}
-	return s.requeueRemoteFetchManifest(ctx, manifest)
-}
-
-// The detailed cause stays in the server log; Activity only records that the
-// Fetch needs attention, because the cause can include local paths.
-func recordRemoteFetchRecoveryFailure(ctx context.Context, db *sqlutil.DB, runID int64) error {
-	tx, err := db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
-	if err := workflow.InsertEvent(ctx, tx, runID, workflow.EventSpec{
-		Level:   "error",
-		Type:    "fetch.recovery_failed",
-		Message: "Startup recovery could not finish this Fetch; see the server log for details",
-	}); err != nil {
-		return err
-	}
-	return tx.Commit()
-}
-
-func workflowRunCanResume(status string) bool {
-	return status == "queued" || status == "running"
-}
-
-// A publication interrupted part way has placed some files and not others.
-// Finish it from filesystem evidence before any retry stages again.
-func (s *Server) settleInterruptedRemoteFetchPublication(ctx context.Context, manifest remoteFetchManifestRecord) (remoteFetchManifestRecord, error) {
-	if manifest.State != "publishing" {
-		return manifest, nil
-	}
-	// The evidence is read from the target's pool. While it is offline its
-	// mount point shows none of the roots, which is not evidence of anything.
-	if err := s.ensureLibraryPathOnline(ctx, manifest.TargetRoot); err != nil {
-		return manifest, err
-	}
-	if err := s.reconcilePublishingRemoteFetch(ctx, manifest); err != nil {
-		return manifest, err
-	}
-	return s.loadRemoteFetchManifest(ctx, manifest.WorkflowRunID)
-}
-
-func (s *Server) reconcilePublishingRemoteFetch(ctx context.Context, manifest remoteFetchManifestRecord) error {
-	paths, err := s.remoteFetchPublishPaths(manifest)
-	if err != nil {
-		return err
-	}
-	root, scoped, err := s.openRemoteFetchPublishPaths(paths)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = root.Close() }()
-	// Opening the paths refused a root, or a folder above one, that is a link
-	// or not a directory. Each planned file's staged, target, and backup
-	// entries decide how its placement finishes; what else the target holds
-	// does not, so a link or special file the user keeps in the target
-	// cannot stall recovery.
-	err = s.placeStagedRemoteFetchFiles(ctx, manifest, root, scoped)
-	if errors.Is(err, errRemoteFetchStagedFileMissing) {
-		// The manifest is planned again; the retry stages and publishes anew.
-		return nil
-	}
-	return err
-}
-
-func nullablePositiveInt64(value int64) any {
-	if value <= 0 {
-		return nil
-	}
-	return value
-}
-
-func (s *Server) requeueRemoteFetchManifest(ctx context.Context, manifest remoteFetchManifestRecord) error {
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
-	if _, err := tx.ExecContext(ctx, "UPDATE workflow_run SET status = 'queued', finished_at = NULL, summary_json = json_set(COALESCE(NULLIF(summary_json, ''), '{}'), '$.recovered', true) WHERE id = ?", manifest.WorkflowRunID); err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(ctx, `
-		UPDATE workflow_node_run
-		SET status = CASE WHEN node_id IN ('select', 'tree', 'plan') THEN 'succeeded' ELSE 'queued' END,
-			error_message = '', finished_at = CASE WHEN node_id IN ('select', 'tree', 'plan') THEN finished_at ELSE NULL END
-		WHERE workflow_run_id = ?
-	`, manifest.WorkflowRunID); err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(ctx, `
-		UPDATE workflow_job
-		SET status = 'queued', error_message = '', locked_by = '', locked_at = NULL,
-			heartbeat_at = NULL, retry_count = retry_count + 1, updated_at = CURRENT_TIMESTAMP
-		WHERE id = ?
-	`, manifest.WorkflowJobID); err != nil {
-		return err
-	}
-	return tx.Commit()
-}
-
-func pathExists(path string) bool {
-	_, err := os.Stat(path)
-	return err == nil
 }

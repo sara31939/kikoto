@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -123,11 +124,13 @@ func TestCandidateSitesUsesWorkCodePrefix(t *testing.T) {
 	}
 }
 
-// A rate limit on one candidate site is what the fetch reports, even when a
-// later candidate fails another way, so a bulk run stops instead of skipping
-// the work.
-func TestFetchProductKeepsARateLimitFromAnEarlierSite(t *testing.T) {
+// A rate limit on one candidate is what the fetch reports, and it asks no
+// other candidate, so a bulk run stops instead of skipping the work and the
+// provider that asked Kikoto to slow down is not asked again at once.
+func TestFetchProductStopsAtARateLimit(t *testing.T) {
+	var requests atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
 		if strings.HasPrefix(r.URL.Path, "/maniax/") {
 			w.WriteHeader(http.StatusTooManyRequests)
 			return
@@ -136,9 +139,94 @@ func TestFetchProductKeepsARateLimitFromAnEarlierSite(t *testing.T) {
 	}))
 	defer server.Close()
 
-	_, err := newTestClient(server).FetchProduct(context.Background(), "RJ00000001")
+	_, err := newTestClient(server).FetchProductWithOptions(context.Background(), "RJ00000001", ProductOptions{Languages: []string{"ja-jp", "en-us"}})
 	if !IsRateLimited(err) {
 		t.Fatalf("FetchProduct() error = %v, want the rate limit", err)
+	}
+	if got := requests.Load(); got != 1 {
+		t.Fatalf("requests = %d, want only the one that was refused", got)
+	}
+}
+
+// A refusal of the client's network, like a rate limit, is what the fetch
+// reports, and it asks no other candidate, which would be refused the same.
+func TestFetchProductStopsAtARefusal(t *testing.T) {
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	defer server.Close()
+
+	_, err := newTestClient(server).FetchProductWithOptions(context.Background(), "RJ00000001", ProductOptions{Languages: []string{"ja-jp", "en-us"}})
+	if !IsRefused(err) || errors.Is(err, ErrNoProduct) {
+		t.Fatalf("FetchProduct() error = %v, want the refusal", err)
+	}
+	if got := requests.Load(); got != 1 {
+		t.Fatalf("requests = %d, want only the one that was refused", got)
+	}
+}
+
+type countingTransport struct {
+	next  http.RoundTripper
+	calls atomic.Int32
+}
+
+func (transport *countingTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	transport.calls.Add(1)
+	return transport.next.RoundTrip(request)
+}
+
+// A request that gets no response, such as one whose connection is refused,
+// is reported as unreachable, and no other candidate is asked.
+func TestFetchProductStopsWhenDLsiteCannotBeReached(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	httpClient := server.Client()
+	transport := &countingTransport{next: httpClient.Transport}
+	httpClient.Transport = transport
+	client := Endpoints{webBaseURL: server.URL, imageBaseURL: server.URL}.NewClient(httpClient)
+	server.Close()
+
+	_, err := client.FetchProductWithOptions(context.Background(), "RJ00000001", ProductOptions{Languages: []string{"ja-jp", "en-us"}})
+	if !IsUnreachable(err) || IsTimeout(err) || errors.Is(err, ErrNoProduct) {
+		t.Fatalf("FetchProduct() error = %v, want it unreachable", err)
+	}
+	if got := transport.calls.Load(); got != 1 {
+		t.Fatalf("requests = %d, want only the first", got)
+	}
+
+	// A cancelled request is the caller's, not a provider that cannot be
+	// reached.
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := client.FetchProduct(ctx, "RJ00000001"); IsUnreachable(err) || !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled FetchProduct() error = %v", err)
+	}
+}
+
+// A code DLsite does not list is asked of every candidate site in every
+// language, and each request after the first waits for the caller's pace.
+func TestFetchProductPacesEveryCandidateAfterTheFirst(t *testing.T) {
+	var requests, paced atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		if requests.Load()-1 != paced.Load() {
+			t.Errorf("request %d was not paced (paced %d)", requests.Load(), paced.Load())
+		}
+		_, _ = w.Write([]byte(`[]`))
+	}))
+	defer server.Close()
+
+	_, err := newTestClient(server).FetchProductWithOptions(context.Background(), "RJ00000001", ProductOptions{
+		Languages: []string{"ja-jp", "en-us", ""},
+		Pace:      func(context.Context) error { paced.Add(1); return nil },
+	})
+	if !errors.Is(err, ErrNoProduct) {
+		t.Fatalf("err = %v, want ErrNoProduct", err)
+	}
+	// Two candidate sites in three languages.
+	if requests.Load() != 6 || paced.Load() != 5 {
+		t.Fatalf("requests = %d, paced = %d; want 6 requests and 5 waits", requests.Load(), paced.Load())
 	}
 }
 
@@ -418,8 +506,8 @@ func TestFetchProductWithOptionsSendsLanguage(t *testing.T) {
 }
 
 func TestNormalizeLanguagesRetainsAnExplicitDefaultFallback(t *testing.T) {
-	if got := normalizeLanguages([]string{"zh-cn", "", "zh-cn"}); len(got) != 2 || got[0] != "zh-cn" || got[1] != "" {
-		t.Fatalf("normalizeLanguages() = %#v, want [zh-cn \"\"]", got)
+	if got := NormalizeRequestLanguages([]string{"zh-cn", "", "zh-cn"}); len(got) != 2 || got[0] != "zh-cn" || got[1] != "" {
+		t.Fatalf("NormalizeRequestLanguages() = %#v, want [zh-cn \"\"]", got)
 	}
 }
 
@@ -558,10 +646,15 @@ func TestParseWorkCodesKeepsNestedSearchResults(t *testing.T) {
 	}
 }
 
-func TestParseMakerNameRemovesProfileSuffix(t *testing.T) {
-	raw := `<html><head><title>Example Circle サークルプロフィール | 作品一覧「DLsite 同人 - R18」</title></head></html>`
-	if got := parseMakerName(raw); got != "Example Circle" {
-		t.Fatalf("maker name = %q", got)
+func TestParseMakerNameReadsTheProfileName(t *testing.T) {
+	title := `<title>Example &amp; Circle / Example Label（エグザンプル） ブランドプロフィール | 作品一覧「DLsite」</title>`
+	for _, test := range []struct{ name, raw, want string }{
+		{"profile name", title + `<strong class="prof_maker_name">Example &amp; Circle / Example Label</strong>`, "Example & Circle / Example Label"},
+		{"title without a profile name", `<title>Example Circle サークルプロフィール | 作品一覧「DLsite 同人 - R18」</title>`, "Example Circle"},
+	} {
+		if got := parseMakerName(test.raw); got != test.want {
+			t.Errorf("%s: maker name = %q, want %q", test.name, got, test.want)
+		}
 	}
 }
 

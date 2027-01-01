@@ -1,9 +1,10 @@
 import type { TFunction } from "i18next";
-import { CloudOff, ExternalLink, GitFork, HardDriveDownload, RefreshCw } from "lucide-react";
-import { useEffect } from "react";
+import { ExternalLink, GitFork, HardDriveDownload, SearchX } from "lucide-react";
+import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import { useAuth } from "@/auth/AuthProvider";
+import { FailureNotice } from "@/components/failure/FailureNotice";
 import type { SourceVisibilityMode } from "@/components/source-visibility/sourceVisibility";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -14,16 +15,20 @@ import { workCollectionClassName, workCollectionStyle } from "@/components/work-
 import { WorkCollectionLoadingState } from "@/components/work-collection/WorkCollectionLoadingState";
 import { WorkCollectionPagination } from "@/components/work-collection/WorkCollectionPagination";
 import { WorkSelectionAction, WorkSelectionBar } from "@/components/work-collection/WorkSelectionBar";
+import { OpenListIndexEmptyState, OpenListIndexNotice } from "@/features/sources/OpenListIndexNotice";
+import { OpenListCardsBadge } from "@/features/sources/OpenListCards";
+import { OpenListIndexPanel } from "@/features/sources/OpenListIndexPanel";
 import { safeExternalHTTPURL } from "@/features/work-detail/workDetailShared";
 import { LazyRemoteFetchWorkspaceDialog } from "@/features/work-detail/workflows/LazyRemoteFetchWorkspaceDialog";
-import { useDeferredBusy } from "@/hooks/useDeferredBusy";
 import { useMobileNavigationLayout } from "@/hooks/useMobileNavigationLayout";
 import type { LibrarySource, RemoteWork, RemoteWorksResponse } from "@/lib/api";
 import type { LibraryColumnSetting } from "@/lib/libraryBrowseState";
+import { sourceHasCatalog } from "@/lib/remoteSourceCapabilities";
 import type { SearchClause } from "@/lib/librarySearchClauses";
 
 import type { RemoteSourceViewState } from "./libraryBrowseModel";
 import { LibraryResultCount } from "./LibraryResultCount";
+import { RemoteCardMetadataNotice } from "./RemoteCardMetadataNotice";
 import {
   remoteSourceBrowseModel,
   remoteSourcePanelModel,
@@ -34,6 +39,7 @@ import { RemoteWorkCard } from "./RemoteWorkCard";
 import { recommendationRevealDelay, useRemoteRecommendations } from "./useRemoteRecommendations";
 import { useRemoteSourceActions } from "./useRemoteSourceActions";
 import { useRemoteSourceSelection } from "./useRemoteSourceSelection";
+import type { RemoteSourceWorks } from "./useRemoteSourceWorks";
 
 // The last page each remote source returned in this session sizes its loading
 // skeleton, so a small catalog does not flash a full grid of placeholders.
@@ -97,6 +103,9 @@ function RemoteSourceResults({
   visibleWorks,
   recommendations,
   remoteError,
+  loadError,
+  index,
+  onOpenIndex,
   isInitialLoading,
   skeletonCount,
   searchClauses,
@@ -122,6 +131,11 @@ function RemoteSourceResults({
   visibleWorks: RemoteWork[];
   recommendations: ReturnType<typeof useRemoteRecommendations>;
   remoteError: NonNullable<RemoteWorksResponse["error"]> | null;
+  loadError: unknown;
+  /** The directory index of a source without a catalog. */
+  index: RemoteWorksResponse["index"];
+  /** Opens the index panel; given only to a viewer who manages sources. */
+  onOpenIndex?: () => void;
   isInitialLoading: boolean;
   skeletonCount: number;
   searchClauses: SearchClause[];
@@ -146,20 +160,21 @@ function RemoteSourceResults({
   onRetry: () => void;
   t: TFunction;
 }) {
-  const showSkeleton = useDeferredBusy(isInitialLoading);
   if (isInitialLoading) {
-    // A fast first page replaces the previous view directly; placeholders
-    // appear only when the wait is noticeable.
-    return showSkeleton ? (
+    return (
       <WorkCollectionLoadingState
         count={skeletonCount}
         mobileColumns={mobileColumns}
         desktopColumns={desktopColumns}
         cardLayout={cardLayout}
       />
-    ) : null;
+    );
   }
-  if (remoteError) return <RemoteSourceErrorCard error={remoteError} onRetry={onRetry} />;
+  if (remoteError) return <RemoteSourceFailure error={remoteError} loadError={loadError} onRetry={onRetry} />;
+  // A source whose root was never listed is empty, not failed.
+  if (visibleWorks.length === 0 && index?.status === "none" && searchClauses.length === 0) {
+    return <OpenListIndexEmptyState summary={index} onOpenIndex={onOpenIndex} />;
+  }
   if (visibleWorks.length === 0) {
     return (
       <Card>
@@ -227,8 +242,7 @@ export function RemoteSourcePanel({
   source,
   recommendationsEnabled,
   recommendationSessionId,
-  result,
-  loading,
+  remoteWorks,
   viewState,
   selectionMode,
   onSelectionModeChange,
@@ -249,8 +263,8 @@ export function RemoteSourcePanel({
   source: LibrarySource;
   recommendationsEnabled: boolean;
   recommendationSessionId: string;
-  result: RemoteWorksResponse | null;
-  loading: boolean;
+  /** The page shown, whether it is loading, and how its cards fill in. */
+  remoteWorks: Pick<RemoteSourceWorks, "result" | "loadError" | "isLoading" | "cardFill">;
   viewState: RemoteSourceViewState;
   selectionMode: boolean;
   onSelectionModeChange: (active: boolean) => void;
@@ -273,6 +287,7 @@ export function RemoteSourcePanel({
 }) {
   const toast = useToast();
   const { t } = useTranslation();
+  const { result, isLoading: loading, cardFill } = remoteWorks;
   // Errors also produce a result, so no result means the first page is still on its way.
   const isInitialLoading = result === null;
   useEffect(() => {
@@ -295,11 +310,22 @@ export function RemoteSourcePanel({
   });
   const model = remoteSourcePanelModel({ browse, bulkCodes: selection.bulkCodes });
   const auth = useAuth();
+  // The index panel needs the source settings permission; Demo opens it read-only.
+  const canOpenIndex = auth.demoMode || auth.hasPermission("sources:write");
+  const [indexOpen, setIndexOpen] = useState(false);
+  const index = result?.sourceId === source.id && !model.remoteError ? result.index : undefined;
+  const onOpenIndex = canOpenIndex ? () => setIndexOpen(true) : undefined;
   const recommendations = useRemoteRecommendations({
     sourceId: source.id,
     works: model.visibleWorks,
     sessionId: recommendationSessionId,
-    enabled: recommendationsEnabled && !loading && Boolean(auth.user) && !auth.demoMode && result?.status === "ok",
+    enabled:
+      recommendationsEnabled &&
+      sourceHasCatalog(source) &&
+      !loading &&
+      Boolean(auth.user) &&
+      !auth.demoMode &&
+      result?.status === "ok",
   });
   const actions = useRemoteSourceActions({
     source,
@@ -322,9 +348,21 @@ export function RemoteSourcePanel({
       <LibraryResultCount value={remotePaginationProps.totalItems} />
     );
 
+  // A source without a catalog says how many of its works have a card.
+  const cardsBadge = index?.cards ? <OpenListCardsBadge cards={index.cards} onOpen={onOpenIndex} /> : null;
+
   return (
     <section className="space-y-3 pb-4 lg:pb-8">
-      {!model.remoteError && !isInitialLoading && !mobileNavigationLayout && remoteTopPagination}
+      {!model.remoteError &&
+        !isInitialLoading &&
+        (cardsBadge ? (
+          <div className="flex min-w-0 items-center justify-between gap-3">
+            <div className="min-w-0 flex-1">{!mobileNavigationLayout && remoteTopPagination}</div>
+            {cardsBadge}
+          </div>
+        ) : (
+          !mobileNavigationLayout && remoteTopPagination
+        ))}
       {selectionMode && (
         <RemoteSourceSelectionBar
           t={t}
@@ -343,13 +381,21 @@ export function RemoteSourcePanel({
           onFetch={() => void bulkSaveSelected()}
         />
       )}
-      {recommendations.failed && (
-        <div role="status" className="flex items-center justify-between gap-3 text-sm text-muted-foreground">
-          <span>{t("errors.unavailable")}</span>
-          <Button variant="outline" size="sm" onClick={recommendations.retry}>
-            {t("common.retry")}
-          </Button>
-        </div>
+      {recommendations.error !== null && (
+        <FailureNotice
+          size="line"
+          title={t("failure.recommendBadges")}
+          error={recommendations.error}
+          onRetry={recommendations.retry}
+        />
+      )}
+      {index &&
+        !isInitialLoading &&
+        !(index.status === "none" && model.visibleWorks.length === 0 && searchClauses.length === 0) && (
+          <OpenListIndexNotice summary={index} onOpenIndex={onOpenIndex} />
+        )}
+      {!model.remoteError && !isInitialLoading && (
+        <RemoteCardMetadataNotice state={cardFill.state} stalled={cardFill.stalled} onRetry={cardFill.retry} />
       )}
       <RemoteSourceResults
         source={source}
@@ -362,6 +408,9 @@ export function RemoteSourcePanel({
               : recommendations.scores,
         }}
         remoteError={model.remoteError}
+        loadError={remoteWorks.loadError}
+        index={index}
+        onOpenIndex={onOpenIndex}
         isInitialLoading={isInitialLoading}
         skeletonCount={skeletonCount}
         searchClauses={searchClauses}
@@ -394,55 +443,71 @@ export function RemoteSourcePanel({
         />
       )}
       <LazyRemoteFetchWorkspaceDialog workspace={actions.fetchWorkspace} />
+      {indexOpen && (
+        <OpenListIndexPanel
+          source={source}
+          readOnly={auth.demoMode}
+          onClose={(changed) => {
+            setIndexOpen(false);
+            // A run started or stopped here may have changed what the tab lists.
+            if (changed) onRetry();
+          }}
+        />
+      )}
     </section>
   );
 }
 
-function RemoteSourceErrorCard({
+function RemoteSourceFailure({
   error,
+  loadError,
   onRetry,
 }: {
-  error: { code: string; message: string; url?: string; retryable: boolean };
+  error: { code: string; url?: string; retryable: boolean };
+  /** Set when the request to Kikoto failed, before any source was asked. */
+  loadError: unknown;
   onRetry: () => void;
 }) {
   const { t } = useTranslation();
+  if (error.code === "search_too_broad") {
+    // The source answered; the search asks it too much, so the fix is a narrower search, not a retry.
+    return (
+      <Card>
+        <CardContent className="flex items-start gap-3 p-5 text-sm">
+          <SearchX className="mt-0.5 h-5 w-5 shrink-0 text-muted-foreground" aria-hidden="true" />
+          <div className="min-w-0 space-y-1">
+            <div className="font-semibold">{t("library.remoteSearchTooBroadTitle")}</div>
+            <p className="text-sm/6 text-muted-foreground">{t("library.remoteSearchTooBroadDescription")}</p>
+          </div>
+        </CardContent>
+      </Card>
+    );
+  }
+  if (loadError !== null) {
+    return <FailureNotice title={t("failure.sourceWorks")} error={loadError} onRetry={onRetry} />;
+  }
   const disabled = error.code === "disabled";
   const url = safeExternalHTTPURL(error.url);
   return (
-    <Card className="border-error-border bg-error-surface">
-      <CardContent className="flex flex-col gap-4 p-5 text-sm text-error-foreground sm:flex-row sm:items-start sm:justify-between">
-        <div className="flex min-w-0 items-start gap-3">
-          <CloudOff className="mt-0.5 h-5 w-5 shrink-0" />
-          <div className="min-w-0 space-y-1">
-            <div className="font-semibold">
-              {disabled ? t("library.remoteSourceDisabledTitle") : t("library.remoteSourceUnavailableTitle")}
-            </div>
-            <p className="text-sm/6">
-              {disabled
-                ? t("library.remoteSourceDisabledDescription")
-                : t("library.remoteSourceUnavailableDescription")}
-            </p>
-            {error.message && <p className="text-xs/5 opacity-80">{error.message}</p>}
-            {url && (
-              <a
-                className="inline-flex max-w-full items-start gap-1 break-all text-xs underline underline-offset-2 hover:no-underline"
-                href={url}
-                target="_blank"
-                rel="noreferrer"
-              >
-                <ExternalLink className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                <span>{url}</span>
-              </a>
-            )}
-          </div>
-        </div>
-        {error.retryable && (
-          <Button variant="outline" size="sm" className="shrink-0" onClick={onRetry}>
-            <RefreshCw className="h-4 w-4" />
-            {t("library.retryRemoteSource")}
-          </Button>
-        )}
-      </CardContent>
-    </Card>
+    <FailureNotice
+      kind={disabled ? "missing" : "temporary"}
+      title={disabled ? t("library.remoteSourceDisabledTitle") : t("library.remoteSourceUnavailableTitle")}
+      reason={disabled ? t("library.remoteSourceDisabledDescription") : t("library.remoteSourceUnavailableDescription")}
+      retryLabel={t("library.retryRemoteSource")}
+      onRetry={error.retryable ? onRetry : undefined}
+      action={
+        url && (
+          <a
+            className="inline-flex max-w-full items-start gap-1 break-all text-xs text-muted-foreground underline underline-offset-2 hover:no-underline"
+            href={url}
+            target="_blank"
+            rel="noreferrer"
+          >
+            <ExternalLink className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span>{url}</span>
+          </a>
+        )
+      }
+    />
   );
 }

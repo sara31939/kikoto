@@ -1,24 +1,10 @@
-import {
-  Bookmark,
-  CirclePause,
-  Compass,
-  Headphones,
-  History,
-  MicVocal,
-  Repeat,
-  Shuffle,
-  Sparkles,
-  Star,
-  Tag,
-  TrendingUp,
-  Users,
-  type LucideIcon,
-} from "lucide-react";
-import { useState, type ReactNode } from "react";
+import { Compass, Repeat, Shuffle, Sparkles, type LucideIcon } from "lucide-react";
+import { useEffect, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 
 import { useAuth } from "@/auth/AuthProvider";
 import { DemoPreviewNotice } from "@/components/DemoReadOnlyNotice";
+import { FailureNotice } from "@/components/failure/FailureNotice";
 import { Button } from "@/components/ui/button";
 import { segmentedItemClassName, segmentedListClassName } from "@/components/ui/segmented";
 import {
@@ -29,29 +15,26 @@ import {
 import { sourcePresenceBadges } from "@/components/work-card/sourceBadges";
 import { WorkCardActionFooter } from "@/components/work-card/WorkCardActionFooter";
 import { WorkCardContextItem, WorkCardContextStrip } from "@/components/work-card/WorkCardContext";
-import {
-  dlsiteTagBadges,
-  formatRating,
-  userTagBadges,
-  type WorkCardViewModel,
-} from "@/components/work-card/WorkCardShell";
+import { dlsiteTagBadges, userTagBadges, type WorkCardViewModel } from "@/components/work-card/workCardModel";
 import {
   workCollectionClassName,
   workCollectionStyle,
   type WorkCollectionColumnSetting,
 } from "@/components/work-collection/WorkCollectionLayout";
 import { WorkSectionHeading } from "@/components/work-collection/WorkSectionHeading";
-import { useLocale } from "@/i18n/LocaleProvider";
 import { api, type Work } from "@/lib/api";
-import { FOR_YOU_COLUMNS, type ForYouColumn, type ForYouItem, type ForYouReason } from "@/lib/forYouApi";
+import { FOR_YOU_COLUMNS, type ForYouColumn, type ForYouItem } from "@/lib/forYouApi";
 import { openCircleRoute } from "@/lib/circleNavigationState";
 import { currentClientStorageScope } from "@/lib/clientStorageScope";
 import { cn } from "@/lib/tailwindClassNames";
+import { workCodeRoute } from "@/lib/workDetailNavigation";
 
 import { readForYouColumnPreference, writeForYouColumnPreference } from "./forYouColumnPreference";
-import { forYouReasonText, type ForYouColumnState } from "./forYouModel";
+import { forYouEvent, type ForYouColumnState } from "./forYouModel";
+import { ForYouReasonLabel } from "./ForYouReasonLabel";
 import { ForYouTemperaturePicker } from "./ForYouTemperaturePicker";
 import { useForYou } from "./useForYou";
+import { useWorksOnScreen } from "./useWorksOnScreen";
 
 const COLUMN_ICONS: Record<ForYouColumn, LucideIcon> = {
   maybe_like: Sparkles,
@@ -59,21 +42,9 @@ const COLUMN_ICONS: Record<ForYouColumn, LucideIcon> = {
   listen_again: Repeat,
 };
 
-// What a reason rests on: the circle, voice, or tag it names, a rating, or a past play.
-const REASON_ICONS: Record<ForYouReason["kind"], LucideIcon> = {
-  liked_circle: Users,
-  new_circle: Users,
-  liked_voice: MicVocal,
-  new_voice: MicVocal,
-  liked_tag: Tag,
-  rare_tag: Tag,
-  want: Bookmark,
-  dlsite_rating: Star,
-  popular: TrendingUp,
-  unexplored: Headphones,
-  since_played: History,
-  unfinished: CirclePause,
-};
+// The header and the outage bar cover the top of the page.
+const worksClassName =
+  "scroll-mt-[calc(var(--header-height)+var(--safe-area-top)+var(--status-bar-height,0px))] transition-opacity";
 
 // Side by side, each column is a single track of row cards.
 const sideBySideListClassName =
@@ -86,8 +57,9 @@ const sideBySideListClassName =
  * the width is too narrow for full or simple cards and too short a run for
  * mini covers, so those modes stack the three columns as sections in
  * the card grid.
- * Cards offer the Library's own actions, and opening one records an open so
- * later draws rotate. The draw stays as drawn for the browser session.
+ * Cards offer the Library's own actions. A column whose works come into view
+ * reports them as shown, and opening one records an open, so later draws
+ * rotate. The draw stays as drawn for the browser session.
  */
 export function ForYouView(props: ForYouViewProps) {
   const auth = useAuth();
@@ -125,6 +97,7 @@ function ForYouDraws({
     writeForYouColumnPreference(storageScope, column);
   };
   const sideBySide = cardLayout === "row";
+  const hasItems = FOR_YOU_COLUMNS.some((column) => forYou.columns[column].items.length > 0);
 
   const open = (column: ForYouColumn, item: ForYouItem, rank: number) => {
     // Demo draws are samples and record nothing.
@@ -133,17 +106,7 @@ function ForYouDraws({
       return;
     }
     void api
-      .recordRecommendationEvents([
-        {
-          workId: item.work.id,
-          eventType: "open",
-          contextId: column,
-          algorithmVersion: forYou.algorithmVersion,
-          rank,
-          score: item.score,
-          surface: "for_you",
-        },
-      ])
+      .recordRecommendationEvents([forYouEvent("open", column, item, rank, forYou.algorithmVersion)])
       .catch(() => undefined);
     onOpenWork(item.work.primaryCode);
   };
@@ -155,16 +118,23 @@ function ForYouDraws({
         <ForYouTemperaturePicker value={forYou.temperature} onChange={(item) => void forYou.changeTemperature(item)} />
         {toolbar && <div className="ml-auto flex shrink-0 items-center gap-1">{toolbar}</div>}
       </div>
-      {forYou.status === "failed" || forYou.status === "preparing" ? (
+      {forYou.status === "failed" && (
+        <FailureNotice
+          size={hasItems ? "line" : "area"}
+          title={t("subscriptions.forYou.failed")}
+          error={forYou.error}
+          retrying={FOR_YOU_COLUMNS.some((column) => forYou.columns[column].drawing)}
+          onRetry={() => void forYou.drawAll()}
+        />
+      )}
+      {forYou.status === "preparing" ? (
         <div className="flex flex-col items-center gap-3 rounded-lg border bg-card px-4 py-10 text-center text-sm">
-          <p className="text-muted-foreground">
-            {forYou.status === "preparing" ? t("subscriptions.forYou.preparing") : t("subscriptions.forYou.failed")}
-          </p>
+          <p className="text-muted-foreground">{t("subscriptions.forYou.preparing")}</p>
           <Button variant="outline" size="sm" onClick={() => void forYou.drawAll()}>
             {t("common.retry")}
           </Button>
         </div>
-      ) : (
+      ) : forYou.status === "failed" && !hasItems ? null : (
         <>
           {/* Below the three-column width one column shows at a time; its tab
               names it, so the column heading gives way to this row. */}
@@ -208,10 +178,13 @@ function ForYouDraws({
                 key={column}
                 column={column}
                 state={forYou.columns[column]}
+                // A failed draw of every column is reported once above them.
+                showFailure={forYou.status !== "failed"}
                 className={shown === column ? undefined : "hidden @5xl:block"}
                 cardLayout={cardLayout}
                 listClassName={sideBySide ? sideBySideListClassName : undefined}
                 canMark={canMark}
+                onShown={forYou.reportShown}
                 onDrawAgain={() => void forYou.drawColumn(column)}
                 onOpen={(item, rank) => open(column, item, rank)}
                 onPatch={forYou.patchWork}
@@ -227,20 +200,25 @@ function ForYouDraws({
 function ForYouColumnSection({
   column,
   state,
+  showFailure,
   className,
   cardLayout,
   listClassName,
   canMark,
+  onShown,
   onDrawAgain,
   onOpen,
   onPatch,
 }: {
   column: ForYouColumn;
   state: ForYouColumnState;
+  showFailure: boolean;
   className?: string;
   cardLayout: CompactWorkCardLayout | null;
   listClassName?: string;
   canMark: boolean;
+  /** Called while the column's works are in view, again for each change of them. */
+  onShown: (column: ForYouColumn, state: ForYouColumnState) => void;
   onDrawAgain: () => void;
   onOpen: (item: ForYouItem, rank: number) => void;
   onPatch: (workId: number, patch: Partial<Work>) => void;
@@ -250,6 +228,11 @@ function ForYouColumnSection({
   const title = t(`subscriptions.forYou.columns.${column}`);
   const headingId = `for-you-${column}-heading`;
   const loading = state.drawing && state.items.length === 0;
+  const [works, setWorks] = useState<HTMLElement | null>(null);
+  const onScreen = useWorksOnScreen(works);
+  useEffect(() => {
+    if (onScreen) onShown(column, state);
+  }, [column, onScreen, onShown, state]);
   return (
     <section id={`for-you-${column}`} aria-labelledby={headingId} className={cn("min-w-0", className)}>
       {/* Hidden while the tabs name the column; it still names the section. */}
@@ -260,6 +243,15 @@ function ForYouColumnSection({
         title={title}
         action={<DrawAgainButton column={column} drawing={state.drawing} onClick={onDrawAgain} />}
       />
+      {state.failed && showFailure && (
+        <FailureNotice
+          className={state.items.length > 0 ? "mb-3" : undefined}
+          size="line"
+          title={t("subscriptions.forYou.columnFailed")}
+          error={state.error}
+          onRetry={onDrawAgain}
+        />
+      )}
       {loading ? (
         <div className={cn(workCollectionClassName(), listClassName)} aria-hidden="true">
           {Array.from({ length: 3 }, (_, index) => (
@@ -269,22 +261,18 @@ function ForYouColumnSection({
             </div>
           ))}
         </div>
-      ) : state.failed && state.items.length === 0 ? (
-        <div className="flex flex-col items-start gap-2 rounded-lg border border-dashed px-3 py-6 text-sm text-muted-foreground">
-          {t("subscriptions.forYou.columnFailed")}
-          <Button variant="outline" size="sm" onClick={onDrawAgain}>
-            {t("common.retry")}
-          </Button>
-        </div>
       ) : state.items.length === 0 ? (
-        <p className="rounded-lg border border-dashed px-3 py-6 text-sm text-muted-foreground">
-          {column === "listen_again" && state.coldStart
-            ? t("subscriptions.forYou.empty.listenAgainCold")
-            : t(`subscriptions.forYou.empty.${column}`)}
-        </p>
+        !state.failed && (
+          <p className="rounded-lg border border-dashed px-3 py-6 text-sm text-muted-foreground">
+            {column === "listen_again" && state.coldStart
+              ? t("subscriptions.forYou.empty.listenAgainCold")
+              : t(`subscriptions.forYou.empty.${column}`)}
+          </p>
+        )
       ) : (
         <ol
-          className={cn(workCollectionClassName(), listClassName, "transition-opacity", state.drawing && "opacity-60")}
+          ref={setWorks}
+          className={cn(workCollectionClassName(), listClassName, worksClassName, state.drawing && "opacity-60")}
           aria-busy={state.drawing}
         >
           {state.items.map((item, index) => (
@@ -346,27 +334,20 @@ function ForYouCard({
   onPatch: (workId: number, patch: Partial<Work>) => void;
 }) {
   const { t } = useTranslation();
-  const { resolvedLocale } = useLocale();
   const work = item.work;
-  const reason = forYouReasonText(item.reason, t, (value) => formatRating(value, resolvedLocale));
-  // An unknown kind from a newer server still shows its sentence, under the column's own mark.
-  const ReasonIcon = REASON_ICONS[item.reason.kind] ?? Sparkles;
   return (
     <WorkCardContextItem
       label={work.title}
       context={
         <WorkCardContextStrip>
-          {/* The reason is what the card is here for, so it reads at body weight with its mark in the accent. */}
-          <span className="flex min-w-0 items-center gap-1.5 font-medium text-foreground/85" title={reason}>
-            <ReasonIcon className="h-3.5 w-3.5 shrink-0 text-primary" aria-hidden="true" />
-            <span className="truncate">{reason}</span>
-          </span>
+          <ForYouReasonLabel reason={item.reason} />
         </WorkCardContextStrip>
       }
     >
       <LayoutWorkCard
         layout={cardLayout}
         work={forYouCardView(work, t("workCard.unknownCircle"))}
+        href={workCodeRoute(work.primaryCode)}
         onOpen={onOpen}
         onCircleOpen={(externalId: string) => openCircleRoute(externalId)}
         footer={

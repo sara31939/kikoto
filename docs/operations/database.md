@@ -32,13 +32,25 @@ A file-backed database opens two connection pools:
   and leased connections use it. SQLite admits one writer at a time, so other
   writes wait for this connection in the server, where a request deadline or
   cancellation ends the wait, instead of each holding a pooled connection
-  while SQLite waits for the write lock.
+  while SQLite waits for the write lock. The waiting writes take the
+  connection by priority: an API request's writes first, then other server
+  writes, then the writes of workflow jobs, and within one priority the
+  longest waiting first. A write that has waited two seconds goes ahead of
+  every priority, so a steady stream of requests never stops a job.
 - **Readers**: `KIKOTO_DB_READ_CONNECTIONS` connections, 8 by default.
   Queries and read-only transactions use them. They are query-only, so a
   write sent to a reader fails instead of waiting for the write lock; a write
   that returns rows outside a transaction uses the writer explicitly. Because
   of WAL, readers keep reading the last committed state while a write is in
   progress or queued.
+- **Commit watch**: one further query-only connection, open only while a
+  client holds the server event stream. It reads SQLite's `data_version` once
+  a second, which changes when another connection commits. After commits the
+  server reads one stamp of what the header bell is decided from, at most
+  every 2 seconds for all streams together, and a stream reads its bell only
+  when the stamp changed, or once a minute while other commits keep coming;
+  a running job's heartbeats and progress leave the stamp as it was. The
+  connection is never taken from the reader pool.
 
 The writer uses an immediate lock for explicit write transactions. A writer
 therefore waits before establishing a read snapshot, avoiding failed
@@ -130,7 +142,7 @@ backup is always complete.
 | --- | --- | --- |
 | `pre-migration` | At startup, before the first pending numbered migration of an existing database | 3 |
 | `scheduled` | By the workflow coordinator when the newest routine backup is older than 24 hours, checked hourly | 7 |
-| `manual` | **Back up now** in Cleanup -> Database (`POST /api/maintenance/database/backups`) | 5 |
+| `manual` | **Back up now** in Cleanup -> Database (`POST /api/maintenance/database/backups`), or **Retry** on a failed backup run of either kind | 5 |
 
 A fresh install and an up-to-date database start without a pre-migration
 backup. Because numbered migrations cannot be reverted, startup stops without
@@ -139,7 +151,8 @@ configuration volume and start again. A direct backend run can instead point
 `KIKOTO_DB_BACKUP_DIR` at a writable directory; the Compose stacks always use
 `/config/backups`. Routine
 backups run as `database_backup` workflow runs and appear in Workflows; a
-manual backup also writes a `database.backup` audit entry. Only one backup can
+manual backup also writes a `database.backup` audit entry. A backup of either
+kind that succeeds clears the earlier failures from Needs attention. Only one backup can
 be queued or running. Cleanup lists backup names, kinds, sizes, and times
 without revealing the backup directory. An in-memory or URI-configured
 database has no default backup directory and is backed up only when

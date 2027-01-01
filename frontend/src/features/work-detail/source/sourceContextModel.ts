@@ -1,7 +1,9 @@
+import type { TFunction } from "i18next";
+
 import { remoteSourceVisibilityKey, type SourceVisibilityKey } from "@/components/source-visibility/sourceVisibility";
-import i18n from "@/i18n";
 import type { LibrarySource, MediaItem, RemoteWorkDetail, SourceAvailabilitySource, WorkDetail } from "@/lib/api";
 import { isLocalOffline } from "@/lib/localAvailability";
+import { remoteSourceServesFiles } from "@/lib/remoteSourceCapabilities";
 
 export type DetailSourceIntent = "local" | "tracked" | `remote-source:${number}`;
 
@@ -38,9 +40,11 @@ export type RemoteSourceAvailability = {
   summary: SourceAvailabilitySource;
   detail?: RemoteWorkDetail;
   loading?: boolean;
-  error?: string;
+  /** Why the source's details did not load. */
+  error?: unknown;
   treeLoading?: boolean;
-  treeError?: string;
+  /** Why its file tree did not load. */
+  treeError?: unknown;
 };
 
 export type ReforkTarget = {
@@ -48,19 +52,53 @@ export type ReforkTarget = {
   next: RemoteSourceAvailability;
 };
 
+/**
+ * One unchecked entry for each remote source that holds files, the detail
+ * page's remote source tabs before availability answers. A source without
+ * files, such as a DLTree index, gets no tab.
+ */
+export function seedRemoteSourceAvailability(
+  sources: LibrarySource[],
+  workCode: string,
+  preview?: { title: string; coverUrl: string } | null,
+): RemoteSourceAvailability[] {
+  return sources.filter(remoteSourceServesFiles).map((source) => ({
+    source,
+    summary: {
+      sourceId: source.id,
+      sourceCode: source.code,
+      displayName: source.displayName,
+      status: "unknown" as const,
+      remoteId: "",
+      primaryCode: workCode,
+      title: preview?.title ?? "",
+      coverUrl: preview?.coverUrl ?? "",
+      workId: null,
+      hasRemote: false,
+      hasTracked: false,
+      hasCache: false,
+      hasLocal: false,
+      error: "",
+      elapsedMs: 0,
+    },
+  }));
+}
+
 export function sourceTabStatusClass(status: SourceTabInfo["status"]) {
   if (status === "available") return "bg-success";
   if (status === "degraded") return "bg-warning";
   return "bg-error";
 }
 
+/** Takes the caller's `t`, so a list kept in a memo is built again when the interface language changes. */
 export function buildSourceTabs(
+  t: TFunction,
   items: MediaItem[],
   remoteSources: RemoteSourceAvailability[] = [],
   sourcePresence: NonNullable<WorkDetail["sourcePresence"]> = [],
   selectedTrackedOption?: TrackedPresenceOption,
 ): SourceTabInfo[] {
-  const localLabel = i18n.t("workCard.local");
+  const localLabel = t("workCard.local");
   const sources = new Map<number, SourceTabInfo>();
   // The local source holding files whose storage pool is offline, if any.
   let offlineSourceId: number | null = null;
@@ -77,7 +115,7 @@ export function buildSourceTabs(
           fileSourceId: location.fileSourceId,
           kind: "local",
           status: "available",
-          statusLabel: "Local files available",
+          statusLabel: t("libraryDetail.sourceStatus.localAvailable"),
           visibilityKey: "local",
         });
       }
@@ -100,7 +138,7 @@ export function buildSourceTabs(
       kind: "local",
       visibilityKey: "local",
       status: "degraded",
-      statusLabel: i18n.t("libraryOffline.title"),
+      statusLabel: t("libraryOffline.title"),
       offline: true,
     });
   }
@@ -118,16 +156,16 @@ export function buildSourceTabs(
           : "unavailable",
       statusLabel:
         availableRemotes.length > 0
-          ? `Fetch available from ${availableRemotes[0].source.displayName}`
+          ? t("libraryDetail.sourceStatus.fetchAvailable", { source: availableRemotes[0].source.displayName })
           : pendingRemotes.length > 0 || remoteSources.length === 0
-            ? "Remote sources need checking"
-            : "No local or remote files available",
+            ? t("libraryDetail.sourceStatus.remotesNeedChecking")
+            : t("libraryDetail.sourceStatus.nothingAvailable"),
     });
   }
   const baseTabs: SourceTabInfo[] = [...tabs];
-  const trackedOptions = buildTrackedPresenceOptions(items, remoteSources, sourcePresence);
+  const trackedOptions = buildTrackedPresenceOptions(t, items, remoteSources, sourcePresence);
   const activeTracked = selectedTrackedOption ?? trackedOptions.find((option) => option.forked) ?? trackedOptions[0];
-  const trackedLabel = i18n.t("workCard.tracked");
+  const trackedLabel = t("workCard.tracked");
   // Without a tracked presence there is nothing to browse, so the placeholder
   // is shown only when the viewer asks for it.
   baseTabs.push(
@@ -150,7 +188,7 @@ export function buildSourceTabs(
           fileSourceId: null,
           kind: "tracked",
           status: "degraded",
-          statusLabel: "No tracked source linked",
+          statusLabel: t("libraryDetail.sourceStatus.noTracked"),
           visibilityKey: "tracked",
           autoVisible: false,
         },
@@ -159,8 +197,8 @@ export function buildSourceTabs(
     // A source an administrator turned off is likewise hidden by default.
     const disabled = !remote.source.enabled || remote.summary.status === "disabled";
     const status = disabled
-      ? { status: "unavailable" as const, statusLabel: "Disabled" }
-      : remoteSourceTabStatus(remote.summary);
+      ? { status: "unavailable" as const, statusLabel: t("libraryDetail.sourceStatus.disabled") }
+      : remoteSourceTabStatus(t, remote.summary);
     baseTabs.push({
       key: remoteSourceTabKey(remote.source.id),
       label: remote.source.displayName,
@@ -177,6 +215,7 @@ export function buildSourceTabs(
 }
 
 export function buildTrackedPresenceOptions(
+  t: TFunction,
   items: MediaItem[],
   remoteSources: RemoteSourceAvailability[],
   sourcePresence: NonNullable<WorkDetail["sourcePresence"]>,
@@ -192,28 +231,36 @@ export function buildTrackedPresenceOptions(
       return {
         key: trackedPresenceKey(presence),
         presence,
-        label: presence.fileSourceName || presence.fileSourceCode || "Tracked source",
+        label: presence.fileSourceName || presence.fileSourceCode || t("workCard.tracked"),
         forked,
         status: forked ? "available" : canFork ? "degraded" : "unavailable",
         statusLabel: forked
-          ? "Forked directory available"
+          ? t("libraryDetail.sourceStatus.trackedForked")
           : canFork
-            ? "Tracked, ready to fork"
-            : "Tracked directory unavailable",
+            ? t("libraryDetail.sourceStatus.trackedReadyToFork")
+            : t("libraryDetail.sourceStatus.trackedUnavailable"),
       };
     });
 }
 
 export function remoteSourceTabStatus(
+  t: TFunction,
   summary: SourceAvailabilitySource,
 ): Pick<SourceTabInfo, "status" | "statusLabel"> {
-  if (summary.status === "available") return { status: "available", statusLabel: "Available" };
-  if (summary.status === "unknown" || summary.status === "error") {
-    return { status: "degraded", statusLabel: summary.status === "unknown" ? "Needs checking" : "Check failed" };
+  switch (summary.status) {
+    case "available":
+      return { status: "available", statusLabel: t("libraryDetail.sourceStatus.available") };
+    case "unknown":
+      return { status: "degraded", statusLabel: t("libraryDetail.sourceStatus.needsChecking") };
+    case "error":
+      return { status: "degraded", statusLabel: t("workCard.sourceCheckFailed") };
+    case "not_found":
+      return { status: "unavailable", statusLabel: t("workCard.sourceNotFound") };
+    case "disabled":
+      return { status: "unavailable", statusLabel: t("libraryDetail.sourceStatus.disabled") };
+    default:
+      return { status: "unavailable", statusLabel: t("libraryDetail.sourceStatus.unavailable") };
   }
-  if (summary.status === "not_found") return { status: "unavailable", statusLabel: "Not found" };
-  if (summary.status === "disabled") return { status: "unavailable", statusLabel: "Disabled" };
-  return { status: "unavailable", statusLabel: summary.error || "Unavailable" };
 }
 
 export function trackedPresenceSourceID(presence: NonNullable<WorkDetail["sourcePresence"]>[number] | null) {

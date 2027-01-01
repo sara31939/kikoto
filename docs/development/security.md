@@ -26,7 +26,10 @@ authentication, sources, media access, filesystems, or outbound networking.
 ## Outbound HTTP
 
 Every new direct outbound request path must document its allowed destination
-boundary and include tests for it.
+boundary and include tests for it. Its client comes from an
+`internal/outbound` policy; `make backend-lint` rejects the standard library's
+default clients and transports elsewhere
+([Backend](testing.md#backend)).
 
 - Accept only HTTP(S) and reject embedded URL credentials.
 - Give source-returned URLs an explicit policy: configured origins only,
@@ -50,7 +53,12 @@ boundary and include tests for it.
 - Preserve these checks when a proxy is configured. Resolve locally and send
   only the validated numeric destination through CONNECT or SOCKS, retaining
   the original HTTP Host and HTTPS certificate verification. A proxy's private
-  endpoint exception grants no additional destination permission.
+  endpoint exception grants no additional destination permission. Only a
+  policy whose origins are fixed public hostnames, with no compatibility
+  mode, host allowlist, or private-origin exception, may let the proxy
+  resolve them (`ProxyResolvesHostnames`); the built-in DLsite policy is the
+  one that does. Never enable it where a caller, setting, or response can
+  name the host.
 - Bound connection and response time, metadata body size, media destination
   size, concurrency, and retry count. Stream large bodies instead of buffering
   them.
@@ -101,8 +109,9 @@ crawl is created by the preview.
 Metadata sync run and trigger options can select that same source for existing
 works. Codes are validated, normalized and limited to 100 for explicit lists;
 fallback orders are limited to 16 enabled, capable sources. Submission and
-execution validate capability, and the single executor requests one work at a
-time through the same bounded transport. Source selection, fallback order and
+execution validate capability, and a sync requests one work at a time through
+the same bounded transport, never beside another job that asks the metadata
+provider. Source selection, fallback order and
 bonus detection are persisted with the run and retained by retries. The run
 does not change the stored `remote_metadata_fallback` setting or file
 availability.
@@ -376,11 +385,48 @@ Metadata sync may look up a purchase bonus's parent product (see
   not authorization.
 - Treat cookies and bearer sessions as credentials. Do not place them in URLs,
   logs, workflow payloads, or public diagnostics.
+- A session expires 30 days after its last use (`account.SessionIdleLifetime`).
+  Any request it authenticates, by bearer token, cookie, or media ticket,
+  extends the stored expiry to 30 days from that request once the expiry is
+  more than a day short of that, so a renewal that commits is not due again
+  for a day. The token never changes, and the extension cannot shorten an
+  expiry or revive a deleted session. A cookie session that this request
+  renewed gets its cookie again with the new expiry; a bearer client keeps its
+  token. The extension is best effort and never makes the request wait: while
+  another write holds or waits for the database writer, it is skipped, and the
+  request stays authenticated with its own context. The server starts at most
+  one renewal attempt per session a minute (`sessionRenewRetry`), so a burst
+  of requests makes one attempt and a skipped renewal is tried again by a use
+  after that. Sign-out, a password change, and account changes still end
+  sessions at once.
+- A media ticket is the only credential that goes in a URL. A native shell's
+  bearer session requests one with `POST /api/auth/media-ticket` and
+  `X-Kikoto-Mobile: 1`; cookie sessions, Demo, and development get none. The
+  ticket is `1.` + base64url(stored session digest || expiry) + `.` +
+  base64url(HMAC-SHA256), signed with a key that exists only in the server
+  process, so a restart ends every ticket and a copy of the database cannot
+  forge one. It lasts 12 hours and carries no user, path, or permission. The
+  server reads it, from a single `ticket` query parameter, only on a request
+  with neither a bearer token nor a session cookie, only for `GET` and `HEAD`,
+  and only on the media stream routes: `/api/media/{id}/stream`,
+  `/api/records/assets/{id}/stream`, their `hls/` playlist, initialization
+  section, and segments, and `/api/remote-sources/{id}/works/{code}/media`.
+  Each request loads the ticket's session and user again, so signing out,
+  a deleted session, a disabled account, or a permission change applies at
+  once; a ticket that fails is an anonymous request. A playlist read with a
+  ticket repeats it in its section URLs. The route list is kept in the
+  backend (`mediaTicketRoute`), the frontend (`lib/mediaTicket`), and the
+  Android asset policy, each with its own test. Never log a ticket.
 - Retry a mutation only when it is idempotent or carries a durable idempotency
   key. A generic client retry layer must not duplicate Fetch, cleanup, account,
   or workflow actions.
 - Demo mode must reject state-changing methods before a handler can perform a
   write. Add an explicit Demo regression test for every new mutation surface.
+- Every handler checks its own permission before it reads the body or looks an
+  item up. `route_access_test.go` lists the routes a visitor, any account, and a
+  contributor may call, and `TestEveryRouteRefusesAccountsBelowItsAccess` wants
+  every registered route to refuse the accounts below. Add a new route to its
+  list; one in no list is for administrators only.
 - Check capabilities, never role names. `remote:track` guards every path that
   adds a remote work to the shared Library or removes a tracked source,
   including a sync for a mark or list and a work-level cache request (a sync
@@ -435,7 +481,8 @@ cannot create an unchecked outbound path.
   target: on Linux, macOS, and Windows the rename itself refuses one, and
   elsewhere a check precedes it. The rename holds the `media:cleanup`
   resource, which every running job with that resource, every local scan, and
-  every Fetch publication hold too, and the server refuses a configured Fetch
+  every Fetch publication until its files are registered hold too, and the
+  server refuses a configured Fetch
   root, a folder inside or holding one, and a folder an active Fetch or Edit
   files run writes into or merges away. The server refuses creation until an
   administrator accepts the rename notice.
@@ -485,7 +532,11 @@ anonymous user.
 - Gradle wrapper distributions require an official
   `distributionSha256Sum`. Android dependency changes also require an
   intentional update of `gradle/verification-metadata.xml`; review every new
-  component and checksum before accepting the generated diff.
+  component and checksum before accepting the generated diff. Gradle records
+  only the artifacts the generating machine downloads, and the Android Gradle
+  Plugin's `aapt2` is published per operating system: keep both the
+  `-linux.jar` that CI uses and the `-windows.jar`, checking each against the
+  checksum Google Maven publishes.
 - Pin third-party GitHub Actions to full commit SHAs and retain the release tag
   as a comment for readability. Checkout steps must not persist credentials
   unless a specific job requires a later authenticated Git operation. Set up

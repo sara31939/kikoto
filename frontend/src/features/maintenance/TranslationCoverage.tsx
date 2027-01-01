@@ -1,15 +1,16 @@
 import { Check, ImageOff, Inbox, Languages, Loader2, Pencil, Search } from "lucide-react";
-import { useEffect, useMemo, useState, type MouseEventHandler, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 
+import { FailureNotice } from "@/components/failure/FailureNotice";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { FloatingSelect } from "@/components/ui/floating-select";
 import { WorkCollectionPagination } from "@/components/work-collection/WorkCollectionPagination";
 import { assetURL } from "@/lib/api";
-import { NAVIGATION_EVENT } from "@/lib/browserHistory";
 import { startLoad } from "@/lib/effectScope";
+import { followLinkInPlace } from "@/lib/linkNavigation";
 import { metadataTagNameLanguages } from "@/lib/metadataTagModel";
 import { interfaceLyricsLanguage } from "@/lib/translationTargets";
 import { BatchTranslationDialog } from "./BatchTranslationDialog";
@@ -67,7 +68,7 @@ export function TranslationCoverage({
   preferenceRevision = 0,
   readOnly = false,
   permissions,
-  toolbar,
+  actionsSlot,
   editingWorkId = null,
   onEditWork,
 }: {
@@ -75,7 +76,8 @@ export function TranslationCoverage({
   readOnly?: boolean;
   /** The categories the viewer may translate. */
   permissions: { metadata: boolean; files: boolean };
-  toolbar: MaintenanceToolbarSlots;
+  /** Where the page shows the coverage's refresh, page size, and translate buttons. */
+  actionsSlot: HTMLElement | null;
   editingWorkId?: number | null;
   onEditWork?: (work: TranslationCoverageWork, onSaved: () => void) => void;
 }) {
@@ -87,6 +89,9 @@ export function TranslationCoverage({
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState<(typeof PAGE_SIZES)[number]>(25);
   const search = useMaintenanceSearch(() => setPage(1));
+  // The search ends the filter row, so the page's tab row keeps only the buttons.
+  const [searchSlot, setSearchSlot] = useState<HTMLDivElement | null>(null);
+  const toolbar: MaintenanceToolbarSlots = { actions: actionsSlot, search: searchSlot, compactSearch: false };
   const query = search.query;
   const [result, setResult] = useState<TranslationCoveragePage>({
     language,
@@ -97,7 +102,7 @@ export function TranslationCoverage({
   });
   const [loading, setLoading] = useState(true);
   const [hasLoaded, setHasLoaded] = useState(false);
-  const [loadError, setLoadError] = useState("");
+  const [loadError, setLoadError] = useState<unknown>(null);
   const [refreshKey, setRefreshKey] = useState(0);
   const [selectedWorkIds, setSelectedWorkIds] = useState<Set<number>>(() => new Set());
   const [batchOpen, setBatchOpen] = useState(false);
@@ -124,14 +129,14 @@ export function TranslationCoverage({
         }
         setResult(next);
         setHasLoaded(true);
-        setLoadError("");
+        setLoadError(null);
         const present = new Set(next.works.map((work) => work.id));
         setSelectedWorkIds((current) => new Set([...current].filter((id) => present.has(id))));
       },
-      onError: () => setLoadError(t("errors.unavailable")),
+      onError: setLoadError,
       onSettled: () => setLoading(false),
     });
-  }, [language, missing, query, page, pageSize, refreshKey, preferenceRevision, t]);
+  }, [language, missing, query, page, pageSize, refreshKey, preferenceRevision]);
 
   const reload = () => setRefreshKey((current) => current + 1);
   const pageWorkIds = useMemo(() => result.works.map((work) => work.id), [result.works]);
@@ -141,18 +146,12 @@ export function TranslationCoverage({
     t(metadataTagNameLanguages.find(([candidate]) => candidate === value)?.[1] ?? value);
   // Read-only Demo selects works and opens the batch for inspection over every
   // category; the batch queues nothing.
-  const controlsDisabled = !!loadError || loading;
+  const controlsDisabled = loadError !== null || loading;
   const batchPermissions = readOnly ? { metadata: true, files: true } : permissions;
   const initialLoading = loading && !hasLoaded;
   const columnCount = wide ? 8 : 3;
   const totalPages = Math.max(1, Math.ceil(result.total / pageSize));
   const paginationProps = { page, pageSize, totalItems: result.total, totalPages, onPageChange: setPage };
-  const navigateWork: MouseEventHandler<HTMLAnchorElement> = (event) => {
-    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-    event.preventDefault();
-    window.history.pushState({}, "", event.currentTarget.getAttribute("href"));
-    window.dispatchEvent(new Event(NAVIGATION_EVENT));
-  };
   const batchLabel = t("translationCoverage.translateSelected", { count: selectedWorks.length });
 
   return (
@@ -218,8 +217,9 @@ export function TranslationCoverage({
             }}
           />
         </div>
+        <div ref={setSearchSlot} className="flex min-w-[12rem] flex-1 sm:justify-end" />
       </div>
-      {(hasLoaded || !loadError) && (
+      {(hasLoaded || loadError === null) && (
         <WorkCollectionPagination {...paginationProps} placement="top" compactMobile compactTop />
       )}
       <section
@@ -227,18 +227,8 @@ export function TranslationCoverage({
         aria-label={t("translationCoverage.title")}
         className="overflow-hidden rounded-lg border bg-card"
       >
-        {loadError && hasLoaded && (
-          <div
-            className="flex min-h-12 flex-wrap items-center justify-between gap-3 border-b border-error-border bg-error-surface px-4 py-2"
-            role="alert"
-          >
-            <span className="text-sm text-error-foreground">
-              {loadError} {t("unlinked.existingResultsShown")}
-            </span>
-            <Button size="sm" variant="outline" onClick={reload}>
-              {t("common.retry")}
-            </Button>
-          </div>
+        {loadError !== null && hasLoaded && (
+          <FailureNotice className="m-2" size="line" title={t("failure.works")} error={loadError} onRetry={reload} />
         )}
         <div className="min-h-64 overflow-x-auto">
           <table
@@ -294,18 +284,11 @@ export function TranslationCoverage({
                 </th>
               </tr>
             </thead>
-            {!hasLoaded && loadError ? (
+            {!hasLoaded && loadError !== null ? (
               <tbody>
                 <tr>
                   <td colSpan={columnCount}>
-                    <div className="grid min-h-48 place-items-center px-4 py-10 text-center" role="alert">
-                      <div>
-                        <p className="text-sm text-error-foreground">{loadError}</p>
-                        <Button className="mt-4" size="sm" variant="outline" onClick={reload}>
-                          {t("common.retry")}
-                        </Button>
-                      </div>
-                    </div>
+                    <FailureNotice className="border-0" title={t("failure.works")} error={loadError} onRetry={reload} />
                   </td>
                 </tr>
               </tbody>
@@ -385,14 +368,14 @@ export function TranslationCoverage({
                           </div>
                           <div className="min-w-0 flex-1">
                             <a
-                              onClick={navigateWork}
+                              onClick={followLinkInPlace}
                               href={href}
                               className="block font-mono text-xs text-muted-foreground transition-colors hover:text-primary"
                             >
                               {work.primaryCode}
                             </a>
                             <a
-                              onClick={navigateWork}
+                              onClick={followLinkInPlace}
                               href={href}
                               className="block truncate font-medium transition-colors hover:text-primary"
                               title={work.title}

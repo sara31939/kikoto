@@ -15,6 +15,7 @@ import {
 import { ActionMenu, type ActionMenuItem } from "@/components/ui/action-menu";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogBody, DialogFooter, DialogHeader } from "@/components/ui/dialog";
+import { TabLabel } from "@/components/ui/tab-label";
 import { toastFromError, useToast } from "@/components/ui/toast";
 import { api, type LibrarySource, type WorkDetail, type WorkMetadataSyncRunResult } from "@/lib/api";
 import { cn } from "@/lib/tailwindClassNames";
@@ -37,6 +38,7 @@ import {
 } from "./metadataLanguageScope";
 import { MetadataPreviewDialog, type MetadataPreviewSelections } from "./MetadataPreviewDialog";
 import type { WorkMetadataPreview, WorkMetadataPreviewValues } from "@/lib/api";
+import { useMobileNavigationLayout } from "@/hooks/useMobileNavigationLayout";
 import {
   coverFieldStatus,
   metadataEditorInitialState,
@@ -107,6 +109,7 @@ export function WorkMetadataEditorModal({
   onTranslateWithAI?: () => void;
 }) {
   const { t } = useTranslation();
+  const sheet = useMobileNavigationLayout();
   const toast = useToast();
   // A custom work has no provider product to link, bundle, or fetch from.
   const sections = work.customWork ? allSections.filter((item) => item.id !== "source") : allSections;
@@ -129,7 +132,7 @@ export function WorkMetadataEditorModal({
   const [ageRatingDraft, setAgeRatingDraft] = useState<AgeRatingDraft>();
   const credits = useMetadataCreditsEditor(initialState);
   const tagEditor = useWorkMetadataTagsEditor(work.id);
-  const coverState = useWorkCoverCandidates(work.id, toast);
+  const coverState = useWorkCoverCandidates(work.id);
   const [coverReverted, setCoverReverted] = useState(false);
   const [stagedLink, setStagedLink] = useState<StagedMetadataLink>(null);
   const [stagedBonus, setStagedBonus] = useState<StagedPurchaseBonus>(null);
@@ -137,6 +140,8 @@ export function WorkMetadataEditorModal({
   const [saving, setSaving] = useState(false);
   const [previewOpen, setPreviewOpen] = useState(false);
   const [confirmingDiscard, setConfirmingDiscard] = useState(false);
+  // Text typed but not yet added, such as a tag search or a credit name, changes no section.
+  const [typed, setTyped] = useState(false);
   const tabRefs = useRef<Partial<Record<MetadataEditorSection, HTMLButtonElement | null>>>({});
 
   const titles = changedTitles(titleDrafts, manual, currentTitles(work));
@@ -318,7 +323,7 @@ export function WorkMetadataEditorModal({
       <Dialog
         onClose={requestClose}
         size="2xl"
-        dismissible={false}
+        dismissible={!saving && (readOnly || (!dirty && !typed))}
         marker="work-metadata-editor"
         className="h-[var(--dialog-max-height)] max-w-5xl sm:h-[min(48rem,var(--dialog-max-height))]"
       >
@@ -335,6 +340,7 @@ export function WorkMetadataEditorModal({
         />
         <div
           className="flex min-h-0 flex-1 flex-col sm:flex-row"
+          onInput={() => setTyped(true)}
           onKeyDown={(event) => {
             if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
               event.preventDefault();
@@ -371,7 +377,7 @@ export function WorkMetadataEditorModal({
                   onKeyDown={onTabKeyDown}
                 >
                   <Icon className="h-4 w-4 shrink-0" />
-                  <span className="whitespace-nowrap sm:flex-1 sm:text-left">{sectionLabel(id)}</span>
+                  <TabLabel label={sectionLabel(id)} className="whitespace-nowrap sm:flex-1 sm:items-start" />
                   {changed[id] && (
                     <span className="h-2 w-2 shrink-0 rounded-full bg-primary">
                       <span className="sr-only">{t("metadataEditor.unsavedMarker")}</span>
@@ -447,6 +453,8 @@ export function WorkMetadataEditorModal({
                     reverted: coverReverted,
                   })}
                   loading={coverState.loadingCovers}
+                  loadError={coverState.coversError}
+                  onReload={coverState.retryCovers}
                   onSelect={selectCover}
                 />
               )}
@@ -500,6 +508,7 @@ export function WorkMetadataEditorModal({
               <div className="flex min-w-0 flex-wrap items-center gap-2">
                 {refreshActions}
                 <ActionMenu
+                  sheet={sheet}
                   label={t("metadataEditor.moreActions")}
                   buttonLabel={t("metadataEditor.more")}
                   items={moreActions}

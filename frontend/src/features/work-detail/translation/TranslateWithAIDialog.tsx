@@ -1,10 +1,9 @@
 import { AudioLines, Check, History, Languages, Loader2, RefreshCw, Sparkles } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-
 import { DemoPreviewNotice } from "@/components/DemoReadOnlyNotice";
+import { FailureNotice } from "@/components/failure/FailureNotice";
 import { useTranslationReviewActions } from "@/components/translation/useTranslationReviewActions";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Dialog, DialogBody, DialogFooter, DialogHeader } from "@/components/ui/dialog";
@@ -35,7 +34,7 @@ import { serviceModelChoices } from "@/lib/serviceModels";
 import { cn } from "@/lib/tailwindClassNames";
 import { interfaceLyricsLanguage, modelTranslationDirection, modelTranslationTargets } from "@/lib/translationTargets";
 import { allLyricsLanguages } from "@/lib/lyricsLanguage";
-import { LyricsTranslationMatrix, UnavailableMark } from "./LyricsTranslationMatrix";
+import { LyricsTranslationMatrix } from "./LyricsTranslationMatrix";
 import { TranslationResults } from "./TranslationResults";
 import {
   activeLyricsCells,
@@ -52,6 +51,7 @@ import {
   type LyricsPlan,
   type PlanTrack,
 } from "./translateWithAIModel";
+import { TranslationPlanCell } from "@/features/work-detail/translation/TranslationPlanCell";
 
 const categories: readonly TranslationCategory[] = ["title", "description", "tags", "files"];
 const languageOrder = metadataTagNameLanguages.map(([language]) => language);
@@ -78,7 +78,8 @@ const requestRefusals = new Set([
  * Translates what one work lacks in the chosen languages: its title,
  * description and shared tag names, local file and folder display names, and
  * the lyrics of each local track. The translate tab sets each category
- * against the chosen languages; the lyrics tab sets each track against the
+ * against the chosen languages, and the footer says how much text is sent and
+ * whether results apply at once; the lyrics tab sets each track against the
  * lyrics languages, translating from one of its lyrics files, and sends a
  * track without lyrics to Manage lyrics to be transcribed. Each finished item is accepted at
  * once while auto-accept is on, and otherwise waits for review; the results
@@ -127,13 +128,15 @@ export function TranslateWithAIDialog({
   const [chosenCategories, setChosenCategories] = useState<Set<TranslationCategory>>(() => new Set(categories));
   const [lyricsChosen, setLyricsChosen] = useState(true);
   const [plan, setPlan] = useState<TranslationPlan | null>(null);
-  const [planError, setPlanError] = useState(false);
+  const [planError, setPlanError] = useState<unknown>(null);
   const [providers, setProviders] = useState<LLMTranslationModel[] | null>(null);
   const [choiceKey, setChoiceKey] = useState("");
   const [lyricsMode, setLyricsMode] = useState<LyricsMode>("missing");
   const [customPlan, setCustomPlan] = useState<LyricsPlan>(() => ({ selection: new Map() }));
   const [submitting, setSubmitting] = useState(false);
   const [items, setItems] = useState<TranslationItem[]>([]);
+  const [itemsError, setItemsError] = useState<unknown>(null);
+  const [providersError, setProvidersError] = useState<unknown>(null);
 
   // Only the latest plan request applies, so a slower answer for languages
   // chosen before never replaces the plan of the current ones.
@@ -143,9 +146,9 @@ export function TranslateWithAIDialog({
       planLoad.run(() => api.translationPlan(work.id, languages), {
         onSuccess: (next) => {
           setPlan(next);
-          setPlanError(false);
+          setPlanError(null);
         },
-        onError: () => setPlanError(true),
+        onError: setPlanError,
       }),
     [languages, planLoad, work.id],
   );
@@ -153,24 +156,29 @@ export function TranslateWithAIDialog({
     try {
       const result = await api.listTranslationItems(["review", "active", "attention", "history"], { workId: work.id });
       setItems(result.items);
+      setItemsError(null);
     } catch (error) {
-      toast.notify(toastFromError(error, t("aiTranslation.reviewLoadFailed")));
+      setItemsError(error);
     }
-  }, [t, toast, work.id]);
+  }, [work.id]);
+  const loadProviders = useCallback(async () => {
+    setProvidersError(null);
+    try {
+      const result = await api.listTranslationModels(work.id);
+      setProviders(result);
+      setChoiceKey((current) => current || serviceModelChoices(result)[0]?.key || "");
+    } catch (error) {
+      setProvidersError(error);
+    }
+  }, [work.id]);
 
   useEffect(() => {
     void loadPlan();
   }, [loadPlan]);
   useEffect(() => {
     void loadItems();
-    api
-      .listTranslationModels(work.id)
-      .then((result) => {
-        setProviders(result);
-        setChoiceKey((current) => current || serviceModelChoices(result)[0]?.key || "");
-      })
-      .catch(() => setProviders([]));
-  }, [loadItems, work.id]);
+    void loadProviders();
+  }, [loadItems, loadProviders]);
 
   const running = items.some((item) => resultsSection(item.state) === "active");
   useEffect(() => {
@@ -218,6 +226,7 @@ export function TranslateWithAIDialog({
   );
   const estimates = requestEstimates(plan, allowedCategories, lyricsTargets, translatesText);
   const total = estimates.reduce((sum, estimate) => sum + estimate.items, 0);
+  const characters = estimates.reduce((sum, estimate) => sum + estimate.characters, 0);
   const needsLLM = allowedCategories.length > 0 || lyricsTargets.length > 0;
   const tracksWithoutLyrics = tracks.filter((track) => track.lyrics.size === 0);
   const noLyricsAtAll = tracks.length > 0 && tracksWithoutLyrics.length === tracks.length;
@@ -270,11 +279,9 @@ export function TranslateWithAIDialog({
       setTab("results");
       await Promise.all([loadItems(), loadPlan()]);
     } catch (error) {
-      toast.notify(
-        error instanceof ApiError && requestRefusals.has(error.code)
-          ? { kind: "error", message: t(`aiTranslation.refusals.${error.code}`) }
-          : toastFromError(error, t("aiTranslation.requestFailed")),
-      );
+      const failure = toastFromError(error, t("aiTranslation.requestFailed"));
+      const refused = error instanceof ApiError && requestRefusals.has(error.code);
+      toast.notify(refused ? { ...failure, detail: t(`aiTranslation.refusals.${error.code}`) } : failure);
     } finally {
       setSubmitting(false);
     }
@@ -344,29 +351,32 @@ export function TranslateWithAIDialog({
     </fieldset>
   );
 
-  const planState = planError ? (
-    <div
-      role="alert"
-      className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-error-border bg-error-surface px-3 py-2 text-sm text-error-foreground"
-    >
-      {t("aiTranslation.planFailed")}
-      <Button size="sm" variant="outline" onClick={() => void loadPlan()}>
-        <RefreshCw className="h-4 w-4" />
-        {t("common.retry")}
-      </Button>
-    </div>
-  ) : !plan ? (
-    <p className="flex items-center gap-2 text-sm text-muted-foreground" role="status">
-      <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-      {t("aiTranslation.loadingPlan")}
-    </p>
-  ) : null;
+  const planState =
+    planError !== null ? (
+      <FailureNotice
+        size="line"
+        title={t("aiTranslation.planFailed")}
+        error={planError}
+        onRetry={() => void loadPlan()}
+      />
+    ) : !plan ? (
+      <p className="flex items-center gap-2 text-sm text-muted-foreground" role="status">
+        <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+        {t("aiTranslation.loadingPlan")}
+      </p>
+    ) : null;
 
   return (
-    <Dialog onClose={onClose} size="workspace" dismissible={!submitting} marker="translate-with-ai">
+    <Dialog
+      onClose={onClose}
+      size="2xl"
+      dismissible={!submitting}
+      marker="translate-with-ai"
+      // One height for every tab, so switching never moves the dialog.
+      className="h-[var(--dialog-max-height)] sm:h-[min(42rem,var(--dialog-max-height))]"
+    >
       <DialogHeader
         title={t("aiTranslation.title")}
-        description={work.title}
         icon={<Sparkles className="h-4 w-4" />}
         onClose={submitting ? undefined : onClose}
         closeLabel={t("content.close")}
@@ -431,9 +441,9 @@ export function TranslateWithAIDialog({
                     return (
                       <tr key={category} className={cn(!allowed && "opacity-60")}>
                         <th scope="row" className="px-3 py-2 text-left font-normal">
-                          <label className="flex items-start gap-2">
+                          <label className={cn("flex gap-2", allowed ? "items-center" : "items-start")}>
                             <Checkbox
-                              className="mt-0.5"
+                              className={cn(!allowed && "mt-0.5")}
                               checked={allowed && chosenCategories.has(category)}
                               disabled={!allowed || submitting}
                               onCheckedChange={(checked) =>
@@ -447,27 +457,23 @@ export function TranslateWithAIDialog({
                             />
                             <span className="min-w-0">
                               <span className="block">{t(`aiTranslation.categories.${category}`)}</span>
-                              <span className="block text-xs text-muted-foreground">
-                                {!allowed
-                                  ? t(
-                                      category === "files"
-                                        ? "aiTranslation.noFilesPermission"
-                                        : "aiTranslation.noMetadataPermission",
-                                    )
-                                  : category === "tags"
-                                    ? t("aiTranslation.tagsShared")
-                                    : category === "files"
-                                      ? t("aiTranslation.filesHint")
-                                      : null}
-                              </span>
+                              {!allowed && (
+                                <span className="block text-xs text-muted-foreground">
+                                  {t(
+                                    category === "files"
+                                      ? "aiTranslation.noFilesPermission"
+                                      : "aiTranslation.noMetadataPermission",
+                                  )}
+                                </span>
+                              )}
                             </span>
                           </label>
                         </th>
                         {plan?.languages.map((language) => {
                           const entry = language[category];
                           return (
-                            <td key={language.language} className="px-2 py-2 text-center align-top">
-                              <PlanCell
+                            <td key={language.language} className="px-2 py-2 text-center">
+                              <TranslationPlanCell
                                 missing={missingCount(language, category)}
                                 complete={missingCount(language, category) === 0}
                                 unavailable={!translatesText(language.language)}
@@ -504,13 +510,13 @@ export function TranslateWithAIDialog({
                           <span id="translate-with-ai-lyrics" className="block">
                             {t("aiTranslation.categories.lyrics")}
                           </span>
-                          <span className="block text-xs text-muted-foreground">
-                            {!permissions.lyrics
-                              ? t("aiTranslation.noLyricsPermission")
-                              : tracks.length === 0
-                                ? t("aiTranslation.noLocalTracks")
-                                : t("aiTranslation.lyricsHint")}
-                          </span>
+                          {!lyricsAvailable && (
+                            <span className="block text-xs text-muted-foreground">
+                              {t(
+                                permissions.lyrics ? "aiTranslation.noLocalTracks" : "aiTranslation.noLyricsPermission",
+                              )}
+                            </span>
+                          )}
                           {lyricsAvailable && (
                             <button
                               type="button"
@@ -533,8 +539,8 @@ export function TranslateWithAIDialog({
                       const missing = tracks.some((track) => canTranslateLyrics(track, language.language, active));
                       const open = tracks.some((track) => lyricsCellOpen(track, language.language, cellContext));
                       return (
-                        <td key={language.language} className="px-2 py-2 text-center align-top">
-                          <PlanCell
+                        <td key={language.language} className="px-2 py-2 text-center">
+                          <TranslationPlanCell
                             missing={planned}
                             complete={!missing}
                             unavailable={!open}
@@ -566,7 +572,9 @@ export function TranslateWithAIDialog({
                   onValueChange={setChoiceKey}
                   triggerLabel={
                     providers === null
-                      ? t("aiTranslation.loading")
+                      ? providersError === null
+                        ? t("aiTranslation.loading")
+                        : undefined
                       : choices.length === 0
                         ? t("aiTranslation.noLLMService")
                         : undefined
@@ -574,6 +582,15 @@ export function TranslateWithAIDialog({
                   disabled={submitting || choices.length === 0}
                 />
               </div>
+              {providersError !== null && (
+                <FailureNotice
+                  className="mt-2"
+                  size="line"
+                  title={t("failure.aiServices")}
+                  error={providersError}
+                  onRetry={() => void loadProviders()}
+                />
+              )}
               {providers !== null && choices.length === 0 && <p className="mt-1 text-xs">{settingsLink}</p>}
               {unsupported.length > 0 && (
                 <p className="mt-1 text-xs text-warning-foreground">
@@ -581,33 +598,6 @@ export function TranslateWithAIDialog({
                 </p>
               )}
             </div>
-          )}
-
-          {plan && (
-            <section
-              aria-label={t("aiTranslation.estimate")}
-              className="rounded-lg border bg-muted/25 px-3 py-2 text-sm"
-            >
-              <h4 className="mb-1 text-xs font-medium text-muted-foreground">{t("aiTranslation.estimate")}</h4>
-              <ul className="space-y-0.5">
-                {estimates.map((estimate) => (
-                  <li key={estimate.language} className="flex flex-wrap justify-between gap-x-2">
-                    <span>{languageName(estimate.language)}</span>
-                    <span className="tabular-nums text-muted-foreground">
-                      {t("aiTranslation.estimateLine", {
-                        items: estimate.items,
-                        characters: estimate.characters,
-                        tracks: estimate.lyricsTracks,
-                      })}
-                    </span>
-                  </li>
-                ))}
-              </ul>
-              <p className="mt-1 text-xs text-muted-foreground">
-                {t(plan.autoAccept ? "aiTranslation.appliesAtOnce" : "aiTranslation.waitsForReview")}{" "}
-                {t("aiTranslation.onlyMissing")}
-              </p>
-            </section>
           )}
         </DialogBody>
       ) : shownTab === "lyrics" ? (
@@ -625,11 +615,11 @@ export function TranslateWithAIDialog({
             <div
               className={cn(
                 "flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2",
-                noLyricsAtAll && "border-info-border bg-info-surface",
+                noLyricsAtAll && "bg-muted/50",
               )}
             >
-              <p className={cn("flex items-start gap-2 text-sm", noLyricsAtAll && "text-info-foreground")}>
-                <AudioLines className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+              <p className="flex items-start gap-2 text-sm">
+                <AudioLines className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
                 {noLyricsAtAll
                   ? t("aiTranslation.noLyricsAtAll")
                   : t("aiTranslation.tracksWithoutLyrics", { count: tracksWithoutLyrics.length })}
@@ -643,25 +633,20 @@ export function TranslateWithAIDialog({
           )}
           {planState ?? (
             <div className={cn("space-y-2", !lyricsChosen && "pointer-events-none opacity-60")}>
-              <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                <div role="radiogroup" aria-label={t("aiTranslation.lyricsMode")} className={segmentedListClassName()}>
-                  {(["missing", "custom"] as const).map((mode) => (
-                    <button
-                      key={mode}
-                      type="button"
-                      role="radio"
-                      aria-checked={lyricsMode === mode}
-                      disabled={submitting || !lyricsChosen}
-                      onClick={() => chooseLyricsMode(mode)}
-                      className={segmentedItemClassName(lyricsMode === mode)}
-                    >
-                      {t(`aiTranslation.lyricsModes.${mode}`)}
-                    </button>
-                  ))}
-                </div>
-                <p className="min-w-0 flex-1 text-xs text-muted-foreground">
-                  {t(lyricsMode === "custom" ? "aiTranslation.lyricsCustomHint" : "aiTranslation.lyricsMissingHint")}
-                </p>
+              <div role="radiogroup" aria-label={t("aiTranslation.lyricsMode")} className={segmentedListClassName()}>
+                {(["missing", "custom"] as const).map((mode) => (
+                  <button
+                    key={mode}
+                    type="button"
+                    role="radio"
+                    aria-checked={lyricsMode === mode}
+                    disabled={submitting || !lyricsChosen}
+                    onClick={() => chooseLyricsMode(mode)}
+                    className={segmentedItemClassName(lyricsMode === mode)}
+                  >
+                    {t(`aiTranslation.lyricsModes.${mode}`)}
+                  </button>
+                ))}
               </div>
               {unknownSources > 0 && (
                 <p className="text-xs text-muted-foreground">
@@ -681,12 +666,18 @@ export function TranslateWithAIDialog({
           )}
         </DialogBody>
       ) : (
-        <DialogBody key="results">
+        <DialogBody key="results" className="space-y-4">
+          {itemsError !== null && (
+            <FailureNotice
+              size="line"
+              title={t("aiTranslation.reviewLoadFailed")}
+              error={itemsError}
+              onRetry={() => void loadItems()}
+            />
+          )}
           <TranslationResults
             items={items}
-            autoAccept={plan?.autoAccept ?? null}
             busyIds={review.busyIds}
-            onRefresh={() => void loadItems()}
             onAccept={(ids) => void review.accept(ids)}
             onReject={(ids) => void review.reject(ids)}
             onResend={(ids, acknowledge) => void review.resend(ids, acknowledge)}
@@ -709,19 +700,36 @@ export function TranslateWithAIDialog({
           />
         </DialogBody>
       )}
-      <DialogFooter className="justify-between">
+      <DialogFooter>
         {shownTab === "results" ? (
-          <Button variant="ghost" onClick={onClose}>
-            {t("content.close")}
-          </Button>
+          <>
+            <Button variant="ghost" className="mr-auto" onClick={() => void loadItems()}>
+              <RefreshCw className="h-4 w-4" />
+              {t("aiTranslation.refresh")}
+            </Button>
+            <Button variant="ghost" onClick={onClose}>
+              {t("content.close")}
+            </Button>
+          </>
         ) : (
           <>
-            <span className="mr-auto text-xs text-muted-foreground" role="status">
-              {total > 0
-                ? t("aiTranslation.totalItems", { count: total })
-                : unsupported.length > 0
-                  ? t("aiTranslation.nothingTranslatable")
-                  : t("aiTranslation.nothingMissing")}
+            <span
+              className="mr-auto min-w-0 basis-full text-xs text-muted-foreground sm:flex-1 sm:basis-0"
+              role="status"
+            >
+              {!plan
+                ? null
+                : total > 0
+                  ? [
+                      characters > 0 ? t("aiTranslation.sentCharacters", { count: characters }) : "",
+                      lyricsTargets.length > 0 ? t("aiTranslation.sentLyrics", { count: lyricsTargets.length }) : "",
+                      t(plan.autoAccept ? "aiTranslation.appliesAtOnce" : "aiTranslation.waitsForReview"),
+                    ]
+                      .filter(Boolean)
+                      .join(" · ")
+                  : unsupported.length > 0
+                    ? t("aiTranslation.nothingTranslatable")
+                    : t("aiTranslation.nothingMissing")}
             </span>
             <Button variant="ghost" onClick={onClose} disabled={submitting}>
               {t("content.close")}
@@ -737,60 +745,5 @@ export function TranslateWithAIDialog({
         )}
       </DialogFooter>
     </Dialog>
-  );
-}
-
-/**
- * What one language lacks in one category: nothing, what is sent, or × when
- * the model cannot translate it. Dimmed while the category is not sent.
- */
-function PlanCell({
-  missing,
-  complete,
-  unavailable,
-  noneChosen = false,
-  active,
-  sent,
-  origin,
-  note,
-}: {
-  /** What is sent. */
-  missing: number;
-  /** Whether nothing is missing. */
-  complete: boolean;
-  /** Whether the chosen model cannot translate what is missing. */
-  unavailable: boolean;
-  /** Whether what is missing is left out cell by cell. */
-  noneChosen?: boolean;
-  active: number;
-  sent: boolean;
-  origin: boolean;
-  note?: string;
-}) {
-  const { t } = useTranslation();
-  if (origin) return <span className="text-xs text-muted-foreground">{t("aiTranslation.originalNames")}</span>;
-  return (
-    <span className="inline-flex flex-col items-center gap-0.5">
-      {complete ? (
-        <span className="text-success-foreground" title={t("aiTranslation.nothingMissing")}>
-          <Check className="h-4 w-4" aria-hidden="true" />
-          <span className="sr-only">{t("aiTranslation.nothingMissing")}</span>
-        </span>
-      ) : unavailable ? (
-        <UnavailableMark />
-      ) : noneChosen ? (
-        <span className="text-xs text-muted-foreground">{t("aiTranslation.noneChosen")}</span>
-      ) : (
-        <span className={cn("tabular-nums", sent ? "text-warning-foreground" : "text-muted-foreground")}>
-          {t("aiTranslation.missingCount", { count: missing })}
-        </span>
-      )}
-      {active > 0 && (
-        <Badge variant="info" className="px-1.5 py-0 text-2xs">
-          {t("aiTranslation.activeCount", { count: active })}
-        </Badge>
-      )}
-      {note && <span className="text-2xs text-muted-foreground">{note}</span>}
-    </span>
   );
 }

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"github.com/yexca/kikoto/backend/internal/contentpolicy"
+	"github.com/yexca/kikoto/backend/internal/workflow"
 	"strings"
 	"time"
 )
@@ -17,7 +18,9 @@ func (s *Server) countVoiceCatalogWorks(ctx context.Context, personID int64) (in
 }
 
 type voiceCatalogRefreshOutcome struct {
-	status            string
+	status string
+	// failure is the one reason the sources of the refresh failed.
+	failure           workflow.FailureCode
 	remoteStatus      string
 	remoteScope       bool
 	metadataScope     bool
@@ -217,7 +220,7 @@ func (s *Server) loadVoiceCatalogMatchRows(ctx context.Context, personID int64, 
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	// Building a remote work may query canonical identity and availability, so
 	// release the cursor's pooled connection before that enrichment.
 	matchRows := []voiceCatalogMatchRow{}
@@ -345,7 +348,7 @@ func (s *Server) buildVoiceCatalogRemoteWork(ctx context.Context, row voiceCatal
 	return voiceRemoteWork{
 		SourceID: row.SourceID.Int64, SourceCode: row.SourceCode, SourceName: row.SourceName,
 		RemoteID: row.RemoteID, PrimaryCode: code, RemoteCode: strings.TrimSpace(row.RemoteCode),
-		Title: firstNonEmpty(row.Title, code), ReleaseDate: voiceCatalogStringValue(row.ReleaseDate),
+		Title: firstNonBlankTrimmed(row.Title, code), ReleaseDate: voiceCatalogStringValue(row.ReleaseDate),
 		UpdatedAt: voiceCatalogStringValue(row.ReleaseDate), CoverURL: s.visibleRemoteImageURL(ctx, row.SourceID.Int64, row.CoverURL),
 		Circle: row.Circle, AgeRating: row.AgeRating, Rating: nullableFloat64FromNull(row.Rating),
 		RatingCount: nullableInt64FromFloatNull(row.RatingCount), Sales: nullableInt64FromFloatNull(row.Sales),
@@ -368,7 +371,7 @@ func decodeVoiceCatalogStrings(raw string) []string {
 }
 
 func voiceCatalogSourceSetStatus(source remoteSourceForUse, state voiceCatalogRefreshState) string {
-	if !isKikoeruSourceType(source.SourceType) {
+	if !sourceHasCatalog(source.SourceType) {
 		return "unsupported"
 	}
 	if !source.Enabled {

@@ -13,13 +13,13 @@ import type {
   CircleSummaryPage,
   CreatorSubscription,
   CreatorSubscriptionLookup,
-  CreatorSubscriptionSchedule,
   CreatorSubscriptionView,
   CurrentUser,
   FavoriteList,
   ReleaseFeedFamily,
   ReleaseFeedPage,
   FileSource,
+  IntervalSchedule,
   LibrarySource,
   MediaFileLocation,
   MediaItem,
@@ -45,8 +45,9 @@ import type {
   WorkDetail,
   WorkFolderLocation,
   WorkflowDefinition,
-  WorkflowNotificationsPage,
-  NotificationAttention,
+  Bell,
+  BellNewsItem,
+  BellRun,
   NotificationSummary,
   WorkflowRun,
   WorkflowRunDetail,
@@ -820,13 +821,11 @@ export function creatorSubscriptionFixture(overrides: Partial<CreatorSubscriptio
   };
 }
 
-export function subscriptionScheduleFixture(
-  overrides: Partial<CreatorSubscriptionSchedule> = {},
-): CreatorSubscriptionSchedule {
+/** A shared schedule of the Discover settings: the subscription refresh's or the watch's. */
+export function intervalScheduleFixture(overrides: Partial<IntervalSchedule> = {}): IntervalSchedule {
   return {
     enabled: true,
     intervalHours: 24,
-    availabilityWatch: true,
     nextRunAt: "2026-10-16 00:00:00",
     lastRunAt: null,
     lastSuccessAt: null,
@@ -837,7 +836,7 @@ export function subscriptionScheduleFixture(
 }
 
 export function subscriptionViewFixture(overrides: Partial<CreatorSubscriptionView> = {}): CreatorSubscriptionView {
-  return { subscriptions: [], schedule: subscriptionScheduleFixture(), demo: false, ...overrides };
+  return { subscriptions: [], schedule: intervalScheduleFixture(), demo: false, ...overrides };
 }
 
 /** One feed family shown through its catalog details. */
@@ -988,6 +987,8 @@ export function workflowRunFixture(overrides: Partial<WorkflowRun> = {}): Workfl
     reviewedByUserId: null,
     definitionId: null,
     triggerId: null,
+    failureCode: "",
+    failureCount: 0,
     ...overrides,
   };
 }
@@ -996,7 +997,8 @@ export function workflowRunDetailFixture(
   run: WorkflowRun = workflowRunFixture(),
   overrides: Partial<WorkflowRunDetail> = {},
 ): WorkflowRunDetail {
-  return { ...run, nodeRuns: [], graphJson: "{}", ...overrides };
+  const view = run.status === "queued" || run.status === "running" ? "running" : "history";
+  return { ...run, view, nodeRuns: [], graphJson: "{}", ...overrides };
 }
 
 export function workflowRunsPageFixture(
@@ -1059,15 +1061,50 @@ export function workflowStatusFixture(
   };
 }
 
-/** The header bell's summary: the server adds the notifications total and the attention total into the badge. */
-export function notificationSummaryFixture(
-  notifications: WorkflowNotificationsPage | null,
-  attention: NotificationAttention | null,
-): NotificationSummary {
+/** The header bell's summary, holding the sections given. The flat lists are for older clients. */
+export function notificationSummaryFixture(bell: Partial<Bell> = {}): NotificationSummary {
   return {
-    unreadCount: (notifications?.total ?? 0) + (attention?.total ?? 0),
-    notifications,
-    attention,
+    bell: {
+      needsAction: { total: 0, items: [] },
+      running: { total: 0, items: [] },
+      news: { total: 0, unread: 0, sequence: 0, items: [] },
+      ...bell,
+    },
+    unreadCount: 0,
+    notifications: null,
+    attention: null,
+  };
+}
+
+export function bellRunFixture(run: Partial<WorkflowRun>, overrides: Partial<BellRun> = {}): BellRun {
+  const full = workflowRunFixture(run);
+  return {
+    run: full,
+    runIds: [full.id],
+    batchTotal: 1,
+    batchFinished: 0,
+    notificationId: 0,
+    ...overrides,
+  };
+}
+
+/** The news section of the given messages, the first being the newest. */
+export function bellNewsFixture(...items: (Pick<BellNewsItem, "id" | "type"> & Partial<BellNewsItem>)[]): Bell["news"] {
+  const messages = items.map((item) => ({
+    runId: item.id,
+    workflowCode: "",
+    subject: "",
+    count: 1,
+    fileSourceId: null,
+    createdAt: fixtureTimestamp,
+    unread: false,
+    ...item,
+  }));
+  return {
+    total: messages.length,
+    unread: messages.filter((item) => item.unread).length,
+    sequence: messages.length,
+    items: messages,
   };
 }
 

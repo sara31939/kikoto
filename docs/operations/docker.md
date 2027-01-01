@@ -306,23 +306,58 @@ Provider eligibility is verified at startup; a continuously running Demo does
 not automatically revalidate a provider's later age or price changes.
 
 After that scan, Demo replaces any remote source in its database with one
-simulated Kikoeru-compatible source named Remote Kikoeru at the reserved
-`https://remote-kikoeru.invalid` endpoint. On every start it randomly selects
-half of the admitted local works, up to 24, as that source's catalog, and up to
-four of those for the Library's Tracked tab. The remaining admitted works are
-recorded as not found on the source. Browsing, work details, directory trees,
-and playback for Remote Kikoeru run through the normal remote-source code path,
-but an in-process transport answers them from the admitted local files and
-refuses every other destination, so no request leaves the container. The
-Library shows a notice above the source stating that it is simulated and not a
-real server. Demo also refreshes a completed example
-for each workflow, plus one running and three attention-needed examples with
-illustrative jobs. These run details are synthetic; no example job is
+simulated source of each remote type, each at a reserved `.invalid` endpoint.
+On every start each source draws its own random half of the admitted local
+works, up to 24:
+
+- **Remote Kikoeru**, a Kikoeru-compatible source at
+  `https://remote-kikoeru.invalid`, holds its draw as its catalog. Up to four
+  of those works fill the Library's Tracked tab.
+- **Remote OpenList**, an OpenList source at `https://remote-openlist.invalid`,
+  holds its draw as work folders below `/Voice Works`, grouped in one folder
+  per release year. Demo rebuilds its index at startup, so the index is
+  complete before the first request.
+- **DLTree Index**, a DLTree source at `https://dltree-index.invalid`, lists
+  its draw with each work's title, circle, and size. Demo syncs its mirror at
+  startup.
+
+An admitted work outside a Kikoeru or OpenList draw is recorded as not found
+on that source; the DLTree source records no presence, as no DLTree source
+does. Browsing, work details, directory trees, and playback for Remote Kikoeru
+and Remote OpenList run through the normal remote-source code path, but an
+in-process transport answers them from the admitted local files and refuses
+every other destination, so no request leaves the container. Syncing or
+checking the DLTree source is a change, which Demo refuses. The Library shows a
+notice above each browsable source stating that it is simulated and not a real
+server. Demo also refreshes a completed example
+for each workflow, Translate with AI, file editing, database backup and
+optimization, and subscription refresh included, plus one running and three
+attention-needed examples with illustrative jobs. The example Fetches and
+subscription refresh also appear under the Demo account's Updates. These run details are synthetic; no example job is
 executed. The running example has no live elapsed-time clock or job event
 stream, so it can remain visible during a long-lived Demo deployment. Actual
 `demo_library_scan` runs stay in the isolated database
 but are not exposed through the public workflow-run API. Repeated starts replace
 the examples and remove Tracked examples that no longer pass admission.
+
+Demo also offers Record over a library it generates itself. On start, with
+`ffmpeg`, it writes a fixed set of short test-pattern videos, a subtitle
+sidecar, gradient and fractal photos, and sine-tone audio files to
+`./demo/cache/demo-record`, initializes that folder as the record root, scans
+it, and reads its media details. `KIKOTO_RECORD_ROOT` is ignored in Demo mode
+and no `/record` mount is read, so Record never shows an operator's own
+videos or photos. A start that finds the set already generated leaves its
+files and cached thumbnails as they are. A file or folder in it, or in the
+`demo-record.partial` folder beside it, that Demo did not generate keeps Demo
+from scanning or replacing that folder, so Demo starts with Record turned off
+and leaves the folder as it is; remove what was added, or the whole folder, to
+get the samples back. Generating the set again replaces only the samples, so
+the record marker, Record's trash, and NAS or desktop metadata in the folder
+stay. Demo also starts with Record
+turned off when the set cannot be made, and logs the end of `ffmpeg`'s error
+output. The Demo account's Continue
+watching lists two samples it left part way, and the Record page states above
+the library that its files are generated samples.
 
 Demo rejects every write, so no visitor's listening is recorded. Insights
 instead shows a simulated listening history of the Demo account over the
@@ -333,8 +368,17 @@ its date, so the past stays the same across restarts, and a running Demo
 extends the history every hour. Insights states above the dashboard that the
 history is simulated.
 
+Demo contacts no LLM provider either. The Translation page shows fixed sample
+runs and items over the first admitted works instead: a run translating and
+one queued, items waiting for review, stopped items, and applied ones, each
+result marked as a sample, with a notice above the page. They are not stored,
+and Demo refuses to accept, discard, resend, or cancel them. **System → Users**
+lists sample accounts of each role beside the Demo account; they exist only
+in that list.
+
 `./demo/config` contains the isolated Demo SQLite database. `./demo/cache` contains only isolated or sanitized assets; startup
-may add covers after the provider eligibility check. Never point a public Demo
+may add covers after the provider eligibility check and writes the generated
+Record samples. Never point a public Demo
 deployment at production or personal runtime directories. The
 service creates a reserved passwordless `__demo__` identity in the Demo
 database and ignores supplied login sessions. That identity still reports only

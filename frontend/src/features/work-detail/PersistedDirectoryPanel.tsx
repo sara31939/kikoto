@@ -11,19 +11,22 @@ import { type TreeNode, type TreeTrack } from "@/features/work-detail/media/medi
 import i18n from "@/i18n";
 import { languageLabel } from "@/features/work-detail/workDetailHelpers";
 import { DirectorySkeleton } from "@/features/work-detail/WorkDetailLayout";
+import { LocalSourceStatePanel } from "@/features/work-detail/directory/LocalSourceStatePanel";
+import { NoSourceDirectoryPanel } from "@/features/work-detail/directory/NoSourceDirectoryPanel";
+import type { WorkListings } from "@/features/work-detail/source/useWorkListings";
 import type { FilePreviewRequest } from "@/features/work-detail/dialogs/FilePreviewDialog";
 import {
   DirectoryLoadErrorPanel,
   DirectoryOperationBanner,
   LocalCopiesBanner,
-  LocalSourceStatePanel,
-  NoSourceDirectoryPanel,
   RemoteSourceStatePanel,
   SourceDirectoryPanel,
   TrackedUnforkedPanel,
 } from "@/features/work-detail/directory/SourceDirectoryPanels";
 
 export type PersistedDirectoryPanelProps = {
+  /** The DLTree sources that list the shown work, named here while it has no file source. */
+  listings: WorkListings;
   activeEdition: WorkDetail | null;
   description: string;
   tabs: SourceTabInfo[];
@@ -45,7 +48,7 @@ export type PersistedDirectoryPanelProps = {
   selectedTrackedPresence: SourcePresenceItem | null;
   remoteSources: RemoteSourceAvailability[];
   showDirectorySkeleton: boolean;
-  directoryMediaError: string;
+  directoryMediaError: unknown;
   cleanupRunId: number | null;
   cleanupRunStatus: string;
   /** Set when the work's files lie in several local folders or editions the viewer can tidy up. */
@@ -67,8 +70,8 @@ export type PersistedDirectoryPanelProps = {
   onRetry: () => void;
   onSelectRemote: (remote: RemoteSourceAvailability) => void;
   onOpenCleanupRun: () => void;
-  onPlayLocal: (tracks: TreeTrack[], locationId: number) => void;
-  onPlayRemote: (tracks: TreeTrack[], locationId: number) => void;
+  onPlayLocal: (tracks: TreeTrack[], locationId: number, startPositionSeconds?: number) => void;
+  onPlayRemote: (tracks: TreeTrack[], locationId: number, startPositionSeconds?: number) => void;
   onQueue: (track: TreeTrack, next: boolean) => void;
   onPreview: (request: FilePreviewRequest) => void;
 };
@@ -94,7 +97,12 @@ function persistedDirectoryToolbar(props: PersistedDirectoryPanelProps) {
 }
 
 function persistedDirectorySourceState(props: PersistedDirectoryPanelProps) {
-  if (props.selectedSource?.kind === "local" && props.selectedSource.status !== "available") {
+  // A work without a source still has a Local tab, whose own state would only say that its files are unavailable.
+  if (
+    !props.showNoSourceDirectory &&
+    props.selectedSource?.kind === "local" &&
+    props.selectedSource.status !== "available"
+  ) {
     return (
       <LocalSourceStatePanel
         status={props.selectedSource.status}
@@ -115,7 +123,7 @@ function persistedDirectorySourceState(props: PersistedDirectoryPanelProps) {
       <NoSourceDirectoryPanel
         checking={props.checkingSources}
         checkedAt={props.checkedAt}
-        remoteSources={props.remoteSources}
+        listings={props.listings}
         description={props.customWork ? i18n.t("libraryDetail.customWorkNoFolderDescription") : undefined}
         onRefresh={props.onCheckSources}
       />
@@ -126,15 +134,16 @@ function persistedDirectorySourceState(props: PersistedDirectoryPanelProps) {
 
 function persistedDirectoryEmptyState(props: PersistedDirectoryPanelProps) {
   if (props.showDirectorySkeleton) return <DirectorySkeleton />;
-  if (props.directoryMediaError) {
-    return <DirectoryLoadErrorPanel message={props.directoryMediaError} onRetry={props.onRetry} />;
-  }
+  // A source whose details did not load has no directory either.
+  const detailError = props.selectedRemoteDetail ? null : props.selectedRemoteSource?.error;
+  const loadError = props.directoryMediaError || detailError;
+  if (loadError) return <DirectoryLoadErrorPanel error={loadError} onRetry={props.onRetry} />;
   return persistedDirectorySourceState(props);
 }
 
 function persistedDirectoryLoadingMessage(props: PersistedDirectoryPanelProps) {
   if (!props.selectedRemoteSource || props.selectedRemoteDetail || props.selectedRemoteSource.loading) return "";
-  return props.selectedRemoteSource.error || i18n.t("libraryDetail.remoteDirectoryNotLoaded");
+  return props.selectedRemoteSource.error ? "" : i18n.t("libraryDetail.remoteDirectoryNotLoaded");
 }
 
 export function PersistedDirectoryPanel(props: PersistedDirectoryPanelProps) {

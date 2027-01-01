@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"log/slog"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -57,7 +58,9 @@ type Config struct {
 	TrustedProxies      []netip.Prefix
 	LoginConcurrency    int
 	ShutdownTimeout     time.Duration
-	RootAccountMode     RootAccountMode
+	// LogLevel is the least severe server log record that is written.
+	LogLevel        slog.Level
+	RootAccountMode RootAccountMode
 	// RootUsername is the explicitly configured administrator username, or
 	// empty. Development mode authenticates as it, and the environment-managed
 	// account and an environment password reset use it.
@@ -90,6 +93,10 @@ func Load() (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	logLevel, err := parseLogLevel(os.Getenv("KIKOTO_LOG_LEVEL"))
+	if err != nil {
+		return Config{}, err
+	}
 	rootMode, err := parseRootAccountMode(os.Getenv("KIKOTO_ROOT_ACCOUNT_MODE"))
 	if err != nil {
 		return Config{}, err
@@ -115,13 +122,19 @@ func Load() (Config, error) {
 	}
 	databasePath := env("KIKOTO_DB_PATH", "../config/kikoto.db")
 	cacheRoot := env("KIKOTO_CACHE_ROOT", "../cache")
+	recordRoot := env("KIKOTO_RECORD_ROOT", "../record")
+	if mode == ModeDemo {
+		// Demo never reads an operator's folder for Record: its root holds
+		// only the samples Demo generates in its isolated cache.
+		recordRoot = filepath.Join(cacheRoot, DemoRecordDirName)
+	}
 	return Config{
 		HTTPAddr:            env("KIKOTO_HTTP_ADDR", "127.0.0.1:7659"),
 		DatabasePath:        databasePath,
 		DatabaseBackupDir:   env("KIKOTO_DB_BACKUP_DIR", defaultDatabaseBackupDir(databasePath)),
 		DBReadConnections:   envInt("KIKOTO_DB_READ_CONNECTIONS", 8),
 		DataRoot:            env("KIKOTO_DATA_ROOT", "../data"),
-		RecordRoot:          env("KIKOTO_RECORD_ROOT", "../record"),
+		RecordRoot:          recordRoot,
 		CacheRoot:           cacheRoot,
 		TempDir:             filepath.Join(cacheRoot, tempDirName),
 		StaticDir:           env("KIKOTO_STATIC_DIR", ""),
@@ -132,6 +145,7 @@ func Load() (Config, error) {
 		TrustedProxies:      trustedProxies,
 		LoginConcurrency:    envInt("KIKOTO_LOGIN_CONCURRENCY", 8),
 		ShutdownTimeout:     time.Duration(envInt("KIKOTO_SHUTDOWN_TIMEOUT_SECONDS", 20)) * time.Second,
+		LogLevel:            logLevel,
 		RootAccountMode:     rootMode,
 		RootUsername:        strings.TrimSpace(os.Getenv("KIKOTO_ROOT_USERNAME")),
 		RootPassword:        rootPassword,
@@ -144,6 +158,10 @@ func Load() (Config, error) {
 // tempDirName is the temporary directory inside the cache root. Startup
 // empties it, so the name is one only Kikoto uses.
 const tempDirName = ".kikoto-tmp"
+
+// DemoRecordDirName is the folder inside the cache root that holds Demo's
+// generated Record library.
+const DemoRecordDirName = "demo-record"
 
 // defaultDatabaseBackupDir keeps backups beside the database, on the same
 // durable volume, and never in the disposable cache or the media library.
@@ -235,6 +253,21 @@ func parseMode(value string) (Mode, error) {
 		return mode, nil
 	default:
 		return "", fmt.Errorf("invalid KIKOTO_MODE %q: expected development, production, or demo", value)
+	}
+}
+
+func parseLogLevel(value string) (slog.Level, error) {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "debug":
+		return slog.LevelDebug, nil
+	case "", "info":
+		return slog.LevelInfo, nil
+	case "warn":
+		return slog.LevelWarn, nil
+	case "error":
+		return slog.LevelError, nil
+	default:
+		return 0, fmt.Errorf("invalid KIKOTO_LOG_LEVEL %q: expected debug, info, warn, or error", value)
 	}
 }
 
@@ -384,7 +417,6 @@ func parseRemoteSourceSeedYAML(raw string) []RemoteSourceSeed {
 					seeds = append(seeds, seed)
 				}
 				current = RemoteSourceSeed{}
-				hasCurrent = false
 			}
 			hasCurrent = true
 			line = strings.TrimSpace(strings.TrimPrefix(line, "- "))

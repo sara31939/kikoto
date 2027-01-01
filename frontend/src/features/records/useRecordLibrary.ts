@@ -3,6 +3,8 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import {
   api,
   type RecordActivity,
+  type RecordFavorites,
+  type RecordFolder,
   type RecordRoot,
   type RecordSectionName,
   type RecordSectionPage,
@@ -15,13 +17,15 @@ import { crumbFromFolder } from "./recordsModel";
 import { recordTrailFromState, type RecordCrumb } from "./recordsLocation";
 
 export type RecordRootState =
-  { status: "loading" } | { status: "error" } | { status: "ready"; root: RecordRoot; activity: RecordActivity | null };
+  | { status: "loading" }
+  | { status: "error"; error: unknown }
+  | { status: "ready"; root: RecordRoot; activity: RecordActivity | null };
 
 /** The root and what its workflows are doing, as one read answers them. */
 export type RecordRootReading = { root: RecordRoot; activity: RecordActivity | null };
 
-/** A section as far as it has been read, and whether its next page is on the way or failed. */
-export type RecordSectionState<T> = RecordSectionPage<T> & { loading: boolean; failed: boolean };
+/** A section as far as it has been read, and whether its next page is on the way or why it failed. */
+export type RecordSectionState<T> = RecordSectionPage<T> & { loading: boolean; error: unknown };
 
 export type RecordSections = {
   [S in RecordSectionName]: RecordSectionState<RecordSectionPages[S]["items"][number]>;
@@ -30,8 +34,19 @@ export type RecordSections = {
 export type RecordTreeState =
   | { status: "idle" }
   | { status: "loading"; folderId: number }
-  | { status: "error"; folderId: number }
-  | { status: "ready"; folderId: number; trail: RecordCrumb[]; sections: RecordSections };
+  | { status: "error"; folderId: number; error: unknown }
+  | {
+      status: "ready";
+      folderId: number;
+      trail: RecordCrumb[];
+      /** The listed folder as the server names it; null at the root. */
+      folder: RecordFolder | null;
+      /** Why the last read of the folder failed, while the listing before it stays shown. */
+      refreshError?: unknown;
+      sections: RecordSections;
+      /** The folder's favorite children; null from a server without them. */
+      favorites: RecordFavorites | null;
+    };
 
 type AnySection = RecordSectionState<{ id: number }>;
 
@@ -53,8 +68,8 @@ export function useRecordRoot(enabled: boolean) {
       const reading = { root: result.root, activity: result.activity ?? null };
       setState({ status: "ready", ...reading });
       return reading;
-    } catch {
-      setState((current) => (current.status === "ready" ? current : { status: "error" }));
+    } catch (error) {
+      setState((current) => (current.status === "ready" ? current : { status: "error", error }));
       return null;
     }
   }, []);
@@ -81,7 +96,7 @@ function appendById<T extends { id: number }>(listed: readonly T[], page: readon
 
 function sectionsFromPages(pages: RecordSectionPages): RecordSections {
   const sections = {} as Record<RecordSectionName, AnySection>;
-  for (const name of sectionNames) sections[name] = { ...pages[name], loading: false, failed: false };
+  for (const name of sectionNames) sections[name] = { ...pages[name], loading: false, error: null };
   return sections as unknown as RecordSections;
 }
 
@@ -97,7 +112,6 @@ function sectionsFromPages(pages: RecordSectionPages): RecordSections {
 export function useRecordTree(folderId: number, historyState: unknown, enabled: boolean) {
   const [tree, setTree] = useState<RecordTreeState>({ status: "idle" });
   const [reloadToken, setReloadToken] = useState(0);
-  const [pending, setPending] = useState(false);
   // The folder whose visit left media details pending, refreshed once.
   const [detailsRefreshFolder, setDetailsRefreshFolder] = useState<number | null>(null);
   const treeRef = useRef(tree);
@@ -108,6 +122,8 @@ export function useRecordTree(folderId: number, historyState: unknown, enabled: 
   const generationRef = useRef(0);
   const inflightRef = useRef(new Set<string>());
   const wholeReadsRef = useRef(new Map<string, Promise<readonly { id: number }[] | null>>());
+  // The favorites the last change answered with; a read of that folder that began before it keeps them.
+  const changedFavoritesRef = useRef<{ folderId: number; favorites: RecordFavorites } | null>(null);
   const storedTrail = recordTrailFromState(historyState, folderId);
 
   useEffect(() => {
@@ -117,9 +133,9 @@ export function useRecordTree(folderId: number, historyState: unknown, enabled: 
     const current = treeRef.current;
     const refreshing = current.status === "ready" && current.folderId === folderId;
     const readSoFar = refreshing ? current.sections : null;
-    setPending(true);
     if (!refreshing) setTree({ status: "loading", folderId });
     let detailsPending = false;
+    const changedBefore = changedFavoritesRef.current;
     const load = async (signal: AbortSignal): Promise<RecordTreeState> => {
       const result = await api.listRecordTree(folderId || undefined, signal);
       detailsPending = (result.mediaDetailsPending ?? 0) > 0;
@@ -139,16 +155,27 @@ export function useRecordTree(folderId: number, historyState: unknown, enabled: 
         status: "ready",
         folderId,
         trail: result.trail.map(crumbFromFolder),
+        folder: result.trail[result.trail.length - 1] ?? null,
         sections: sections as unknown as RecordSections,
+        favorites: result.favorites ?? null,
       };
     };
     return startLoad(load, {
       onSuccess: (state) => {
-        setTree(state);
+        const changed = changedFavoritesRef.current;
+        setTree(
+          changed && changed !== changedBefore && changed.folderId === folderId && state.status === "ready"
+            ? { ...state, favorites: changed.favorites }
+            : state,
+        );
         if (!refreshing) setDetailsRefreshFolder(detailsPending ? folderId : null);
       },
-      onError: () => setTree({ status: "error", folderId }),
-      onSettled: () => setPending(false),
+      onError: (error) =>
+        setTree((current) =>
+          current.status === "ready" && current.folderId === folderId
+            ? { ...current, refreshError: error }
+            : { status: "error", folderId, error },
+        ),
     });
   }, [enabled, folderId, reloadToken]);
 
@@ -186,7 +213,7 @@ export function useRecordTree(folderId: number, historyState: unknown, enabled: 
       const key = `${generation}:${name}`;
       if (!section.next || inflightRef.current.has(key)) return;
       inflightRef.current.add(key);
-      updateSection(name, generation, (value) => ({ ...value, loading: true, failed: false }));
+      updateSection(name, generation, (value) => ({ ...value, loading: true, error: null }));
       api
         .listRecordSection(folderId, name, section.next)
         .then((page) =>
@@ -195,10 +222,10 @@ export function useRecordTree(folderId: number, historyState: unknown, enabled: 
             total: page.total,
             next: page.next,
             loading: false,
-            failed: false,
+            error: null,
           })),
         )
-        .catch(() => updateSection(name, generation, (value) => ({ ...value, loading: false, failed: true })))
+        .catch((error: unknown) => updateSection(name, generation, (value) => ({ ...value, loading: false, error })))
         .finally(() => inflightRef.current.delete(key));
     },
     [folderId, updateSection],
@@ -235,7 +262,7 @@ export function useRecordTree(folderId: number, historyState: unknown, enabled: 
           items: appendById(value.items, whole),
           next: undefined,
           loading: false,
-          failed: false,
+          error: null,
         }));
         return whole;
       })().finally(() => {
@@ -247,6 +274,14 @@ export function useRecordTree(folderId: number, historyState: unknown, enabled: 
     },
     [folderId, updateSection],
   );
+
+  /** Shows the favorites of a folder as a change to them answered, while the folder is open. */
+  const showFavorites = useCallback((changedFolderId: number, favorites: RecordFavorites) => {
+    changedFavoritesRef.current = { folderId: changedFolderId, favorites };
+    setTree((current) =>
+      current.status === "ready" && current.folderId === changedFolderId ? { ...current, favorites } : current,
+    );
+  }, []);
 
   const listedTrail =
     tree.status === "ready" && tree.folderId === folderId && (folderId === 0 || tree.trail.length > 0)
@@ -261,10 +296,10 @@ export function useRecordTree(folderId: number, historyState: unknown, enabled: 
   return {
     tree,
     trail,
-    pending,
     version: reloadToken,
     loadMore,
     readWhole,
+    showFavorites,
     reload: () => setReloadToken((value) => value + 1),
   };
 }

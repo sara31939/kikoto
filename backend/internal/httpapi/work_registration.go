@@ -1,11 +1,14 @@
 package httpapi
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"github.com/yexca/kikoto/backend/internal/localfs"
 	"net/http"
 	"slices"
+	"strings"
 
 	"github.com/yexca/kikoto/backend/internal/library"
 )
@@ -128,4 +131,20 @@ func (s *Server) scanExclusions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+// Read exclusions in the same transaction as the scan writes so a scan
+// already in progress cannot resurrect a registration removed meanwhile.
+func includedScanFolders(ctx context.Context, tx *sql.Tx, sourceID int64, folders []localfs.WorkFolder) ([]localfs.WorkFolder, error) {
+	exclusions, err := library.ScanExclusions(ctx, tx)
+	if err != nil || len(exclusions) == 0 {
+		return folders, err
+	}
+	skip := make(map[library.ScanExclusion]bool, len(exclusions))
+	for _, item := range exclusions {
+		skip[item] = true
+	}
+	return slices.DeleteFunc(slices.Clone(folders), func(f localfs.WorkFolder) bool {
+		return skip[library.ScanExclusion{SourceID: sourceID, Code: strings.ToUpper(f.Code), Root: normalizeFolderRootPath(f.RelPath)}]
+	}), nil
 }

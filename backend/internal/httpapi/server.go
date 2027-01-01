@@ -4,9 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"os"
-	"path"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -17,16 +17,21 @@ import (
 	"github.com/yexca/kikoto/backend/internal/account"
 	"github.com/yexca/kikoto/backend/internal/asr"
 	"github.com/yexca/kikoto/backend/internal/auththrottle"
-	"github.com/yexca/kikoto/backend/internal/buildinfo"
+	"github.com/yexca/kikoto/backend/internal/codecard"
 	"github.com/yexca/kikoto/backend/internal/config"
+	"github.com/yexca/kikoto/backend/internal/demorecord"
 	"github.com/yexca/kikoto/backend/internal/dlsite"
+	"github.com/yexca/kikoto/backend/internal/dltree"
 	"github.com/yexca/kikoto/backend/internal/library"
 	"github.com/yexca/kikoto/backend/internal/llm"
 	"github.com/yexca/kikoto/backend/internal/metasync"
+	"github.com/yexca/kikoto/backend/internal/openlist"
 	"github.com/yexca/kikoto/backend/internal/proxyconfig"
+	"github.com/yexca/kikoto/backend/internal/ranking"
 	"github.com/yexca/kikoto/backend/internal/record"
 	"github.com/yexca/kikoto/backend/internal/sqlutil"
 	"github.com/yexca/kikoto/backend/internal/storage"
+	"github.com/yexca/kikoto/backend/internal/watchpool"
 	"github.com/yexca/kikoto/backend/internal/workflow"
 )
 
@@ -36,70 +41,87 @@ type updateCheckCache struct {
 }
 
 type Server struct {
-	llmStore                       *llm.Store
-	llmRequestSlots                chan struct{}
-	asrStore                       *asr.Store
-	db                             *sqlutil.DB
-	statistics                     *storage.StatisticsMaintainer
-	accountStore                   *account.Store
-	accessPolicy                   *accesspolicy.Store
-	initialSetup                   initialSetupState
-	loginThrottle                  *auththrottle.Limiter
-	loginDelay                     *auththrottle.Delayer
-	libraryStore                   *library.Store
-	recordStore                    *record.Store
-	recordThumbnails               *record.Thumbnailer
-	workflowStore                  *workflow.Store
-	cfg                            config.Config
-	dlsiteEndpoints                dlsite.Endpoints
-	dlsiteClient                   metasync.DLsiteClient
-	editionIdentity                editionIdentityLookups
-	proxyConfig                    *proxyConfigStore
-	metadataTransport              *metadataTransport
-	metadataHTTPClient             *http.Client
-	remoteWorkCacheMu              sync.Mutex
-	remoteBrowseCache              remoteBrowsePageCache
-	remoteSourceConfigMu           sync.RWMutex
-	manualCoverMu                  sync.Mutex
-	mediaCleanupMu                 contextMutex
-	remoteWorkCacheGenerations     map[int64]uint64
-	remoteWorkCache                map[string]remoteWorkSnapshot
-	remoteWorkCacheCalls           map[string]*remoteWorkCall
-	remoteWorkTracksCache          map[string]remoteWorkTracksSnapshot
-	remoteWorkTracksCacheCalls     map[string]*remoteWorkTracksCall
-	remoteTrackMu                  sync.Mutex
-	remoteImageTokens              remoteImageTokenSealer
-	cachePathLocks                 cachePathLocker
-	audioTranscodeLocks            cachePathLocker
-	hlsSessions                    hlsSessions
-	videoKeyframeIndexes           videoKeyframeIndexes
-	videoKeyframePrefetch          videoKeyframePrefetch
-	recordMediaDetails             recordMediaDetails
-	videoHardware                  videoHardwareState
-	mediaPreparationFailures       mediaPreparationFailures
-	loudnessMeasurements           loudnessMeasurementSlot
-	metadataSyncMu                 sync.Mutex
-	metadataPreviewMu              sync.Mutex
-	metadataPreviews               map[string]metadataPreviewRecord
-	metadataOnboardingMu           sync.Mutex
-	metadataCoordinator            *metasync.Coordinator
-	jobRunnerMu                    sync.Mutex
-	fetchFollowUpMu                sync.Mutex
-	layoutMigrationMu              sync.Mutex
-	layoutMigrationActive          atomic.Bool
-	layoutMigrationScan            atomic.Bool
-	jobRunnerStarted               bool
-	workflowLeases                 *workflowLeaseRegistry
-	voiceCatalogRefreshMu          sync.Mutex
-	creatorRefreshMu               sync.Mutex
-	fetchStagingCleanupMu          sync.Mutex
-	sourceGate                     *sourceRequestGate
-	sourceTransports               sourceTransportCache
+	llmStore                   *llm.Store
+	llmRequestSlots            chan struct{}
+	asrStore                   *asr.Store
+	db                         *sqlutil.DB
+	statistics                 *storage.StatisticsMaintainer
+	accountStore               *account.Store
+	accessPolicy               *accesspolicy.Store
+	initialSetup               initialSetupState
+	loginThrottle              *auththrottle.Limiter
+	loginDelay                 *auththrottle.Delayer
+	libraryStore               *library.Store
+	recordStore                *record.Store
+	recordThumbnails           *record.Thumbnailer
+	mediaThumbnails            map[string]*record.Thumbnailer
+	workflowStore              *workflow.Store
+	rankings                   *ranking.Store
+	cfg                        config.Config
+	dlsiteEndpoints            dlsite.Endpoints
+	dlsiteClient               metasync.DLsiteClient
+	editionIdentity            editionIdentityLookups
+	proxyConfig                *proxyConfigStore
+	metadataTransport          *metadataTransport
+	metadataHTTPClient         *http.Client
+	remoteWorkCacheMu          sync.Mutex
+	remoteBrowseCache          remoteBrowsePageCache
+	remoteSourceConfigMu       sync.RWMutex
+	manualCoverMu              sync.Mutex
+	mediaCleanupMu             contextMutex
+	remoteWorkCacheGenerations map[int64]uint64
+	remoteWorkCache            map[string]remoteWorkSnapshot
+	remoteWorkCacheCalls       map[string]*remoteWorkCall
+	remoteWorkTracksCache      map[string]remoteWorkTracksSnapshot
+	remoteWorkTracksCacheCalls map[string]*remoteWorkTracksCall
+	remoteTrackMu              sync.Mutex
+	remoteImageTokens          remoteImageTokenSealer
+	mediaTickets               mediaTicketSigner
+	cachePathLocks             cachePathLocker
+	audioTranscodeLocks        cachePathLocker
+	hlsSessions                hlsSessions
+	videoKeyframeIndexes       videoKeyframeIndexes
+	videoKeyframePrefetch      videoKeyframePrefetch
+	recordMediaDetails         recordMediaDetails
+	demoRecordFFmpeg           demorecord.FFmpegFunc
+	videoHardware              videoHardwareState
+	mediaPreparationFailures   mediaPreparationFailures
+	loudnessMeasurements       loudnessMeasurementSlot
+	metadataSyncMu             sync.Mutex
+	metadataPreviewMu          sync.Mutex
+	metadataPreviews           map[string]metadataPreviewRecord
+	metadataOnboardingMu       sync.Mutex
+	metadataCoordinator        *metasync.Coordinator
+	jobRunnerMu                sync.Mutex
+	fetchFollowUpMu            sync.Mutex
+	layoutMigrationMu          sync.Mutex
+	layoutMigrationActive      atomic.Bool
+	layoutMigrationScan        atomic.Bool
+	jobRunnerStarted           bool
+	workflowClaimMu            sync.Mutex
+	workflowLeases             *workflowLeaseRegistry
+	creatorRefreshMu           sync.Mutex
+	fetchStagingCleanupMu      sync.Mutex
+	sourceGate                 *sourceRequestGate
+	sourceTransports           sourceTransportCache
+	openListTokens             *openlist.TokenStore
+	openListIndex              *openlist.Store
+	dltree                     *dltree.Store
+	watchPool                  *watchpool.Store
+	watchListUpdates           availabilityWatchListUpdates
+	// codeCards fills the cards of folder-source pages and the card fills of
+	// OpenList sources; see newCodeCardFiller.
+	codeCards *codecard.Filler
+	// codeCardGeneration changes whenever a code card is stored or the cards
+	// are cleared, so openListCoverages counts a source's cards again, at
+	// once while no card fill runs (see openListCoverageCache).
+	codeCardGeneration             atomic.Uint64
+	openListCoverages              openListCoverageCache
+	dltreeDiscovery                dltreeDiscoveryState
 	localMediaIndexMu              sync.Mutex
 	localMediaIndexes              map[string]*localMediaIndexCall
 	localMediaWriteSlot            chan struct{}
 	localMediaProbeWake            chan struct{}
-	mediaStreamCache               sync.Map
 	realtimeResourceMu             sync.Mutex
 	realtimeProbes                 *realtimeLimiter
 	realtimeProbeCacheMu           sync.Mutex
@@ -115,7 +137,12 @@ type Server struct {
 	updateHTTPClient               *http.Client
 	appUpdateEndpoints             appUpdateEndpoints
 	lifetime                       *serverLifetime
-	startupRepairsOnce             sync.Once
+	// commits tells server event streams that the database may have changed.
+	commits            *storage.CommitWatcher
+	serverEvents       serverEventTiming
+	bellChangesOnce    sync.Once
+	bellChanges        *storage.StampWatcher
+	startupRepairsOnce sync.Once
 	// translationReviewMu settles translation reviews one at a time.
 	translationReviewMu sync.Mutex
 }
@@ -141,6 +168,10 @@ func NewServer(db *sqlutil.DB, cfg config.Config) *Server {
 		metadataPreviews:               map[string]metadataPreviewRecord{},
 		remoteWorkCache:                map[string]remoteWorkSnapshot{},
 		remoteWorkCacheGenerations:     map[int64]uint64{},
+		openListTokens:                 openlist.NewTokenStore(),
+		openListIndex:                  openlist.NewStore(db),
+		dltree:                         dltree.NewStore(db),
+		watchPool:                      watchpool.NewStore(db),
 		remoteWorkCacheCalls:           map[string]*remoteWorkCall{},
 		remoteWorkTracksCache:          map[string]remoteWorkTracksSnapshot{},
 		remoteWorkTracksCacheCalls:     map[string]*remoteWorkTracksCall{},
@@ -153,25 +184,42 @@ func NewServer(db *sqlutil.DB, cfg config.Config) *Server {
 		filesystemTriggerConfigChanged: make(chan struct{}, 1),
 		appUpdateEndpoints:             defaultAppUpdateEndpoints(),
 		lifetime:                       newServerLifetime(),
+		commits:                        storage.NewCommitWatcher(db, storage.DefaultCommitWatchInterval),
+		serverEvents:                   defaultServerEventTiming,
 	}
 	server.recordThumbnails = server.newRecordThumbnailer(record.FFmpeg)
+	server.mediaThumbnails = server.newMediaThumbnailers(record.FFmpeg)
+	server.demoRecordFFmpeg = runDemoRecordFFmpeg
 	server.proxyConfig = &proxyConfigStore{load: server.loadProxyConfig}
 	server.metadataTransport = newMetadataTransport(dlsiteEndpoints, func(ctx context.Context) (proxyRoute, error) {
 		return server.resolveProxyRoute(ctx, proxyconfig.ScopeDLsite, 0)
 	})
 	server.metadataHTTPClient = newMetadataHTTPClient(dlsiteEndpoints, server.metadataTransport)
 	server.dlsiteClient = dlsiteEndpoints.NewClient(server.metadataHTTPClient)
+	// Index runs end at shutdown with the server's other background work.
+	server.openListIndex.Spawn = server.Go
+	server.openListIndex.OnComplete = server.queueSourceChangePresenceCheck
+	server.openListIndex.OnAdded = server.autoFillOpenListCards
+	server.openListIndex.OnEnded = func(ctx context.Context, scope openlist.Scope) {
+		server.checkAvailabilityWatchList(ctx, scope.SourceID)
+	}
+	server.dltree.OnNewCodes = server.autoFillDLTreeCards
+	server.codeCards = server.newCodeCardFiller()
+	server.rankings = ranking.NewStore(db, server.workflowStore, server.remoteSourceResourceKey)
 	return server
-}
-
-func (s *Server) newDLsiteClient() *dlsite.Client {
-	return s.dlsiteEndpoints.NewClient(s.metadataHTTPClient)
 }
 
 // RunSearchIndexWorker keeps Library search documents current in the
 // background, starting with the backlog queued when the index is first
-// created, until ctx is cancelled.
+// created, until ctx is cancelled. It first folds the search text of the code
+// cards stored before cards kept it, so a source tab can match them.
 func (s *Server) RunSearchIndexWorker(ctx context.Context) {
+	if _, err := codecard.FoldPending(ctx, s.db); err != nil && ctx.Err() == nil {
+		slog.Warn("fold code card search text", "error", err)
+	}
+	if _, err := dltree.FoldPending(ctx, s.db); err != nil && ctx.Err() == nil {
+		slog.Warn("fold dltree mirror search text", "error", err)
+	}
 	s.libraryStore.RunSearchIndexWorker(ctx)
 }
 
@@ -188,6 +236,26 @@ func (s *Server) RunStatisticsMaintenance(ctx context.Context) {
 
 func (s *Server) Routes() http.Handler {
 	mux := http.NewServeMux()
+	slowFirstResponsePatterns := s.registerRoutes(mux)
+	apiHandler := withRequestLog(s.withCORS(withFirstResponseDeadline(
+		withInteractiveWrites(limitRequestBody(s.authMiddleware(s.anonymousAccessMiddleware(s.demoReadOnlyMiddleware(s.demoContentMiddleware(s.libraryMigrationMiddleware(mux))))), maxJSONRequestBytes)),
+		mux, apiFirstResponseBudget, slowFirstResponsePatterns,
+	)), mux, slowResponseThreshold, routeSlowResponseThresholds(slowFirstResponsePatterns))
+	if strings.TrimSpace(s.cfg.StaticDir) == "" {
+		return withBrowserSecurityHeaders(withGzip(apiHandler))
+	}
+	return withBrowserSecurityHeaders(withGzip(s.staticAppHandler(apiHandler)))
+}
+
+// routeRegistrar is what registerRoutes needs of an http.ServeMux.
+type routeRegistrar interface {
+	HandleFunc(pattern string, handler func(http.ResponseWriter, *http.Request))
+}
+
+// registerRoutes adds every API route to mux and returns the patterns that may
+// respond slowly. Each handler checks its own permission;
+// TestEveryRouteRefusesAccountsBelowItsAccess lists who may call each route.
+func (s *Server) registerRoutes(mux routeRegistrar) map[string]bool {
 	// Routes registered with handleSlowFirstResponse may work past
 	// apiFirstResponseBudget before responding, so they keep an unbounded
 	// request context: synchronous transcodes, remote-source operations that
@@ -204,10 +272,13 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("PATCH /api/auth/me", s.updateCurrentUser)
 	mux.HandleFunc("POST /api/auth/login", s.login)
 	mux.HandleFunc("POST /api/auth/logout", s.logout)
+	mux.HandleFunc("POST /api/auth/media-ticket", s.issueMediaTicket)
 	mux.HandleFunc("POST /api/auth/setup", s.completeInitialSetup)
 	mux.HandleFunc("PATCH /api/access-policy", s.updateAccessPolicy)
 	mux.HandleFunc("GET /api/notifications", s.listNotifications)
 	mux.HandleFunc("GET /api/notifications/summary", s.notificationSummary)
+	mux.HandleFunc("GET /api/events", s.endsOnShutdown(s.streamServerEvents))
+	mux.HandleFunc("POST /api/notifications/read", s.markNotificationsRead)
 	mux.HandleFunc("POST /api/notifications/clear-succeeded", s.clearSucceededNotifications)
 	mux.HandleFunc("DELETE /api/notifications/{id}", s.dismissNotification)
 	mux.HandleFunc("GET /api/remote-track-runs/{id}", s.getRemoteTrackRunStatus)
@@ -303,6 +374,10 @@ func (s *Server) Routes() http.Handler {
 	handleSlowFirstResponse("POST /api/works/{code}/entity-links/resolve", s.resolveWorkEntityLink)
 	mux.HandleFunc("GET /api/works/{code}/source-availability", s.getWorkSourceAvailability)
 	handleSlowFirstResponse("POST /api/works/{code}/source-availability", s.checkWorkSourceAvailabilityNow)
+	mux.HandleFunc("GET /api/works/{code}/dltree-listings", s.getWorkDLTreeListings)
+	handleSlowFirstResponse("POST /api/works/{code}/dltree-listings", s.checkWorkDLTreeListingsNow)
+	mux.HandleFunc("GET /api/dltree-listings", s.listDLTreeListings)
+	s.handleDLTreeDiscovery(mux)
 	mux.HandleFunc("POST /api/maintenance/unlinked-works/source-check", s.checkUnlinkedWorkSources)
 	mux.HandleFunc("POST /api/maintenance/unlinked-works/delete", s.deleteUnlinkedWorks)
 	mux.HandleFunc("POST /api/maintenance/work-registration/{operation}", s.workRegistration)
@@ -383,6 +458,8 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("POST /api/records/probes", recordRoute(s.probeRecords))
 	mux.HandleFunc("GET /api/records/assets/{id}/progress", recordRoute(s.getRecordProgress))
 	mux.HandleFunc("PUT /api/records/assets/{id}/progress", recordRoute(s.updateRecordProgress))
+	mux.HandleFunc("PUT /api/records/assets/{id}/favorite", recordRoute(s.setRecordAssetFavorite))
+	mux.HandleFunc("PUT /api/records/folders/{id}/favorite", recordRoute(s.setRecordFolderFavorite))
 	mux.HandleFunc("GET /api/records/continue", recordRoute(s.listRecordContinue))
 	handleSlowFirstResponse("GET /api/records/assets/{id}/thumbnail", recordRoute(s.endsOnShutdown(s.serveRecordThumbnail)))
 	mux.HandleFunc("GET /api/records/assets/{id}/subtitle", recordRoute(s.serveRecordSubtitle))
@@ -423,6 +500,7 @@ func (s *Server) Routes() http.Handler {
 	handleSlowFirstResponse("POST /api/cache/cleanup", s.cleanupOrphanCache)
 	handleSlowFirstResponse("DELETE /api/cache/transcodes", s.clearTranscodeCache)
 	mux.HandleFunc("GET /api/media/{id}/asset", s.serveMediaAsset)
+	mux.HandleFunc("GET /api/media/{id}/thumbnail", s.serveMediaThumbnail)
 	mux.HandleFunc("GET /api/media/{id}/text", s.serveMediaText)
 	mux.HandleFunc("POST /api/lyrics/parse", s.parseLyricsText)
 	mux.HandleFunc("GET /api/media/{id}/download", s.downloadMedia)
@@ -456,7 +534,15 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("PATCH /api/file-sources/{id}", s.updateFileSource)
 	mux.HandleFunc("DELETE /api/file-sources/{id}", s.deleteFileSource)
 	mux.HandleFunc("POST /api/file-sources/{id}/health-check", s.checkFileSourceHealth)
+	handleSlowFirstResponse("POST /api/file-sources/{id}/dltree-sync", s.syncDLTreeSourceNow)
 	mux.HandleFunc("PUT /api/file-sources/{id}/presence-check", s.updateSourcePresenceCheck)
+	mux.HandleFunc("GET /api/file-sources/{id}/openlist-index", s.getOpenListIndex)
+	mux.HandleFunc("GET /api/file-sources/{id}/openlist-index/dirs", s.getOpenListIndexDir)
+	mux.HandleFunc("GET /api/file-sources/{id}/openlist-index/works", s.getOpenListIndexWorks)
+	mux.HandleFunc("POST /api/file-sources/{id}/openlist-index/runs", s.startOpenListIndexRun)
+	mux.HandleFunc("DELETE /api/file-sources/{id}/openlist-index/runs/current", s.stopOpenListIndexRun)
+	mux.HandleFunc("POST /api/file-sources/{id}/openlist-index/card-fills", s.startOpenListCardFill)
+	mux.HandleFunc("DELETE /api/file-sources/{id}/openlist-index/card-fills/current", s.stopOpenListCardFill)
 	handleSlowFirstResponse("GET /api/remote-sources/{id}/works", s.listRemoteSourceWorks)
 	mux.HandleFunc("POST /api/remote-sources/{id}/recommendations", s.scoreRemoteRecommendations)
 	handleSlowFirstResponse("GET /api/remote-sources/{id}/works/{code}", s.getRemoteSourceWork)
@@ -495,6 +581,7 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("POST /api/workflow-runs/{id}/cancel", s.cancelWorkflowRun)
 	mux.HandleFunc("POST /api/workflow-runs/{id}/retry", s.retryWorkflowRun)
 	mux.HandleFunc("POST /api/workflow-runs/{id}/review", s.reviewWorkflowRun)
+	mux.HandleFunc("POST /api/workflow-runs/review", s.reviewWorkflowRuns)
 	mux.HandleFunc("POST /api/workflow-runs/recover-stale", s.recoverStaleWorkflowRuns)
 	mux.HandleFunc("PATCH /api/workflow-candidates/{id}", s.updateWorkflowCandidate)
 	mux.HandleFunc("POST /api/workflow-candidates/{id}/local-cleanup", s.cleanupLocalWorkflowCandidate)
@@ -512,6 +599,7 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("POST /api/workflow-runs/dlsite-sync", s.createDLsiteSyncRun)
 	mux.HandleFunc("GET /api/availability-watch", s.getAvailabilityWatch)
 	mux.HandleFunc("PUT /api/availability-watch", s.updateAvailabilityWatch)
+	mux.HandleFunc("PUT /api/availability-watch/schedule", s.updateAvailabilityWatchSchedule)
 	mux.HandleFunc("PUT /api/availability-watch/targets", s.updateAvailabilityWatchTargets)
 	mux.HandleFunc("POST /api/availability-watch/targets", s.addAvailabilityWatchTargets)
 	mux.HandleFunc("DELETE /api/availability-watch/targets/{id}", s.deleteAvailabilityWatchTarget)
@@ -543,94 +631,7 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("POST /api/rankings/{id}/seen", s.markRankingSeen)
 	mux.HandleFunc("POST /api/rankings/{id}/metadata-sync", s.createRankingMetadataSyncRun)
 	mux.HandleFunc("POST /api/rankings/{id}/source-check", s.createRankingSourceCheckRun)
-	apiHandler := s.withCORS(withFirstResponseDeadline(
-		limitRequestBody(s.authMiddleware(s.anonymousAccessMiddleware(s.demoReadOnlyMiddleware(s.demoContentMiddleware(s.libraryMigrationMiddleware(mux))))), maxJSONRequestBytes),
-		mux, apiFirstResponseBudget, slowFirstResponsePatterns,
-	))
-	if strings.TrimSpace(s.cfg.StaticDir) == "" {
-		return withBrowserSecurityHeaders(withGzip(apiHandler))
-	}
-	return withBrowserSecurityHeaders(withGzip(s.staticAppHandler(apiHandler)))
-}
-
-const (
-	// Vite emits content-hashed file names under /assets/, so a URL never
-	// changes meaning and may be cached for a year.
-	staticImmutableCacheControl = "public, max-age=31536000, immutable"
-	// The app shell, service worker, and manifest must be revalidated so a
-	// deploy is picked up on the next navigation.
-	staticRevalidateCacheControl = "no-cache"
-	staticDefaultCacheControl    = "public, max-age=3600"
-)
-
-func staticCacheControl(requestPath string) string {
-	switch {
-	case strings.HasPrefix(requestPath, "/assets/"):
-		return staticImmutableCacheControl
-	case requestPath == "/sw.js", requestPath == "/theme-bootstrap.js", requestPath == "/manifest.webmanifest", strings.HasSuffix(requestPath, ".html"):
-		return staticRevalidateCacheControl
-	default:
-		return staticDefaultCacheControl
-	}
-}
-
-func (s *Server) staticAppHandler(apiHandler http.Handler) http.Handler {
-	staticRoot := strings.TrimSpace(s.cfg.StaticDir)
-	indexPath := filepath.Join(staticRoot, "index.html")
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/health" || strings.HasPrefix(r.URL.Path, "/api/") {
-			apiHandler.ServeHTTP(w, r)
-			return
-		}
-		w.Header().Set("Content-Security-Policy", appContentSecurityPolicy)
-
-		requestPath := path.Clean("/" + strings.TrimPrefix(r.URL.Path, "/"))
-		relPath := strings.TrimPrefix(requestPath, "/")
-		candidate, err := safeStaticPath(staticRoot, relPath)
-		if err != nil {
-			http.NotFound(w, r)
-			return
-		}
-		if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
-			w.Header().Set("Cache-Control", staticCacheControl(requestPath))
-			if path.Ext(requestPath) == ".webmanifest" {
-				w.Header().Set("Content-Type", "application/manifest+json")
-			}
-			http.ServeFile(w, r, candidate)
-			return
-		}
-		// A missing hashed asset is a stale or mistyped URL, not an app route;
-		// answering with the HTML shell would be cached as a script or style.
-		if strings.HasPrefix(requestPath, "/assets/") {
-			http.NotFound(w, r)
-			return
-		}
-		w.Header().Set("Cache-Control", staticRevalidateCacheControl)
-		http.ServeFile(w, r, indexPath)
-	})
-}
-
-func safeStaticPath(root string, relPath string) (string, error) {
-	absRoot, err := filepath.Abs(root)
-	if err != nil {
-		return "", err
-	}
-	absPath, err := filepath.Abs(filepath.Join(absRoot, filepath.FromSlash(relPath)))
-	if err != nil {
-		return "", err
-	}
-	rel, err := filepath.Rel(absRoot, absPath)
-	if err != nil {
-		return "", err
-	}
-	if rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return "", fmt.Errorf("path escapes static root")
-	}
-	return absPath, nil
-}
-
-func (s *Server) health(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]string{"status": "ok", "version": buildinfo.Version})
+	return slowFirstResponsePatterns
 }
 
 func (s *Server) RunStartupWorkflows(ctx context.Context) error {
@@ -641,10 +642,10 @@ func (s *Server) RunStartupWorkflows(ctx context.Context) error {
 	if err := s.ensureSystemWorkflowDefinitions(ctx); err != nil {
 		return err
 	}
-	if err := s.ensureCreatorSubscriptionSchedule(ctx); err != nil {
+	if err := s.ensureDiscoverSchedules(ctx); err != nil {
 		return err
 	}
-	if err := s.ensureRankingDispatchers(ctx); err != nil {
+	if err := s.rankings.EnsureDispatchers(ctx); err != nil {
 		return err
 	}
 	if err := s.dispatchStartupSystemWorkflowTriggers(ctx); err != nil {

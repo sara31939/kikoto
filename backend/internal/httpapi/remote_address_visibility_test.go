@@ -2,12 +2,14 @@ package httpapi
 
 import (
 	"context"
+	"encoding/base64"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/yexca/kikoto/backend/internal/account"
@@ -15,6 +17,7 @@ import (
 )
 
 func TestRemoteAddressRedactorRemovesURLsAddressesAndConfiguredHosts(t *testing.T) {
+	t.Parallel()
 	redactor := &remoteAddressRedactor{hosts: []string{"nas-a:8080", "nas-a"}}
 	got := redactor.text(`Get "https://source.example.invalid/api/media?token=synthetic-token": dial tcp 192.0.2.10:8443: refused; lookup nas-a: no such host; [2001:db8::1]:443; dynasty stays`)
 	for _, leaked := range []string{"source.example.invalid", "synthetic-token", "192.0.2.10", "nas-a", "2001:db8"} {
@@ -36,6 +39,7 @@ func TestRemoteAddressRedactorRemovesURLsAddressesAndConfiguredHosts(t *testing.
 }
 
 func TestRemoteImageTokensAreBoundToTheirSource(t *testing.T) {
+	t.Parallel()
 	var sealer remoteImageTokenSealer
 	token, err := sealer.seal(7, "https://source.example.invalid/cover.jpg")
 	if err != nil {
@@ -50,16 +54,20 @@ func TestRemoteImageTokensAreBoundToTheirSource(t *testing.T) {
 	if _, ok := sealer.open(8, token); ok {
 		t.Fatal("a token opened for another source")
 	}
-	modifiedToken := token[:len(token)-2] + "AA"
-	if modifiedToken == token {
-		modifiedToken = token[:len(token)-2] + "AB"
+	// The last characters of a token can differ and still decode to the same
+	// bytes, so the change is made to the bytes.
+	sealed, err := base64.RawURLEncoding.DecodeString(token)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if _, ok := sealer.open(7, modifiedToken); ok {
+	sealed[len(sealed)-1] ^= 1
+	if _, ok := sealer.open(7, base64.RawURLEncoding.EncodeToString(sealed)); ok {
 		t.Fatal("a modified token opened")
 	}
 }
 
 func TestRemoteAddressesAreHiddenFromAccountsWithoutSourceManagement(t *testing.T) {
+	t.Parallel()
 	fixture := newRoleBoundaryFixture(t)
 	db := fixture.server.db
 	for _, statement := range []struct {
@@ -128,13 +136,23 @@ func TestRemoteAddressesAreHiddenFromAccountsWithoutSourceManagement(t *testing.
 }
 
 func TestRemoteImageProxyServesOnlyAllowedRasterImages(t *testing.T) {
+	t.Parallel()
 	png := append([]byte("\x89PNG\r\n\x1a\n"), make([]byte, 64)...)
+	// A live loopback origin that is not the configured one: it would answer
+	// with a valid image, so any request it sees means the proxy left the
+	// configured origin.
+	var otherHits atomic.Int32
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		otherHits.Add(1)
+		_, _ = w.Write(png)
+	}))
+	defer other.Close()
 	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/cover.png":
 			_, _ = w.Write(png)
 		case "/moved.png":
-			http.Redirect(w, r, "https://elsewhere.example.invalid/cover.png", http.StatusFound)
+			http.Redirect(w, r, other.URL+"/cover.png", http.StatusFound)
 		case "/large.png":
 			w.Header().Set("Content-Length", "30000000")
 			_, _ = w.Write(png)
@@ -176,12 +194,12 @@ func TestRemoteImageProxyServesOnlyAllowedRasterImages(t *testing.T) {
 	if response := serve(remote.URL + "/cover.svg"); response.Code != http.StatusBadGateway || strings.Contains(response.Body.String(), "svg") {
 		t.Fatalf("active image type = %d: %s", response.Code, response.Body)
 	}
-	if response := serve(remote.URL + "/moved.png"); response.Code != http.StatusBadGateway || strings.Contains(response.Body.String(), "elsewhere") {
-		t.Fatalf("redirect to an unconfigured origin = %d: %s", response.Code, response.Body)
+	if response := serve(remote.URL + "/moved.png"); response.Code != http.StatusBadGateway || strings.Contains(response.Body.String(), "127.0.0.1") || otherHits.Load() != 0 {
+		t.Fatalf("redirect to an unconfigured origin = %d (%d requests reached it): %s", response.Code, otherHits.Load(), response.Body)
 	}
 	// Only the configured origin keeps the private-address exception.
-	if response := serve("http://127.0.0.1:1/cover.png"); response.Code != http.StatusBadGateway {
-		t.Fatalf("private address outside the configured origin = %d: %s", response.Code, response.Body)
+	if response := serve(other.URL + "/cover.png"); response.Code != http.StatusBadGateway || strings.Contains(response.Body.String(), "127.0.0.1") || otherHits.Load() != 0 {
+		t.Fatalf("private address outside the configured origin = %d (%d requests reached it): %s", response.Code, otherHits.Load(), response.Body)
 	}
 	if response := serve(remote.URL + "/large.png"); response.Code != http.StatusRequestEntityTooLarge {
 		t.Fatalf("image above the cover limit = %d: %s", response.Code, response.Body)

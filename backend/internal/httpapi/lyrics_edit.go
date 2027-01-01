@@ -229,7 +229,7 @@ func writeLyricsEditError(w http.ResponseWriter, workID int64, err error) {
 	if writeLibraryStorageError(w, err) {
 		return
 	}
-	slog.Warn("lyrics edit failed", "work_id", workID, "error", err)
+	logRequestFailure(w, slog.LevelWarn, "lyrics edit failed", http.StatusBadGateway, err, "work_id", workID)
 	writeAPIError(w, http.StatusBadGateway, "upstream_unavailable", "the lyrics could not be changed", true)
 }
 
@@ -468,7 +468,7 @@ func (s *Server) lyricsEditCandidates(ctx context.Context, family map[int64]bool
 			if !ok {
 				return nil, lyricsFetchRequestError{status: http.StatusNotFound, message: "a selected lyrics file is no longer on the source"}
 			}
-			address, err := lyricsDownloadAddress(firstNonEmpty(file.DownloadURL, file.StreamURL), tree.source)
+			address, err := lyricsDownloadAddress(firstNonBlankTrimmed(file.DownloadURL, file.StreamURL), tree.source)
 			if err != nil {
 				return nil, err
 			}
@@ -601,15 +601,11 @@ func (s *Server) resolveLyricsEditItem(item *lyricsEditItem, decision remoteFetc
 			if lyricsEditSameContent(*item, absolute, size) {
 				base.Action, base.Status = "skip", "local_exists"
 			} else {
-				base.TargetConflict = true
-				base.TargetConflictReason = "a different file with this name is already there"
-				base.Action, base.Status = "conflict", "target_conflict"
+				markTargetConflict(base, targetConflictDifferentFile, "a different file with this name is already there")
 			}
 		}
 	case !errors.Is(statErr, os.ErrNotExist):
-		base.TargetConflict = true
-		base.TargetConflictReason = "target could not be checked"
-		base.Action, base.Status = "conflict", "target_conflict"
+		markTargetConflict(base, targetConflictUnchecked, "target could not be checked")
 	}
 	applyRemoteFetchTargetState(base, seenTargets, "two selected files would take the same place: ")
 	if err := s.applyRemoteFetchConflictDecision(base, blockedTargetDecision(*base, decision), targetRoot, seenTargets); err != nil {
@@ -618,7 +614,7 @@ func (s *Server) resolveLyricsEditItem(item *lyricsEditItem, decision remoteFetc
 	if inPlace() {
 		// The file is already where its language puts it.
 		base.Action, base.Status = "skip", "local_source_already_target"
-		base.TargetConflict, base.TargetConflictReason = false, ""
+		clearTargetConflict(base)
 		return nil
 	}
 	if replacesRemoved && base.Action == "" && base.Resolution == "auto" {

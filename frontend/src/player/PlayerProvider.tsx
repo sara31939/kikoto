@@ -1,26 +1,27 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 
 import { useAuth } from "@/auth/AuthProvider";
-import { currentScopedStorageKey } from "@/lib/clientStorageScope";
+import { accountKey } from "@/lib/clientStorage";
 
 import { audioElementEventProps } from "./audioElementEvents";
 import type { LyricsChoice } from "./lyricsMatching";
 import { nextAutoAdvanceIndex } from "./nextTrackPreload";
 import {
   OBSOLETE_PLAYER_PROGRESS_STORAGE_BASE_KEY,
-  PLAYBACK_COMPATIBILITY_STORAGE_BASE_KEY,
+  PLAYBACK_MODE_STORAGE_BASE_KEY,
   PLAYER_QUEUE_STORAGE_BASE_KEY,
 } from "./playerPersistence";
 import type { PlayerRemoteControls } from "./playerRemoteControls";
 import { supportsCompatibilityPlayback } from "./playerTrackMedia";
 import type {
   LyricsPreferenceTarget,
-  PlaybackCompatibilityScope,
+  PlaybackMode,
+  PlaybackModeScope,
   PlayerTrack,
   PlayMode,
   SleepTimerState,
 } from "./playerTypes";
-import { usePlaybackCompatibility } from "./usePlaybackCompatibility";
+import { usePlaybackMode, type PlaybackModeChange, type PlaybackModeChangeOptions } from "./usePlaybackMode";
 import { useLoudnessNormalization, useLoudnessNormalizationMode } from "./useLoudnessNormalization";
 import { usePlaybackEngine } from "./usePlaybackEngine";
 import { usePlaybackProgress } from "./usePlaybackProgress";
@@ -28,7 +29,7 @@ import { usePlaybackRecovery } from "./usePlaybackRecovery";
 import { usePlaybackSourcePreferences } from "./usePlaybackSourcePreferences";
 import { usePlaybackSource } from "./usePlaybackSource";
 import { usePlayerKeyboardShortcuts } from "./usePlayerKeyboardShortcuts";
-import { usePlayerQueueActions } from "./usePlayerQueueActions";
+import { usePlayerQueueActions, type QueueSnapshot } from "./usePlayerQueueActions";
 import { usePersistPlayerQueue, useRestoredPlayerQueue, useRestoredQueueRevalidation } from "./usePlayerQueueStorage";
 import { useQueueDisplayNameRefresh } from "./useQueueDisplayNameRefresh";
 import { usePlaybackSeekPreferences, usePlayerSeeking } from "./usePlayerSeeking";
@@ -42,12 +43,14 @@ export { lyricsPreferenceKey, preferredLyricsMediaItemID } from "./lyricsPrefere
 export type {
   DockMode,
   LyricsPreferenceTarget,
-  PlaybackCompatibilityScope,
+  PlaybackMode,
+  PlaybackModeScope,
   PlayerTrack,
   PlayerTrackLocation,
   PlayMode,
   SleepTimerState,
 } from "./playerTypes";
+export type { QueueSnapshot } from "./usePlayerQueueActions";
 
 type PlayerContextValue = {
   queue: PlayerTrack[];
@@ -62,6 +65,8 @@ type PlayerContextValue = {
   playQueue: (tracks: PlayerTrack[], locationId: number, startPositionSeconds?: number) => void;
   selectTrack: (index: number) => void;
   togglePlay: () => void;
+  /** Plays the current track from where it stands. */
+  play: () => void;
   pause: () => void;
   next: () => void;
   previous: () => void;
@@ -73,9 +78,16 @@ type PlayerContextValue = {
   seekForwardSeconds: number;
   cyclePlaybackRate: () => void;
   setPlaybackRate: (rate: number) => void;
-  playbackCompatibilityScope: PlaybackCompatibilityScope;
-  compatibilityPlaybackEnabled: boolean;
-  setPlaybackCompatibility: (scope: PlaybackCompatibilityScope, resume?: boolean) => void;
+  /** The playback mode the listener chose and what it applies to. */
+  playbackMode: PlaybackMode;
+  playbackModeScope: PlaybackModeScope;
+  /** The mode the current track plays in; "auto" where the choice does not reach it. */
+  currentPlaybackMode: PlaybackMode;
+  /** Whether the player chose the current mode itself after the automatic source failed. */
+  playbackModeAfterFailure: boolean;
+  /** How the current source is delivered: the file itself, a conversion, or null before it is decided. */
+  currentPlaybackDelivery: "file" | "converted" | null;
+  setPlaybackMode: (change: PlaybackModeChange, options?: PlaybackModeChangeOptions) => void;
   playNext: (track: PlayerTrack) => void;
   appendQueue: (tracks: PlayerTrack[]) => void;
   moveQueueItem: (queueItemId: string, direction: -1 | 1) => void;
@@ -84,6 +96,10 @@ type PlayerContextValue = {
   /** Removes several queue items at once, as removing each in turn would. */
   removeQueueItems: (queueItemIds: Iterable<string>) => void;
   clearQueue: () => void;
+  /** The queue, its current item, and where playback stands, to put back with restoreQueue. */
+  queueSnapshot: () => QueueSnapshot;
+  /** Puts back a queue from queueSnapshot, paused at its item and position. */
+  restoreQueue: (snapshot: QueueSnapshot) => void;
   selectLocation: (locationId: number) => void;
   /** Whether this account lets the Now Playing source label switch locations. */
   sourceSwitchingEnabled: boolean;
@@ -115,6 +131,12 @@ const PlayerTimeContext = createContext<PlayerTimeContextValue | null>(null);
 type LibraryPlayerContextValue = {
   currentTrack: PlayerTrack | null;
   isPlaying: boolean;
+  /** Playback stopped at the end of the current track, so the track has nothing left to continue. */
+  playbackEnded: boolean;
+  /** The queue saved in this browser is still refreshing, and its current track has no saved position yet. */
+  isRestoringQueue: boolean;
+  /** The restored queue would start its current track at the beginning, and has not played since. */
+  restoredAtStart: boolean;
   currentLocationId: number | null;
   currentPlaybackKey: string | null;
   playQueue: (tracks: PlayerTrack[], locationId: number, startPositionSeconds?: number) => void;
@@ -126,17 +148,14 @@ type LibraryPlayerContextValue = {
 
 const LibraryPlayerContext = createContext<LibraryPlayerContextValue | null>(null);
 
-const PLAYBACK_RATES = [0.75, 1, 1.25, 1.5, 2];
+export const PLAYBACK_RATES = [0.75, 1, 1.25, 1.5, 2];
 
 export function PlayerProvider({ children }: { children: React.ReactNode }) {
   const auth = useAuth();
   const principalID = auth.user?.id ?? null;
-  const playerQueueStorageKey = currentScopedStorageKey(PLAYER_QUEUE_STORAGE_BASE_KEY, principalID);
-  const obsoletePlayerProgressStorageKey = currentScopedStorageKey(
-    OBSOLETE_PLAYER_PROGRESS_STORAGE_BASE_KEY,
-    principalID,
-  );
-  const playbackCompatibilityStorageKey = currentScopedStorageKey(PLAYBACK_COMPATIBILITY_STORAGE_BASE_KEY, principalID);
+  const playerQueueStorageKey = accountKey(PLAYER_QUEUE_STORAGE_BASE_KEY, principalID);
+  const obsoletePlayerProgressStorageKey = accountKey(OBSOLETE_PLAYER_PROGRESS_STORAGE_BASE_KEY, principalID);
+  const playbackModeStorageKey = accountKey(PLAYBACK_MODE_STORAGE_BASE_KEY, principalID);
 
   const restoredQueue = useRestoredPlayerQueue(playerQueueStorageKey, obsoletePlayerProgressStorageKey);
   const [queue, setQueue] = useState<PlayerTrack[]>(restoredQueue.queue);
@@ -154,23 +173,28 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
     currentPlaybackKey,
     isPlaying,
     isBuffering,
+    playbackEnded,
+    restoredAtStart,
     currentTime,
     duration,
     durationLocationId,
     updatePlayingState,
   } = engine;
   const {
-    playbackCompatibilityScope,
-    compatibilityPlaybackEnabled,
-    queueWideCompatibilityEnabled,
-    setPlaybackCompatibility,
-    resetTransientPlaybackCompatibility,
-  } = usePlaybackCompatibility(playbackCompatibilityStorageKey, engine);
+    playbackMode,
+    playbackModeScope,
+    currentPlaybackMode,
+    playbackModeAfterFailure,
+    queueWidePlaybackMode,
+    setPlaybackMode,
+    resetTransientPlaybackMode,
+  } = usePlaybackMode(playbackModeStorageKey, engine);
   const { saveProgress, flushProgress, checkpointProgress } = usePlaybackProgress(
     engine,
     Boolean(auth.user) && !auth.demoMode && auth.hasPermission("playback:use"),
     Boolean(auth.user) && !auth.demoMode && auth.hasPermission("playback:use"),
     principalID,
+    auth.offline,
   );
   const { sleepRewindMinutes, setSleepRewindMinutes } = useSleepRewindPreference(principalID);
   const {
@@ -186,7 +210,14 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
     rewindMinutes: sleepRewindMinutes,
     checkpointProgress,
   });
-  useRestoredQueueRevalidation(restoredQueue, engine, setQueue, setCurrentIndex);
+  const isRestoringQueue = useRestoredQueueRevalidation(
+    restoredQueue,
+    engine,
+    setQueue,
+    setCurrentIndex,
+    auth.offline,
+    principalID,
+  );
   useQueueDisplayNameRefresh(engine.refs.queueRef, setQueue);
   usePersistPlayerQueue({
     storageKey: playerQueueStorageKey,
@@ -199,12 +230,14 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
 
   const nextTrackIndex = nextAutoAdvanceIndex(currentIndex, queue.length, mode);
   const nextTrack = nextTrackIndex === null || sleepTimer?.waitingForTrackEnd ? null : (queue[nextTrackIndex] ?? null);
-  usePlaybackSource(engine, {
-    compatibilityPlaybackEnabled,
+  const { currentSourceDelivery } = usePlaybackSource(engine, {
+    playbackMode: currentPlaybackMode,
     playbackRate,
     nextTrack,
-    nextTrackCompatibility: supportsCompatibilityPlayback(nextTrack) && queueWideCompatibilityEnabled,
+    nextTrackMode: supportsCompatibilityPlayback(nextTrack) ? queueWidePlaybackMode : "auto",
   });
+  const currentPlaybackDelivery =
+    currentSourceDelivery === null ? null : currentSourceDelivery === "direct" ? "file" : "converted";
   // After the source hook, so the element already holds the current source.
   const loudnessMode = useLoudnessNormalizationMode(principalID);
   const standbyAudio = useLoudnessNormalization(engine, loudnessMode, nextTrack);
@@ -216,7 +249,7 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
     setQueue,
     flushProgress,
     sourceFallback: sourcePreferences.sourceFallback,
-    setPlaybackCompatibility,
+    setPlaybackMode,
   });
   const { seekTo, seekBy, seekBackward, seekForward } = usePlayerSeeking(engine, seekPreferences);
   const {
@@ -234,6 +267,8 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
     removeQueueItem,
     removeQueueItems,
     clearQueue,
+    queueSnapshot,
+    restoreQueue,
     selectLocation,
   } = usePlayerQueueActions({
     engine,
@@ -244,7 +279,7 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
     mode,
     flushProgress,
     resetLocationFailures,
-    resetTransientPlaybackCompatibility,
+    resetTransientPlaybackMode,
     clearSleepTimer,
   });
 
@@ -323,12 +358,16 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
       playbackRate,
       sleepTimer,
       mode,
-      playbackCompatibilityScope,
-      compatibilityPlaybackEnabled,
-      setPlaybackCompatibility,
+      playbackMode,
+      playbackModeScope,
+      currentPlaybackMode,
+      playbackModeAfterFailure,
+      currentPlaybackDelivery,
+      setPlaybackMode,
       playQueue,
       selectTrack,
       togglePlay,
+      play,
       pause,
       next,
       previous,
@@ -347,6 +386,8 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
       removeQueueItem,
       removeQueueItems,
       clearQueue,
+      queueSnapshot,
+      restoreQueue,
       selectLocation,
       sourceSwitchingEnabled,
       setSleepTimerMinutes,
@@ -370,12 +411,16 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
       playbackRate,
       sleepTimer,
       mode,
-      playbackCompatibilityScope,
-      compatibilityPlaybackEnabled,
-      setPlaybackCompatibility,
+      playbackMode,
+      playbackModeScope,
+      currentPlaybackMode,
+      playbackModeAfterFailure,
+      currentPlaybackDelivery,
+      setPlaybackMode,
       playQueue,
       selectTrack,
       togglePlay,
+      play,
       pause,
       next,
       previous,
@@ -394,6 +439,8 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
       removeQueueItem,
       removeQueueItems,
       clearQueue,
+      queueSnapshot,
+      restoreQueue,
       selectLocation,
       sourceSwitchingEnabled,
       setSleepTimerMinutes,
@@ -415,6 +462,9 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
     () => ({
       currentTrack,
       isPlaying,
+      playbackEnded,
+      isRestoringQueue,
+      restoredAtStart,
       currentLocationId: currentTrack?.locationId ?? null,
       currentPlaybackKey,
       playQueue,
@@ -427,6 +477,9 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
       currentPlaybackKey,
       currentTrack,
       isPlaying,
+      playbackEnded,
+      isRestoringQueue,
+      restoredAtStart,
       playQueue,
       playNext,
       appendQueue,

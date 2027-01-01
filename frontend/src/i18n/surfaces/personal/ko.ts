@@ -33,7 +33,6 @@ export const personalKorean = {
       nameInvalid: "1~40자로 입력하세요.",
       nameDuplicate: "같은 이름의 태그가 이미 있습니다. 대신 태그를 병합하세요.",
       renameConfirm: "이름 변경",
-      renamed: "태그 이름을 변경했습니다.",
       renameFailed: "태그 이름을 변경하지 못했습니다.",
       mergeTitle: "“{{name}}” 병합",
       mergeDescription:
@@ -43,13 +42,11 @@ export const personalKorean = {
       mergeNoTargets: "일치하는 다른 태그가 없습니다.",
       mergeTargetsFailed: "대상 태그를 불러오지 못했습니다.",
       mergeConfirm: "태그 병합",
-      merged: "“{{source}}”을(를) “{{target}}”에 병합했습니다.",
       mergeFailed: "태그를 병합하지 못했습니다.",
       deleteTitle: "“{{name}}”을(를) 삭제할까요?",
       deleteDescription: "이 태그가 {{count}}개 항목에서 제거됩니다. 항목 자체는 변경되지 않습니다.",
       deleteUnused: "이 태그를 사용하는 항목이 없습니다.",
       deleteConfirm: "태그 삭제",
-      deleted: "태그를 삭제했습니다.",
       deleteFailed: "태그를 삭제하지 못했습니다.",
     },
     history: {
@@ -170,9 +167,8 @@ export const personalKorean = {
             high: "대중 평점보다 후하게 평가합니다.",
             low: "대중 평점보다 엄격하게 평가합니다.",
           },
-          marks_one: "표시한 작품 {{count}}개 중 {{finished}}%를 다 들었고, {{relisten}}%를 다시 듣기로 표시했습니다.",
-          marks_other:
-            "표시한 작품 {{count}}개 중 {{finished}}%를 다 들었고, {{relisten}}%를 다시 듣기로 표시했습니다.",
+          marks_one: "청취 상태를 설정한 작품 {{count}}개 중 {{finished}}%가 완료, {{relisten}}%가 다시 듣기입니다.",
+          marks_other: "청취 상태를 설정한 작품 {{count}}개 중 {{finished}}%가 완료, {{relisten}}%가 다시 듣기입니다.",
         },
       },
       highlights: {
@@ -200,9 +196,8 @@ export const personalKorean = {
       clear: "기록 지우기",
       clearTitle: "청취 기록을 지울까요?",
       clearDescription:
-        "청취 세션과 통계를 영구적으로 삭제합니다. 재생 진행 상황, 이어듣기 위치, 청취 표시는 유지됩니다.",
+        "청취 세션과 통계를 영구적으로 삭제합니다. 재생 진행 상황, 이어듣기 위치, 청취 상태는 유지됩니다.",
       clearConfirm: "기록 지우기",
-      cleared: "청취 기록을 지웠습니다.",
       clearFailed: "청취 기록을 지우지 못했습니다.",
       calendar: {
         title: "청취 달력",
@@ -246,12 +241,12 @@ export const personalKorean = {
       },
     },
     insights: {
-      dataHint: "표시, 평점, 진행 상황, 태그, 목록을 내보내거나 가져옵니다.",
+      dataHint: "청취 상태, 평점, 진행 상황, 태그, 목록을 내보내거나 가져옵니다.",
     },
     userData: {
       exportTitle: "내보내기",
       exportDescription:
-        "감상 표시, 평점, 메모, 이어 듣기 위치, 누적 감상 시간, 개인 태그, 즐겨찾기 목록을 JSON 파일로 다운로드합니다. 미디어 파일, 소스 설정, 자격 증명, 일별 기록은 포함되지 않습니다.",
+        "청취 상태, 평점, 메모, 이어 듣기 위치, 누적 청취 시간, 개인 태그, 즐겨찾기 목록을 JSON 파일로 다운로드합니다. 미디어 파일, 소스 설정, 자격 증명, 일별 기록은 포함되지 않습니다.",
       exportAction: "내보내기 다운로드",
       exporting: "내보내기 준비 중...",
       exported: "내보내기를 저장했습니다.",
@@ -266,13 +261,13 @@ export const personalKorean = {
       },
       sourceHints: {
         kikoeru:
-          "한 계정의 리뷰 배열, reviews 배열 또는 API works 배열을 지원합니다. 코드는 primaryCode 또는 source_id에서 가져오며, 숫자 work_id는 일부 포크가 쓰는 유형별 BJ, VJ, CC ID를 포함해 작품 번호로 처리합니다.",
+          "한 계정의 리뷰 배열, reviews 배열 또는 API works 배열을 지원합니다. 코드는 primaryCode 또는 source_id에서 가져오며, 숫자 work_id는 일부 포크가 쓰는 유형별 BJ, VJ, CC ID를 포함해 작품 코드로 처리합니다.",
         kikoeruAccount:
           "이 서버가 Kikoeru 서버에 로그인해 리뷰, 진행 상태, 재생목록을 읽습니다. 읽기만 하며 Kikoeru의 데이터는 바꾸지 않습니다.",
         kikoeruDatabase:
           "오픈 소스 Kikoeru의 SQLite 데이터베이스에서 한 계정의 리뷰와 진행 상태를 읽습니다. 이 데이터베이스에는 재생목록이 없습니다.",
       },
-      kikoeruMapping: "Kikoeru 진행 상태는 다음 청취 표시로 변환됩니다:",
+      kikoeruMapping: "Kikoeru 진행 상태는 다음 청취 상태로 변환됩니다:",
       kikoeru: {
         server: "서버",
         loadingOptions: "불러오는 중...",
@@ -310,7 +305,7 @@ export const personalKorean = {
         databaseTooLarge: "파일이 512 MiB보다 큽니다.",
         loaded: "작품 {{works}}개와 목록 {{playlists}}개를 읽었습니다. 미리 보기를 확인한 뒤 가져오세요.",
         skipped:
-          "사용할 수 있는 작품 번호가 없는 작품 {{skippedWorks}}개와 목록 항목 {{skippedPlaylistItems}}개를 건너뛰었습니다.",
+          "사용할 수 있는 작품 코드가 없는 작품 {{skippedWorks}}개와 목록 항목 {{skippedPlaylistItems}}개를 건너뛰었습니다.",
         playlistsUnsupported: "이 가져올 곳에는 재생목록이 없어 리뷰와 진행 상태만 가져옵니다.",
         clearLoaded: "읽은 데이터 버리기",
         playlistNames: {
@@ -384,7 +379,7 @@ export const personalKorean = {
       conflictHints: {
         keep: "이미 개인 데이터가 있는 작품은 건너뛰고 기존 목록은 유지합니다.",
         overwrite:
-          "표시, 메모, 작품 태그, 일치하는 진행 상황, 같은 이름의 목록을 파일 내용으로 바꿉니다. 누적 청취 시간은 더 큰 값을 유지합니다.",
+          "청취 상태, 메모, 작품 태그, 일치하는 진행 상황, 같은 이름의 목록을 파일 내용으로 바꿉니다. 누적 청취 시간은 더 큰 값을 유지합니다.",
       },
       preview: "미리 보기",
       previewing: "파일 확인 중...",
@@ -411,8 +406,6 @@ export const personalKorean = {
         read_only: "이 인스턴스는 읽기 전용입니다.",
         unavailable: "서버를 사용할 수 없습니다. 다시 시도하세요.",
       },
-      previewFailed: "미리 보기 실패",
-      importFailed: "가져오기 실패",
     },
   },
   timeZone: {

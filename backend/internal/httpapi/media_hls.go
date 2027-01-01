@@ -139,6 +139,18 @@ func (s *Server) writeVideoPlaybackInfo(w http.ResponseWriter, r *http.Request, 
 	audioTracks := videoAudioTracks(source.Probe)
 	trackQuery := videoAudioTrackQuery(audioTracks, source.AudioTrack)
 	subtitles := videoSubtitleTracksFor(source)
+	// The player's direct mode plays the file itself, whatever it holds; the
+	// browser then plays its first audio stream.
+	if forcePlaybackDirect(r) && !forcePlaybackTranscode(r) {
+		query := url.Values{"profile": []string{playbackProfileVideo}, "original": []string{"1"}}
+		writeJSON(w, http.StatusOK, videoPlaybackInfoResponse{
+			Delivery: "direct", Conversion: "none", URL: source.route() + "/stream?" + query.Encode(),
+			DurationSeconds: source.Duration, Seekable: true,
+			AudioTracks: audioTracks, AudioStream: selectedVideoAudioStream(audioTracks, 0),
+			Subtitles: subtitles,
+		})
+		return
+	}
 	// A client asks for a transcode after direct playback failed, which a
 	// remux of the same video stream would repeat.
 	if !forcePlaybackTranscode(r) {
@@ -302,6 +314,11 @@ func (s *Server) serveHLSResource(w http.ResponseWriter, r *http.Request, source
 		if value := r.URL.Query().Get(videoAudioStreamQuery); value != "" {
 			segmentQuery.Set(videoAudioStreamQuery, value)
 		}
+		// A playlist read with a ticket hands the ticket to its sections,
+		// which the player requests without headers.
+		if ticket := requestMediaTicket(r.Context()); ticket != "" {
+			segmentQuery.Set(mediaTicketQuery, ticket)
+		}
 		playlist := buildHLSPlaylist(source.Duration, segmentQuery.Encode())
 		if source.Keyframes != nil {
 			playlist = buildHLSPlaylistOfSegments(source.Keyframes.durations(), segmentQuery.Encode(), profile.segmentFormat())
@@ -337,7 +354,7 @@ func (s *Server) serveHLSResource(w http.ResponseWriter, r *http.Request, source
 	}
 	if err != nil {
 		if !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
-			slog.Warn("playback segment preparation failed", "location_id", source.LocationID, "profile", source.Profile, "segment", segmentIndex, "error", err)
+			logRequestFailure(w, slog.LevelWarn, "playback segment preparation failed", 0, err, "location_id", source.LocationID, "profile", source.Profile, "segment", segmentIndex)
 		}
 		if errors.Is(err, errRealtimeResourceBusy) {
 			w.Header().Set("Retry-After", "1")
@@ -399,7 +416,7 @@ func (s *Server) writeHLSPlaybackError(w http.ResponseWriter, err error, noun st
 		w.Header().Set("Retry-After", "1")
 		writeAPIError(w, http.StatusServiceUnavailable, "media_probe_busy", "media playback inspection is temporarily busy", true)
 	default:
-		writeAPIError(w, http.StatusServiceUnavailable, "media_playback_unavailable", noun+" playback preparation is unavailable", true)
+		writeAPIFailure(w, err, http.StatusServiceUnavailable, "media_playback_unavailable", noun+" playback preparation is unavailable", true)
 	}
 }
 
@@ -436,7 +453,7 @@ type localPlaybackFile struct {
 // loadLocalPlaybackFile resolves a library location to a readable local or
 // cached audio or video file, or errHLSMediaNotFound.
 func (s *Server) loadLocalPlaybackFile(ctx context.Context, locationID int64) (localPlaybackFile, error) {
-	target, _, err := s.loadMediaStreamTarget(ctx, locationID)
+	target, err := s.loadMediaStreamTarget(ctx, locationID)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return localPlaybackFile{}, errHLSMediaNotFound

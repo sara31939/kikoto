@@ -23,12 +23,12 @@ The dialog has three tabs: **Translate**, **Lyrics** when the work has local tra
 
 - **Title** and **Description** are missing in a language that has no edition, manual value or AI translation.
 - **Shared tag names** are counted tag by tag. A tag name is shared by every work with the tag, so the cell names how many works show it, and a name already queued from another work is counted as in another task rather than sent again.
-- **File and folder names** are counted name by name. Names in the original language are skipped, and so are names without words, such as `Track01` or `mp3`. A translated name changes only what the directory shows; files keep their real names.
+- **File and folder display names** are counted name by name. Names in the original language are skipped, and so are names without words, such as `Track01` or `mp3`. A translated name changes only what the directory shows; files keep their real names.
 - **Lyrics** are counted track by track. **Choose tracks and source lyrics** in the row, with how many tracks are chosen, opens the **Lyrics** tab: a table of the local tracks against the lyrics languages. A green cell has lyrics in that language, and a red cell has none; a selected target shows a plus. A track without lyrics in any language says **No lyrics** and has nothing to translate from. Each track translates from its lyrics in the original language, then its fallback lyrics, then its first other language, and that cell is marked as the source; click another green cell in the row to translate from that file. **All missing**, the default, chooses every missing cell of the chosen languages. Choosing a cell, a source or a checkbox switches to **Custom**, which sends only the chosen cells and keeps them when the target languages change; **All missing** starts over. The checkbox in a target language's head chooses that language for every track that can create it, and the checkbox before a track chooses every target language that track can create; each clears them again once all are chosen. A remote lyrics file that matches a track by name counts as its fallback lyrics and is marked with a cloud; reading it requires administrator opt-in and remote fetch permission.
 
 A model whose service declares its translation directions, such as a Kikoto Helper model, translates only those. Titles, descriptions, tag names and display names translate from the work's original language, and each track's lyrics from the language its source file is assigned in. A cell the model cannot translate shows × and cannot be chosen, a track reads lyrics the model can translate when it has some, and the warning under the translation model names the chosen languages it translates into from no language at all. Fallback lyrics have no declared language, so they translate into any target the model declares, and the **Lyrics** tab says how many tracks read them. The server checks every item the same way and leaves out the ones the model cannot translate.
 
-Anything that is being translated counts as present, so it is never requested twice. **What is sent**, below the translation model, adds up, per language, the items, characters of text and lyrics tracks of the request, and says whether a finished item applies at once or waits for review. **Translate** queues one Translate with AI run for the work. Each item takes effect as soon as it finishes; the **Results** tab of the same dialog and the [Translation page](translation.md) follow the run.
+Anything that is being translated counts as present, so it is never requested twice. The bottom of the dialog adds up the characters of text and lyrics tracks of the request, and says whether a finished item applies at once or waits for review. **Translate** queues one Translate with AI run for the work. Each item takes effect as soon as it finishes; the **Results** tab of the same dialog and the [Translation page](translation.md) follow the run.
 
 ### Tracks without lyrics
 
@@ -92,7 +92,7 @@ editions to the library.
 
 Admin and super_admin can edit work metadata with `library:write`. Save sends only fields changed from the initial editor values; selecting a cover alone preserves automatic titles, circles, series, and voice credits. Clearing a field resets only its override.
 
-The editor groups fields into Title, Description, Cover, Tags, Credits, Age rating, and Links sections; a dot marks each section with unsaved changes, and the footer lists them. The footer also holds **Refresh metadata** and **More**, which opens **Fetch for edit** and [Translate with AI](#translate-with-ai). Every change stays a draft until Save, including Revert on a manual circle, series, voice actor list, or cover and a new or removed metadata link, so switching sections never loses an edit. Cancel asks before discarding drafts. Circle, series, and voice actors offer suggestions that link a known entry; their identifiers stay visible beneath the name and remain editable under Edit IDs. Covers are picked from a thumbnail grid of the work's local images. Ctrl+Enter saves.
+The editor groups fields into Title, Description, Cover, Tags, Credits, Age rating, and Links sections; a dot marks each section with unsaved changes, and the footer lists them. The footer also holds **Refresh metadata** and **More**, which opens **Fetch for edit** and [Translate with AI](#translate-with-ai). Every change stays a draft until Save, including Revert on a manual circle, series, voice actor list, or cover and a new or removed metadata link, so switching sections never loses an edit. Cancel asks before discarding drafts. Clicking outside or pressing Escape closes the editor only while nothing is typed or changed; otherwise the editor pulses and stays open. Circle, series, and voice actors offer suggestions that link a known entry; their identifiers stay visible beneath the name and remain editable under Edit IDs. Covers are picked from a thumbnail grid of the work's local images. Ctrl+Enter saves.
 
 The **Description** section lists Japanese, Simplified Chinese, Traditional Chinese, English, and Korean, each with a field that accepts several lines, then **Fallback**: the introduction every language without a description of its own shows in place of the provider introduction. Each field starts from the introduction its language currently shows. Saving changed text stores a manual description that survives metadata refreshes: a language's own description replaces the provider and LLM introductions in that language, and the fallback replaces them in every language without its own. A language with only a manual description gets its own choice in the language menu, with its usual title. Keeping or clearing an inherited introduction saves nothing. Clearing a manual description, or choosing its Revert, restores what that language inherits when you save. The field does not need **Fetch for edit**, so a work without provider metadata can still have an introduction.
 
@@ -106,7 +106,7 @@ The work's tags form a table below the Add tag field, one row per tag. **All lan
 
 New custom names remain drafts until Save creates or reuses the shared tag and attaches it to this work in one transaction. Cancel leaves no shared entry. A name matching any known language after trimming and ignoring case reuses that tag, so repeated clicks and duplicate names do not create duplicate concepts.
 
-Switching metadata language uses that version’s manual or dictionary tag names when available, then falls back to your preferred language. Every version shows the same tags, taken from the original edition, so switching renames tags without adding or dropping any. Additions, removals, final-target hiding, and merge mappings still apply. Snapshot-only tags stay visible until their own projection completes; removing every tag produces an intentionally empty display.
+Tag names follow your [preferred metadata language](settings.md#language-and-appearance), as they do on cards, whatever language the work or its title is in. Switching metadata language changes the title and introduction only: every version shows the same tags, taken from the original edition, under the same names. Additions, removals, final-target hiding, and merge mappings still apply. Snapshot-only tags stay visible until their own projection completes; removing every tag produces an intentionally empty display.
 
 A Japanese-only work shows its tags in a preferred language once the background **Learn tag names** workflow has learned those names; until then a tag falls back to its Japanese name. Its title stays Japanese.
 
@@ -153,11 +153,10 @@ An official bundle, such as a complete pack (`コンプリートパック`) or a
   Simplified Chinese, `TC` for Traditional Chinese, `KO`), and the metadata
   chip leaves out the original-language marker. The lists keep full language
   names.
-  Metadata defaults to your preferred metadata language for local works; for
-  remote-only works it defaults to the first of your languages the source
-  describes, then to the source's fallback language. A temporary switch
-  changes the displayed title and tag names without being persisted. The
-  Origin variant is always listed first while the configured default remains
+  Metadata defaults to your preferred metadata language. A temporary switch
+  changes the displayed title and introduction without being persisted. A
+  remote-only work has one title in every language, so it shows no metadata
+  chip. The Origin variant is always listed first while the configured default remains
   selected.
 - Treats directory editions as file availability, not metadata availability.
   In a persisted local context, the collapsed selector shows only editions with
@@ -243,9 +242,15 @@ An official bundle, such as a complete pack (`コンプリートパック`) or a
   the work details and leaves the title on one line, any metadata notice, and
   the actions. The choice is remembered on that device and holds for every
   work opened there.
-- Leads the Hero actions with one primary action. **Resume** continues the
-  work's saved playback; without it, **Play** plays the folder the Directory
-  opens on, from its first track, from the shown source.
+- Leads the Hero actions with one primary action, which follows the player.
+  While the player's current track belongs to the work, in any edition and from
+  any source, the action is **Pause** as it plays and **Resume** once it is
+  paused, also for a queue restored after a reload. Resume then continues in
+  place and leaves the queue as it is. When the player holds another work or
+  nothing, has played this one to its end, or holds a restored track without a
+  saved position, **Resume** continues the work's saved playback; without it,
+  **Play** plays the folder the Directory opens on, from its first track, from
+  the shown source.
   When nothing can play, the place of the action says why: no files are
   linked to the work, the disk holding them is not mounted, they cannot be
   loaded, or the source has no audio or video. Mark, your rating, and List
@@ -359,7 +364,8 @@ An official bundle, such as a complete pack (`コンプリートパック`) or a
   columns, like **Manage files**: the places lyrics can come from on the left, the
   lyrics files of the chosen place in the middle, and the managed lyrics as they
   will be on the right. When the work has several local folders, the right
-  column chooses the one to edit.
+  column chooses the one to edit; with a single folder, it shows once the
+  folder has managed lyrics or the edit adds some.
 - The places are **Managed lyrics**, where clearing a file deletes it; **Other
   lyrics in this folder**, whose selected files are copied into a lyrics folder
   and stay in their own place, or move there when **The work's own files** is
@@ -404,23 +410,28 @@ An official bundle, such as a complete pack (`コンプリートパック`) or a
   for users who may check sources, asks every remote source that answers
   again about each edition of the work and refreshes the list. Anyone else,
   and **Manage cache** on a tracked source, gets a list of the source's files
-  to select and delete. Demo opens the workspace too: files can be arranged
+  to select and delete. While **This folder** is the only place, the
+  workspace shows no other places, and **Check sources** is with
+  **Refresh**. Demo opens the workspace too: files can be arranged
   and the final folder shows a sample preview, but **Check sources** and
   **Apply changes** change nothing.
-- On a phone and a narrow window the workspace has four views: **Sources**,
-  **Select** with the files of the chosen place, **Final folder** with the
-  folder as it will be, and **To delete**, and a fifth, **Identical**, once
-  **Find identical files** finds some. In **Select**, a selected file of
-  **This folder** is kept and a cleared one is deleted when the edit is
-  applied; **Keep all** and **Delete all** do this for every file. A selected
-  file anywhere else is added. **Final folder** marks each file as kept,
-  moved, copied, downloaded, replaced, or already there; a file just selected
-  shows as checking until the preview includes it.
-- From about 1280 pixels of width, the workspace has three fixed columns:
-  the other places on the left, **This folder** in the middle, and **To be
-  deleted** on the right. **This folder** always shows the folder as it will
-  be and marks only the files the edit changes, leaving a file it keeps as it
-  is unmarked. The left column starts with one prompt for the work's other local
+- On a phone and a narrow window the workspace has two views: **Select** with
+  the files of the chosen place and **Final folder** with the folder as it will
+  be. **Sources** joins them when the work has other places, **To delete** once
+  the edit deletes something, and **Identical** once **Find identical files**
+  finds some. In **Select**, a selected file of **This folder** is kept and a
+  cleared one is deleted when the edit is applied. A selected file anywhere
+  else is added. **Final folder** marks each file the edit moves, copies,
+  downloads, replaces, or removes, and one that is already there; a file just
+  selected shows as checking until the preview includes it. The **More folder
+  actions** menu beside the title holds **Find identical files**, **Refresh**,
+  **Check sources**, and **Delete folder**.
+- From about 1280 pixels of width, the workspace shows its places side by
+  side: **This folder**, the other places on its left when the work has any,
+  and **To be deleted** on its right once the edit deletes something. **This
+  folder** always shows the folder as it will be and marks only the files the
+  edit changes, leaving a file it keeps as it is unmarked. The left column starts
+  with one prompt for the work's other local
   folders and one for all its remote editions, whichever sources offer them,
   each with how many there are; the local folders' prompt names each folder
   with **Copy** or **Merge**. Opening one shows the files of one folder or
@@ -457,13 +468,15 @@ An official bundle, such as a complete pack (`コンプリートパック`) or a
   takes an item back out of the edit. It is the edit before it is applied, not
   a place deleted files go to: nothing is deleted until you apply the edit,
   and what it deletes cannot be restored.
-- **Quick select** in **Select**, shown open in the wide **This folder** column,
-  keeps or deletes the files of **This folder** by format.
-- **Find identical files**, in the head of **This folder**, compares the local
+- **Quick select** in **Select** keeps or deletes the files of **This folder**
+  by format, or every file with **Keep all** and **Delete all**. The wide
+  **This folder** column shows the formats without opening it.
+- **Find identical files**, in the head of the wide **This folder** column or
+  the **More folder actions** menu, compares the local
   files of every edition and folder of the work by content, so a translated
-  edition's renamed audio is recognized as the original's. Before it starts
-  it says what it does: large files take longer, **Stop** ends the
-  comparison, and it only marks files. When it finishes, a line says how many
+  edition's renamed audio is recognized as the original's. Large files take
+  longer, **Stop** ends the comparison, and it only marks files. When it
+  finishes, a line says how many
   files of **This folder** have an identical copy and how much the suggested
   deletions free, or that none has. Each such file is marked with how many
   copies there are and whether another copy is in another folder (**Also
@@ -495,7 +508,7 @@ An official bundle, such as a complete pack (`コンプリートパック`) or a
   afterwards. The folder is arranged only in **Manage lyrics**, so a dragged
   selection that holds it is not dropped. When **This folder** has other
   lyrics files (`.lrc`, `.vtt`, `.srt`, `.ass`, `.ssa`, or `.txt`), a note
-  counts them, and **Open in Manage lyrics** opens **Lyrics files** on
+  counts them, and its **Manage lyrics** opens **Lyrics files** on
   **Other lyrics in this folder**, where they become lyrics of a language.
 - Another local folder has **Copy** and **Merge** where its mark would be,
   chosen for each folder and starting on **Copy**. **Copy** takes the files
@@ -515,11 +528,12 @@ An official bundle, such as a complete pack (`コンプリートパック`) or a
   link already at that name is never replaced, so only the other choices are
   offered. A file where a folder of the incoming path belongs leaves only
   keeping that file or renaming the incoming file to another path.
-- **Apply changes** asks for both deletion confirmations when files are
-  removed. With a merged folder it first compares every file of the merged
-  folders by content with the folder as it will be, lists each file that has
-  no identical copy there and is lost when its folder is deleted, and asks
-  again before deleting; files downloaded from a remote source are not
+- **Apply changes** lists the files it deletes when files are removed, and
+  deletes them once you select **I understand this cannot be undone** and then
+  **Delete files**. With a merged folder it first compares every file of the
+  merged folders by content with the folder as it will be and lists each file
+  that has no identical copy there and is lost when its folder is deleted; the
+  same checkbox accepts that. Files downloaded from a remote source are not
   compared. Metadata that a NAS or the system keeps beside files, such as
   `@eaDir` folders and `Thumbs.db`, is not compared and goes with the merged
   folder. When a merged folder or this folder changes after the comparison,
@@ -533,21 +547,24 @@ An official bundle, such as a complete pack (`コンプリートパック`) or a
   that you retry continues where it stopped. A merged folder of a work that a
   Fetch is still filling is not merged. The directory reloads when it
   finishes.
-- **Refresh**, above the workspace or, in the wide workspace, in the head of
-  **This folder**, reads **This folder** from disk again for
+- **Refresh**, in the head of the wide **This folder** column or the **More
+  folder actions** menu, reads **This folder** from disk again for
   files added, changed, or removed outside Kikoto, and the workspace then
   lists what the folder holds. The work's other folders keep what is indexed.
   It waits until the edit has no changes, and nothing in the workspace can be
   changed while it runs. A folder deeper than the
   [scan depth](settings.md#library) is not refreshed until the scan depth
   reaches it.
-- **Delete folder and forget work**, above the workspace or, in the wide
-  workspace, below **To be deleted**, deletes the whole
-  folder and every copy of its files, then forgets the work if no source
-  remains. It is kept apart from the edit's file changes, asks for both
-  confirmations, and is offered to users who may forget works while the work
-  has a single local folder. A folder on an offline storage pool shows a
-  notice instead of its files until its disk is mounted.
+- **Delete folder**, in the **More folder actions** menu, deletes the whole
+  folder, apart from the edit's file changes. **Keep the work's metadata**, the
+  default, deletes only the files: the work stays in the library with its
+  metadata, playback history, Quick mark, and Lists, and has its files again
+  once a scan or a Fetch brings them back. **Forget the work's metadata** also
+  deletes the cached copies of its files, then forgets the work if no source
+  remains; it is offered to users who may forget works while the work has a
+  single local folder. Changing the choice clears **I understand this cannot be undone**. A
+  folder on an offline storage pool shows a notice instead of its files until
+  its disk is mounted, and cannot be deleted until then.
 - A work whose code a scan finds in several local folders keeps all of them.
   The directory then shows one folder per copy, **Manage files** lists one
   folder at a time with a **Folder** choice, in the head of **This folder** in
@@ -563,8 +580,10 @@ An official bundle, such as a complete pack (`コンプリートパック`) or a
   metric.
 - Opens image and text previews in a file viewer that steps through the
   folder's files of the same kind with header controls, arrow keys, swipes on
-  phones, or an image filmstrip. Images sit on a dark stage that fits the window and report their
-  dimensions. A click shows actual size around the clicked point and a second
+  phones, or an image filmstrip. Images sit on a dark stage that fits the window. A local or cached
+  image larger than the screen preview opens as that preview, and the first zoom brings in the full image around the same
+  point; the viewer reports an image's dimensions once the full image shows, which for a smaller
+  image is at once. A click shows actual size around the clicked point and a second
   click fits again; the mouse wheel, a trackpad or two-finger pinch, and the
   `+`, `-`, and `0` keys zoom to any size up to eight times actual size around
   the pointer or fingers, and dragging pans. Text
@@ -574,19 +593,31 @@ An official bundle, such as a complete pack (`コンプリートパック`) or a
   Copy for text and Set cover for local images, which takes a second click to confirm and resets after a few seconds
   or on another image. It fills the screen on phones and opens above the
   floating desktop player.
-- Opens a video in a full-screen player laid out like the
-  [Record player](record-library.md#watching-videos-and-photos). Its header
-  shows the file name and its place among the folder's videos, the
-  **Audio track** menu when the video has several tracks, previous and next
-  buttons that step through the folder's videos, and on a computer a keyboard
-  button that lists the shortcuts. The video starts playing when it opens, on
-  a phone it switches to fullscreen as it starts, and Back or Esc closes the
-  player. It has these on-screen controls:
-  - Back, play or pause, and forward sit in the middle of the picture, and the
-    seek bar with the buffered part, the time, Subtitles, Playback speed (0.5×
-    to 2×), Mute, and Full screen run along the bottom. Picture in picture and
-    AirPlay join them where the browser offers them and the player is wide
-    enough. Back and forward use the seek steps from Settings.
+- Opens a video in a full-screen player, laid out like the
+  [Record player](record-library.md#watching-videos-and-photos). The video
+  starts playing when it opens, enters fullscreen only from its **Full
+  screen** control, and stays in fullscreen from one video to the next. Back
+  or Esc closes the player.
+  - On a phone held upright, the picture stands at the top in its own shape.
+    Below it are the video's name, its folder and size, **Play as audio**, the
+    audio track when the video has several, and **Videos in this folder**,
+    where selecting a video plays it.
+  - On a computer, on a phone held sideways, and in fullscreen, the picture
+    takes the whole player. The name, the video's place among the folder's
+    videos, **Play as audio**, and a button for **Videos in this folder** lie
+    over its top and fade with the controls. On a computer, a keyboard button
+    beside them lists the shortcuts.
+  - **Play as audio** closes the player and continues the sound in the global
+    audio player from the same moment, with the folder's tracks queued in
+    order.
+  - Previous video, back, play or pause, forward, and next video sit in the
+    middle of the picture, and the seek bar with the buffered part, the time,
+    Subtitles, **Settings**, Mute, and Full screen run along the bottom.
+    Picture in picture and AirPlay join them where the browser offers them and
+    the player is wide enough. Back and forward use the seek steps from the
+    app's Settings.
+  - The player's **Settings** hold the audio track, the playback speed (0.5×
+    to 2×), and the playback mode, each with its present value.
   - On a touch screen, a tap shows or hides the controls, and a double tap on
     the left or right third of the picture goes back or forward by the same
     steps; each further quick tap adds another step. With a mouse, a click
@@ -596,6 +627,16 @@ An official bundle, such as a complete pack (`コンプリートパック`) or a
     or a control has keyboard focus.
   - Full screen keeps these controls and menus. iPhone and iPad open the
     system player instead, with its own controls.
+  - For a local or cached video, **Playback mode** chooses between **Auto**,
+    which names whether the file itself, a copy of its video stream, or a
+    conversion plays; **Compatible**, which plays the server's conversion; and
+    **Direct**, which plays the file itself. Use Compatible when a video plays without sound, shows a broken
+    picture, or stutters, and Direct when the browser plays the file but the
+    server converts it. Switching keeps the position and whether the video
+    was paused, and the choice lasts until the player moves to another video
+    or closes. A mode that would play what Auto already plays cannot be
+    chosen. When the browser fails to play a video in Auto, the player
+    switches to Compatible, notes that briefly, and the menu says so.
   - WebVTT, SRT, ASS, and SSA files beside the video with the same name, such
     as `clip.vtt` or `clip.mp4.ass` for `clip.mp4`, load as subtitles. SRT
     keeps italic, bold, and underline and shows other text as written. ASS and
@@ -612,14 +653,17 @@ An official bundle, such as a complete pack (`コンプリートパック`) or a
     one or turns them off, marks an embedded subtitle that is still loading,
     and loads one again when it is chosen after a failed load. Subtitles move
     up above the bottom controls while those show.
-  - When a local or cached video stopped part way through, opening it again
-    asks whether to continue from that time or start over. The browser keeps the position per file and account
-    on this device, from 10 seconds in until the last 15 seconds or the last 5
-    percent of the video, whichever is longer.
+  - When a local or cached video stopped part way through, it continues from
+    that time when you open it again. A line at the bottom of the player says
+    so for a few seconds, with **Start over** beside it. The browser keeps the
+    position per file and account on this device, from 10 seconds in until the
+    last 15 seconds or the last 5 percent of the video, whichever is longer.
   - In the player, Space or K plays and pauses, J and L go back
     and forward 10 seconds, the left and right arrows go back and forward 5
     seconds, F switches fullscreen, M mutes, and Shift+, and Shift+. lower and
-    raise the speed between 0.5× and 2×.
+    raise the speed between 0.5× and 2×. A control in the player keeps the
+    keys it uses only when it was reached with Tab, as in the
+    [audio player](playback.md#current-behavior).
   - On a phone or tablet, a video wider than it is tall turns the screen to
     landscape while it is fullscreen, where the browser or app lets a page
     lock the screen, and the screen turns back when fullscreen ends. The
@@ -634,9 +678,10 @@ An official bundle, such as a complete pack (`コンプリートパック`) or a
 
 ## Actions
 
-- Lead with one primary action: Resume with a positive unfinished work
-  cursor, otherwise Play for the folder the Directory opens on. Direct file
-  activation starts from the beginning.
+- Lead with one primary action: Pause or Resume in place while the player
+  holds the work, otherwise Resume with a positive unfinished work cursor, or
+  Play for the folder the Directory opens on. Direct file activation starts
+  from the beginning.
 - Update quick listening status.
 - Manage favorite-list membership. While the work is in no list, the List
   button shows a list icon with a plus. Otherwise it
@@ -668,7 +713,8 @@ An official bundle, such as a complete pack (`コンプリートパック`) or a
   that would land on one the Fetch publishes is a conflict to resolve first.
   While a storage pool it reads or writes is offline, it waits and starts
   once the pool is back. If it cannot be queued at all, the Fetch's run in
-  its run says why, and the folder keeps only the Fetch's files.
+  [Workflows](workflows.md) says why, and the folder keeps only the Fetch's
+  files.
   When the destination folder needs review, **Review in the standard Fetch**
   opens the Fetch dialog. Anyone else gets the Fetch dialog.
 - Open source-specific Track, Fork, Fetch, Origin, and cache commands from

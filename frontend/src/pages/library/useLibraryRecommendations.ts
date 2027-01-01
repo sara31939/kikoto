@@ -1,8 +1,8 @@
 import { useCallback, useMemo, useRef, useState } from "react";
-import { useTranslation } from "react-i18next";
 
 import { useAuth } from "@/auth/AuthProvider";
 import { api, type RecommendationBreakdown, type RecommendationEventInput, type Work } from "@/lib/api";
+import { deviceKey, localStore } from "@/lib/clientStorage";
 import { readOrCreateRecommendationSession, RECOMMENDATION_ALGORITHM_VERSION } from "@/lib/recommendationSession";
 
 import { loadRecommendationExplanation } from "./recommendationExplanation";
@@ -14,10 +14,10 @@ export type RecommendationExplanationState = {
   work: Work;
   breakdown: RecommendationBreakdown | null;
   loading: boolean;
-  error: string;
+  error: unknown;
 };
 
-const recommendBadgesStorageKey = "kikoto:recommend-badges";
+const recommendBadgesStorageKey = deviceKey("kikoto:recommend-badges");
 
 /**
  * Recommendation interaction of the Library: the client session, the score
@@ -26,14 +26,11 @@ const recommendBadgesStorageKey = "kikoto:recommend-badges";
  */
 export function useLibraryRecommendations(storageScope: string) {
   const auth = useAuth();
-  const { t } = useTranslation();
   const session = useMemo(
     () => readOrCreateRecommendationSession(storageScope, RECOMMENDATION_ALGORITHM_VERSION),
     [storageScope],
   );
-  const [badgesEnabled, setBadgesEnabled] = useState(
-    () => window.localStorage.getItem(recommendBadgesStorageKey) === "true",
-  );
+  const [badgesEnabled, setBadgesEnabled] = useState(() => localStore.read(recommendBadgesStorageKey) === "true");
   const [explanation, setExplanation] = useState<RecommendationExplanationState | null>(null);
   const listContextRef = useRef<RecommendationListContext | null>(null);
 
@@ -83,14 +80,14 @@ export function useLibraryRecommendations(storageScope: string) {
   const toggleBadges = () => {
     setBadgesEnabled((current) => {
       const next = !current;
-      window.localStorage.setItem(recommendBadgesStorageKey, String(next));
+      localStore.write(recommendBadgesStorageKey, String(next));
       return next;
     });
   };
 
   /** `browseSeed` explains a work of a list that carries no recommendation context. */
   const openExplanation = (work: Work, browseSeed: number) => {
-    setExplanation({ work, breakdown: null, loading: true, error: "" });
+    setExplanation({ work, breakdown: null, loading: true, error: null });
     void loadRecommendationExplanation({
       workID: work.id,
       sessionID: session.id,
@@ -99,19 +96,11 @@ export function useLibraryRecommendations(storageScope: string) {
     })
       .then((breakdown) => {
         setExplanation((current) =>
-          current?.work.id === work.id ? { ...current, breakdown, loading: false, error: "" } : current,
+          current?.work.id === work.id ? { ...current, breakdown, loading: false, error: null } : current,
         );
       })
       .catch((error) => {
-        setExplanation((current) =>
-          current?.work.id === work.id
-            ? {
-                ...current,
-                loading: false,
-                error: error instanceof Error ? error.message : t("errors.unavailable"),
-              }
-            : current,
-        );
+        setExplanation((current) => (current?.work.id === work.id ? { ...current, loading: false, error } : current));
       });
   };
 

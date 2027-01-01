@@ -3,6 +3,7 @@ import { AlignLeft, Languages, ListTree, Loader2, Search } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { DemoPreviewNotice } from "@/components/DemoReadOnlyNotice";
+import { FailureNotice } from "@/components/failure/FailureNotice";
 import { Button } from "@/components/ui/button";
 import { CoverageBar } from "@/components/ui/coverage-bar";
 import { Dialog, DialogBody, DialogFooter, DialogHeader } from "@/components/ui/dialog";
@@ -38,6 +39,7 @@ import { useLocale } from "@/i18n/LocaleProvider";
 import { api, type FileDisplayNames } from "@/lib/api";
 import { FILE_DISPLAY_NAMES_CHANGED_EVENT } from "@/lib/appEvents";
 import { startLoad } from "@/lib/effectScope";
+import { isEnterKey } from "@/lib/keyboard";
 import { metadataTagNameLanguages } from "@/lib/metadataTagModel";
 import { interfaceLyricsLanguage } from "@/lib/translationTargets";
 import { cn } from "@/lib/tailwindClassNames";
@@ -66,7 +68,7 @@ export function FileDisplayNamesDialog({
   const { resolvedLocale } = useLocale();
   const toast = useToast();
   const [entries, setEntries] = useState<FileDisplayNames | null>(null);
-  const [loadFailed, setLoadFailed] = useState(false);
+  const [loadError, setLoadError] = useState<unknown>(null);
   const [loadAttempt, setLoadAttempt] = useState(0);
   const [language, setLanguage] = useState(() => interfaceLyricsLanguage(i18n.resolvedLanguage));
   const languageChosen = useRef(false);
@@ -82,10 +84,10 @@ export function FileDisplayNamesDialog({
   const wide = useMediaQuery(panelQuery);
 
   useEffect(() => {
-    setLoadFailed(false);
+    setLoadError(null);
     return startLoad((signal) => api.getWorkFileDisplayNames(workId, signal), {
       onSuccess: setEntries,
-      onError: () => setLoadFailed(true),
+      onError: setLoadError,
     });
   }, [workId, loadAttempt]);
 
@@ -193,7 +195,7 @@ export function FileDisplayNamesDialog({
 
   // Enter steps to the next name and Shift+Enter back, outside an IME composition.
   const stepField = (event: KeyboardEvent<HTMLInputElement>) => {
-    if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
+    if (!isEnterKey(event)) return;
     event.preventDefault();
     const fields = Array.from(
       listRef.current?.querySelectorAll<HTMLInputElement>(`[${displayNameFieldAttribute}]`) ?? [],
@@ -342,7 +344,7 @@ export function FileDisplayNamesDialog({
         </div>
       )}
       {rows.length > 0 && (
-        <div className="shrink-0 space-y-2.5 border-b bg-muted/20 px-4 py-3 sm:px-5">
+        <div className="shrink-0 border-b bg-muted/20 px-4 py-3 sm:px-5">
           <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
             <LanguageCountTabs
               label={t("fileDisplayNames.language")}
@@ -354,6 +356,12 @@ export function FileDisplayNamesDialog({
               countTitle={(count) => t("fileDisplayNames.coverage", { count, total: rows.length })}
               onSelect={chooseLanguage}
             />
+            <p className="flex shrink-0 items-center gap-2 text-xs text-muted-foreground">
+              <CoverageBar count={named} total={rows.length} className="w-24" />
+              <span className="tabular-nums">
+                {t("fileDisplayNames.coverage", { count: named, total: rows.length })}
+              </span>
+            </p>
             <div className="flex min-w-0 flex-1 basis-64 items-center justify-end gap-1.5">
               {view === "list" && (
                 <label className="relative min-w-0 flex-1 sm:max-w-64">
@@ -388,38 +396,24 @@ export function FileDisplayNamesDialog({
               </div>
             </div>
           </div>
-          <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
-            <p className="min-w-0 flex-1 basis-80 text-xs text-muted-foreground">
-              {view === "text"
-                ? t("fileDisplayNames.textHint", { language: languageLabel })
-                : t("fileDisplayNames.languageHint", { language: languageLabel })}
-            </p>
-            <p className="flex shrink-0 items-center gap-2 text-xs text-muted-foreground">
-              <CoverageBar count={named} total={rows.length} className="w-24" />
-              <span className="tabular-nums">
-                {t("fileDisplayNames.coverage", { count: named, total: rows.length })}
-              </span>
-            </p>
-          </div>
         </div>
       )}
       {rows.length === 0 ? (
         <DialogBody>
-          {!entries && !loadFailed && (
+          {!entries && loadError === null && (
             <div className="flex items-center gap-2 py-6 text-sm text-muted-foreground">
               <Loader2 className="h-4 w-4 animate-spin" />
               {t("fileDisplayNames.loading")}
             </div>
           )}
-          {loadFailed && (
-            <div className="flex flex-wrap items-center gap-3 py-6 text-sm text-muted-foreground">
-              {t("fileDisplayNames.loadFailed")}
-              <Button variant="outline" size="sm" onClick={() => setLoadAttempt((attempt) => attempt + 1)}>
-                {t("fileDisplayNames.retry")}
-              </Button>
-            </div>
+          {loadError !== null && (
+            <FailureNotice
+              title={t("fileDisplayNames.loadFailed")}
+              error={loadError}
+              onRetry={() => setLoadAttempt((attempt) => attempt + 1)}
+            />
           )}
-          {entries && !loadFailed && (
+          {entries && loadError === null && (
             <p className="py-6 text-sm text-muted-foreground">{t("fileDisplayNames.noLocalFiles")}</p>
           )}
         </DialogBody>

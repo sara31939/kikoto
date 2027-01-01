@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -49,6 +50,7 @@ func (s *Server) getAppUpdate(w http.ResponseWriter, r *http.Request) {
 
 	result, err := s.fetchAppUpdate(context.WithoutCancel(r.Context()))
 	if err != nil {
+		logRequestFailure(w, slog.LevelWarn, "update check failed", http.StatusServiceUnavailable, err)
 		writeAPIError(w, http.StatusServiceUnavailable, "app_update_unavailable", "Update check unavailable", true)
 		return
 	}
@@ -59,8 +61,11 @@ func (s *Server) getAppUpdate(w http.ResponseWriter, r *http.Request) {
 // newAppUpdateClient builds a client limited to the releases endpoint that
 // never follows redirects and uses the other-traffic proxy route.
 func (s *Server) newAppUpdateClient(ctx context.Context) (*http.Client, error) {
-	policyFor := func(proxy *url.URL) (*outbound.Policy, error) {
-		return outbound.NewPolicy([]outbound.Destination{{URL: s.appUpdateEndpoints.releasesAPIURL}}, outbound.Options{Proxy: proxy})
+	policyFor := s.appUpdateEndpoints.policyFor
+	if policyFor == nil {
+		policyFor = func(proxy *url.URL) (*outbound.Policy, error) {
+			return outbound.NewPolicy([]outbound.Destination{{URL: s.appUpdateEndpoints.releasesAPIURL}}, outbound.Options{Proxy: proxy})
+		}
 	}
 	policy, err := policyFor(nil)
 	if err != nil {
@@ -100,7 +105,7 @@ func (s *Server) fetchAppUpdate(ctx context.Context) (appUpdateResponse, error) 
 	if err != nil {
 		return appUpdateResponse{}, err
 	}
-	defer response.Body.Close()
+	defer func() { _ = response.Body.Close() }()
 	if response.StatusCode != http.StatusOK {
 		return appUpdateResponse{}, fmt.Errorf("github returned status %d", response.StatusCode)
 	}

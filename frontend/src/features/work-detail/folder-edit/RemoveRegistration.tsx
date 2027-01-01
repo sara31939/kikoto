@@ -1,4 +1,3 @@
-import { ListMinus } from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 
@@ -7,15 +6,13 @@ import { Dialog, DialogBody, DialogFooter, DialogHeader } from "@/components/ui/
 import { useToast } from "@/components/ui/toast";
 import { api, type RegistrationTarget, type RegistrationReview } from "@/lib/api";
 
-export function RemoveRegistration({
-  target,
-  disabled,
-  onRemoved,
-}: {
+export type RegistrationAction = {
   target: RegistrationTarget;
   disabled: boolean;
   onRemoved: (ids: number[]) => void;
-}) {
+};
+
+export function useRegistrationRemoval(action: RegistrationAction | undefined, disabled: boolean) {
   const { t } = useTranslation();
   const toast = useToast();
   const [review, setReview] = useState<RegistrationReview | null>(null);
@@ -24,9 +21,10 @@ export function RemoveRegistration({
     if (!busy) setReview(null);
   };
   const preview = async () => {
+    if (!action || disabled || action.disabled || busy) return;
     setBusy(true);
     try {
-      setReview(await api.previewRegistrationRemoval(target));
+      setReview(await api.previewRegistrationRemoval(action.target));
     } catch {
       toast.error(t("fileWorkspace.registrationBlocked"));
     } finally {
@@ -34,12 +32,12 @@ export function RemoveRegistration({
     }
   };
   const remove = async () => {
-    if (!review || busy || disabled) return;
+    if (!action || !review || busy || disabled || action.disabled || action.target.folderId !== review.folderId) return;
     setBusy(true);
     try {
       const result = await api.removeRegistration(review);
       toast.success(t("fileWorkspace.registrationRemoved"));
-      onRemoved(result.deletedWorkIds);
+      action.onRemoved(result.deletedWorkIds);
     } catch {
       toast.error(t("fileWorkspace.registrationBlocked"));
     } finally {
@@ -47,33 +45,29 @@ export function RemoveRegistration({
       setReview(null);
     }
   };
-  return (
-    <>
-      <Button size="sm" variant="outline" disabled={disabled || busy} onClick={() => void preview()}>
-        <ListMinus className="h-4 w-4" />
-        {t("fileWorkspace.removeRegistration")}
-      </Button>
-      {review && (
-        <Dialog onClose={close} dismissible={!busy}>
-          <DialogHeader title={t("fileWorkspace.removeRegistration")} onClose={close} closeLabel={t("content.close")} />
-          <DialogBody className="space-y-3 text-sm">
-            <p className="font-medium">{t("fileWorkspace.keepMedia")}</p>
-            <div className="break-all rounded-md border bg-muted px-3 py-2">
-              <p>{review.root}</p>
-              <p>{review.codes.join(", ")}</p>
-            </div>
-            <p>{t("fileWorkspace.registrationWarning")}</p>
-          </DialogBody>
-          <DialogFooter>
-            <Button variant="outline" disabled={busy} onClick={close}>
-              {t("content.cancel")}
-            </Button>
-            <Button variant="destructive" disabled={busy || disabled} onClick={() => void remove()}>
-              {t("fileWorkspace.removeRegistration")}
-            </Button>
-          </DialogFooter>
-        </Dialog>
-      )}
-    </>
-  );
+  return {
+    busy,
+    preview,
+    dialog: review && action?.target.folderId === review.folderId && (
+      <Dialog onClose={close} dismissible={!busy}>
+        <DialogHeader title={t("fileWorkspace.removeRegistration")} onClose={close} closeLabel={t("content.close")} />
+        <DialogBody className="space-y-3 text-sm">
+          <p className="font-medium">{t("fileWorkspace.keepMedia")}</p>
+          <div className="break-all rounded-md border bg-muted px-3 py-2">
+            <p>{review.root}</p>
+            <p>{review.codes.join(", ")}</p>
+          </div>
+          <p>{t("fileWorkspace.registrationWarning")}</p>
+        </DialogBody>
+        <DialogFooter>
+          <Button variant="outline" disabled={busy} onClick={close}>
+            {t("content.cancel")}
+          </Button>
+          <Button variant="destructive" disabled={busy || disabled} onClick={() => void remove()}>
+            {t("fileWorkspace.removeRegistration")}
+          </Button>
+        </DialogFooter>
+      </Dialog>
+    ),
+  };
 }

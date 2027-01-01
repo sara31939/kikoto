@@ -58,7 +58,7 @@ func (s *Server) enqueueRecordScan(ctx context.Context, actorUserID int64, trigg
 		ORDER BY run.id DESC LIMIT 1
 	`, recordScanWorkflowCode).Scan(&result.RunID, &result.Status, &result.JobID)
 	if err == nil {
-		return result, tx.Commit()
+		return result, commitJoinedRun(ctx, tx, result.RunID)
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
 		return recordScanQueuedResult{}, err
@@ -89,7 +89,7 @@ func (s *Server) enqueueRecordScan(ctx context.Context, actorUserID int64, trigg
 	}
 	jobID, err := workflow.InsertJob(ctx, tx, runID, workflow.JobSpec{
 		NodeRunID: nodeID, WorkerType: recordScanWorkerType, Status: "queued",
-		Priority: workflowJobPriorityForTrigger(trigger.Type), ResourceKey: "record:scan", Payload: payload,
+		Priority: workflow.JobPriorityForTrigger(trigger.Type), ResourceKey: "record:scan", Payload: payload,
 		Checkpoint: map[string]any{}, Recoverable: false, MaxRetries: 2, ProgressTotal: 1,
 	})
 	if err != nil {
@@ -98,7 +98,7 @@ func (s *Server) enqueueRecordScan(ctx context.Context, actorUserID int64, trigg
 	if _, err := tx.ExecContext(ctx, `UPDATE record_root SET last_scan_run_id=?, updated_at=CURRENT_TIMESTAMP WHERE id=1`, runID); err != nil {
 		return recordScanQueuedResult{}, err
 	}
-	if err := tx.Commit(); err != nil {
+	if err := s.workflowStore.CommitQueuedJob(tx); err != nil {
 		return recordScanQueuedResult{}, err
 	}
 	return recordScanQueuedResult{RunID: runID, JobID: jobID, Status: "queued"}, nil
@@ -110,7 +110,7 @@ const recordScanProgressEvery = time.Second
 func (s *Server) executeRecordScanJob(ctx context.Context, job workflowJobRecord) error {
 	var payload recordScanPayload
 	if err := decodeWorkflowJobPayload(job.PayloadJSON, &payload); err != nil {
-		s.failJobOrLog(ctx, job, err.Error())
+		s.failJobOrLog(ctx, job, err)
 		return err
 	}
 	var lastProgress time.Time
@@ -127,7 +127,7 @@ func (s *Server) executeRecordScanJob(ctx context.Context, job workflowJobRecord
 		if shutdownInterrupted(ctx) {
 			return err
 		}
-		s.failJobOrLog(context.WithoutCancel(ctx), job, "record library scan failed")
+		s.failJobAsOrLog(context.WithoutCancel(ctx), job, err, "record library scan failed")
 		return err
 	}
 	return s.finishRecordScanJob(context.WithoutCancel(ctx), job, payload, result)
@@ -158,28 +158,11 @@ func (s *Server) runRecordScan(ctx context.Context, progress record.ScanProgress
 // run started by hand or on an interval, or by the media details After
 // trigger when files are left pending on an online root.
 func (s *Server) finishRecordScanJob(ctx context.Context, job workflowJobRecord, _ recordScanPayload, result record.ScanResult) error {
-	output := mustJSON(result)
-	tx, err := beginTxWithDatabaseBusyRetry(ctx, s.db)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
-	for _, step := range []struct {
-		query string
-		args  []any
-	}{
-		{"UPDATE workflow_node_run SET status='succeeded', output_json=?, finished_at=CURRENT_TIMESTAMP WHERE id=? AND status IN ('queued','running')", []any{output, job.NodeRunID}},
-		{"UPDATE workflow_job SET status='succeeded', progress_current=?, progress_total=?, locked_by='', locked_at=NULL, heartbeat_at=NULL, updated_at=CURRENT_TIMESTAMP WHERE id=? AND status='running'", []any{result.Assets, result.Assets, job.ID}},
-		{"UPDATE workflow_run SET status='succeeded', summary_json=?, finished_at=CURRENT_TIMESTAMP WHERE id=? AND status IN ('queued','running')", []any{output, job.RunID}},
-	} {
-		if _, err := tx.ExecContext(ctx, step.query, step.args...); err != nil {
-			return err
-		}
-	}
-	if err := updateTriggerForQueuedSystemRun(ctx, tx, job.RunID, "succeeded", nil); err != nil {
-		return err
-	}
-	if err := tx.Commit(); err != nil {
+	settled, err := s.finishClaimedJob(ctx, job, workflow.JobResult{
+		Status: "succeeded", Nodes: []workflow.NodeResult{{NodeRunID: job.NodeRunID, Output: result}},
+		Progress: &workflow.JobProgress{Current: result.Assets, Total: result.Assets}, Summary: result,
+	}, nil)
+	if err != nil || !settled {
 		return err
 	}
 	s.dispatchRecordScanAfterTriggers(ctx, job.RunID, result.PendingProbes)

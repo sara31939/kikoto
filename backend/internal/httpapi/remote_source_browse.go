@@ -7,10 +7,8 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"sort"
 	"strings"
 
-	"github.com/yexca/kikoto/backend/internal/agerating"
 	"github.com/yexca/kikoto/backend/internal/dlsite"
 	"github.com/yexca/kikoto/backend/internal/kikoeru"
 	"github.com/yexca/kikoto/backend/internal/personal"
@@ -28,6 +26,12 @@ type remoteWorksResponse struct {
 	Direction                 string              `json:"direction"`
 	SortApplied               bool                `json:"sortApplied"`
 	RecommendationUnavailable bool                `json:"recommendationUnavailable,omitempty"`
+	// Index is the index summary of a source without a catalog, whose works
+	// are the folders its index holds.
+	Index *openListSourceIndex `json:"index,omitempty"`
+	// CardMetadata reports the card fill of a page of a source without a
+	// catalog, for the cards nothing describes yet.
+	CardMetadata *cardMetadataState `json:"cardMetadata,omitempty"`
 }
 
 type remoteWorksError struct {
@@ -40,7 +44,12 @@ type remoteWorksError struct {
 const (
 	remoteSourceDisabledMessage    = "Remote source is disabled. Enable it in source settings before browsing."
 	remoteSourceUnavailableMessage = "Remote source service is unavailable. Check the configured endpoint and try again."
+	remoteSearchTooBroadMessage    = "This search has to check too many of the source's works. Add a title word or a code to narrow it."
 )
+
+// errRemoteSearchTooBroad is a search whose filter would read more of the
+// source's works than a page may. The source answered; the search is at fault.
+var errRemoteSearchTooBroad = errors.New("remote filtered query is too broad")
 
 type remoteWorkSummary struct {
 	RemoteID        string            `json:"remoteId"`
@@ -112,13 +121,13 @@ func (s *Server) listRemoteSourceWorks(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	if !isKikoeruSourceType(source.SourceType) {
+	if !isRemoteSourceType(source.SourceType) {
 		writeAPIError(w, http.StatusBadRequest, "invalid_request", "source is not a supported kikoeru source", false)
 		return
 	}
 	diagnosticURL := remoteSourceDiagnosticURL(r.Context(), source.Endpoint)
 	if !source.Enabled {
-		s.writeRemoteWorksDisabled(w, id, r, diagnosticURL)
+		s.writeRemoteWorksDisabled(w, source, r, diagnosticURL)
 		return
 	}
 	request := newRemoteSourceWorksRequest(r, source.SourceType, s.remoteSourceLanguages(r.Context(), source))
@@ -139,6 +148,7 @@ type remoteSourceWorksRequest struct {
 	Languages                 []string
 	IncludeRecommendation     bool
 	RecommendationUnavailable bool
+	RetryCards                bool // asks again at once for the page cards whose fill failed
 }
 
 func newRemoteSourceWorksRequest(r *http.Request, sourceType string, languages []string) remoteSourceWorksRequest {
@@ -154,21 +164,26 @@ func newRemoteSourceWorksRequest(r *http.Request, sourceType string, languages [
 		Plan: planRemoteSourceQuery(query, sourceType), Sort: sortName, UpstreamOrder: upstreamOrder,
 		Direction: remoteSortDirection(r.URL.Query().Get("direction")), Languages: languages,
 		IncludeRecommendation: r.URL.Query().Get("recommendBadges") == "true" && !strings.EqualFold(r.URL.Query().Get("sort"), "recommend"),
+		RetryCards:            r.URL.Query().Get("retryCards") == "true",
 	}
 }
 
-func (s *Server) writeRemoteWorksDisabled(w http.ResponseWriter, sourceID int64, r *http.Request, diagnosticURL string) {
+func (s *Server) writeRemoteWorksDisabled(w http.ResponseWriter, source remoteSourceForUse, r *http.Request, diagnosticURL string) {
 	sortName, _ := remoteSourceSort(r.URL.Query().Get("sort"))
 	writeJSON(w, http.StatusOK, remoteWorksResponse{
-		SourceID: sourceID, Works: []remoteWorkSummary{}, Page: queryInt(r, "page", 1), PageSize: queryInt(r, "pageSize", 24),
+		SourceID: source.ID, Works: []remoteWorkSummary{}, Page: queryInt(r, "page", 1), PageSize: queryInt(r, "pageSize", 24),
 		Status: "disabled", Error: &remoteWorksError{Code: "disabled", Message: remoteSourceDisabledMessage, URL: diagnosticURL, Retryable: false},
 		Sort: sortName, Direction: remoteSortDirection(r.URL.Query().Get("direction")),
+		Index: s.remoteWorksIndexSummary(r.Context(), source),
 	})
 }
 
 func (s *Server) serveRemoteSourceWorksPage(w http.ResponseWriter, r *http.Request, userID int64, source remoteSourceForUse, diagnosticURL string, request remoteSourceWorksRequest) error {
 	ctx := r.Context()
-	client := s.kikoeruClientForSource(ctx, source)
+	client := s.remoteClientForSource(ctx, source)
+	if request.Plan.NoMatch {
+		return s.writeRemoteSourceWorksResult(w, ctx, userID, source, diagnosticURL, request, []remoteWorkSummary{}, 0, true, nil)
+	}
 	if len(request.Plan.PostFilterClauses) > 0 {
 		works, total, sortApplied, err := s.remotePostFilteredPageUsing(ctx, userID, source.ID, request.Plan, request.Page, request.PageSize, request.Languages, s.remoteBrowsePageLoader(ctx, userID, source, request, client))
 		if err == nil && request.IncludeRecommendation {
@@ -176,13 +191,13 @@ func (s *Server) serveRemoteSourceWorksPage(w http.ResponseWriter, r *http.Reque
 		}
 		return s.writeRemoteSourceWorksResult(w, ctx, userID, source, diagnosticURL, request, works, total, sortApplied, err)
 	}
-	remotePage, err := client.ListWorksSortedSeeded(ctx, request.Page, request.PageSize, request.Plan.PushdownQuery, request.UpstreamOrder, request.Direction, request.Seed)
+	remotePage, err := listRemoteSourcePage(ctx, client, request.Page, request.PageSize, request.Plan, request.UpstreamOrder, request.Direction, request.Seed)
 	if err != nil {
-		s.setSourceHealthOrLog(ctx, source.ID, "unavailable")
-		s.writeRemoteWorksUnavailable(w, source, request.Page, request.PageSize, request.Sort, request.Direction, diagnosticURL, err)
+		s.setBrowsedSourceHealth(ctx, source, "unavailable")
+		s.writeRemoteWorksUnavailable(w, ctx, source, request.Page, request.PageSize, request.Sort, request.Direction, diagnosticURL, err)
 		return nil
 	}
-	s.setSourceHealthOrLog(ctx, source.ID, "healthy")
+	s.setBrowsedSourceHealth(ctx, source, "healthy")
 	works, err := s.remoteWorkSummariesWithLanguages(ctx, userID, source.ID, remotePage.Works, request.Languages, request.Plan.FocusCodes)
 	if err != nil {
 		return err
@@ -192,12 +207,26 @@ func (s *Server) serveRemoteSourceWorksPage(w http.ResponseWriter, r *http.Reque
 			request.RecommendationUnavailable = true
 		}
 	}
-	if works, err = s.attachRemoteWorkLibraryState(ctx, userID, works); err != nil {
+	works, summaries, err := s.attachRemoteWorkLibraryState(ctx, userID, works)
+	if err != nil {
 		return err
 	}
 	works = s.presentRemoteWorkSummaries(ctx, source.ID, works)
-	writeJSON(w, http.StatusOK, remoteWorksResponse{SourceID: source.ID, Works: works, Page: request.Page, PageSize: request.PageSize, Total: remoteFoldedPageTotal(remotePage, request.Page, request.PageSize, len(works)), Status: "ok", Sort: request.Sort, Direction: request.Direction, SortApplied: remotePage.SortApplied, RecommendationUnavailable: request.RecommendationUnavailable})
+	works, cards, err := s.describeFolderSourcePage(ctx, source, works, summaries, request.RetryCards)
+	if err != nil {
+		return err
+	}
+	writeJSON(w, http.StatusOK, remoteWorksResponse{SourceID: source.ID, Works: works, Page: request.Page, PageSize: request.PageSize, Total: remoteFoldedPageTotal(remotePage, request.Page, request.PageSize, len(works)), Status: "ok", Sort: request.Sort, Direction: request.Direction, SortApplied: remotePage.SortApplied, RecommendationUnavailable: request.RecommendationUnavailable, Index: s.remoteWorksIndexSummary(ctx, source), CardMetadata: cards})
 	return nil
+}
+
+// setBrowsedSourceHealth records what a page of a source's works says about
+// the source. A source without a catalog lists its works from its index, which
+// asks the server nothing, so its page says nothing about the source.
+func (s *Server) setBrowsedSourceHealth(ctx context.Context, source remoteSourceForUse, status string) {
+	if sourceHasCatalog(source.SourceType) {
+		s.setSourceHealthOrLog(ctx, source.ID, status)
+	}
 }
 
 // remoteFoldedPageTotal counts the folded cards when the first page holds the
@@ -221,17 +250,31 @@ func remoteFoldedPageTotal(page kikoeru.WorksPage, pageNumber, pageSize, cards i
 }
 
 func (s *Server) writeRemoteSourceWorksResult(w http.ResponseWriter, ctx context.Context, userID int64, source remoteSourceForUse, diagnosticURL string, request remoteSourceWorksRequest, works []remoteWorkSummary, total int, sortApplied bool, err error) error {
-	if err != nil {
-		s.setSourceHealthOrLog(ctx, source.ID, "unavailable")
-		s.writeRemoteWorksUnavailable(w, source, request.Page, request.PageSize, request.Sort, request.Direction, diagnosticURL, err)
+	if errors.Is(err, errRemoteSearchTooBroad) {
+		writeJSON(w, http.StatusOK, remoteWorksResponse{
+			SourceID: source.ID, Works: []remoteWorkSummary{}, Page: request.Page, PageSize: request.PageSize,
+			Status: "search_too_broad",
+			Error:  &remoteWorksError{Code: "search_too_broad", Message: remoteSearchTooBroadMessage},
+			Sort:   request.Sort, Direction: request.Direction, Index: s.remoteWorksIndexSummary(ctx, source),
+		})
 		return nil
 	}
-	s.setSourceHealthOrLog(ctx, source.ID, "healthy")
-	if works, err = s.attachRemoteWorkLibraryState(ctx, userID, works); err != nil {
+	if err != nil {
+		s.setBrowsedSourceHealth(ctx, source, "unavailable")
+		s.writeRemoteWorksUnavailable(w, ctx, source, request.Page, request.PageSize, request.Sort, request.Direction, diagnosticURL, err)
+		return nil
+	}
+	s.setBrowsedSourceHealth(ctx, source, "healthy")
+	works, summaries, err := s.attachRemoteWorkLibraryState(ctx, userID, works)
+	if err != nil {
 		return err
 	}
 	works = s.presentRemoteWorkSummaries(ctx, source.ID, works)
-	writeJSON(w, http.StatusOK, remoteWorksResponse{SourceID: source.ID, Works: works, Page: request.Page, PageSize: request.PageSize, Total: total, Status: "ok", Sort: request.Sort, Direction: request.Direction, SortApplied: sortApplied, RecommendationUnavailable: request.RecommendationUnavailable})
+	works, cards, err := s.describeFolderSourcePage(ctx, source, works, summaries, request.RetryCards)
+	if err != nil {
+		return err
+	}
+	writeJSON(w, http.StatusOK, remoteWorksResponse{SourceID: source.ID, Works: works, Page: request.Page, PageSize: request.PageSize, Total: total, Status: "ok", Sort: request.Sort, Direction: request.Direction, SortApplied: sortApplied, RecommendationUnavailable: request.RecommendationUnavailable, Index: s.remoteWorksIndexSummary(ctx, source), CardMetadata: cards})
 	return nil
 }
 
@@ -261,6 +304,7 @@ func remotePageTotal(page kikoeru.WorksPage) int {
 
 func (s *Server) writeRemoteWorksUnavailable(
 	w http.ResponseWriter,
+	ctx context.Context,
 	source remoteSourceForUse,
 	page int,
 	pageSize int,
@@ -287,6 +331,7 @@ func (s *Server) writeRemoteWorksUnavailable(
 		},
 		Sort:      sortName,
 		Direction: direction,
+		Index:     s.remoteWorksIndexSummary(ctx, source),
 	})
 }
 
@@ -294,7 +339,7 @@ func (s *Server) remotePostFilteredPage(
 	ctx context.Context,
 	userID int64,
 	sourceID int64,
-	client *kikoeru.Client,
+	client remoteSourceClient,
 	plan remoteSourceQueryPlan,
 	order string,
 	direction string,
@@ -310,7 +355,7 @@ func (s *Server) remotePostFilteredPageWithLanguages(
 	ctx context.Context,
 	userID int64,
 	sourceID int64,
-	client *kikoeru.Client,
+	client remoteSourceClient,
 	plan remoteSourceQueryPlan,
 	order string,
 	direction string,
@@ -320,7 +365,7 @@ func (s *Server) remotePostFilteredPageWithLanguages(
 	languages []string,
 ) ([]remoteWorkSummary, int, bool, error) {
 	return s.remotePostFilteredPageUsing(ctx, userID, sourceID, plan, page, pageSize, languages, func(upstreamPage int) (kikoeru.WorksPage, error) {
-		return client.ListWorksSortedSeeded(ctx, upstreamPage, 100, plan.PushdownQuery, order, direction, seed)
+		return listRemoteSourcePage(ctx, client, upstreamPage, 100, plan, order, direction, seed)
 	})
 }
 
@@ -356,7 +401,7 @@ func (s *Server) remotePostFilteredPageUsing(ctx context.Context, userID, source
 			break
 		}
 		if upstreamPage == maxUpstreamPages {
-			return nil, 0, false, fmt.Errorf("remote filtered query exceeded %d upstream works", maxUpstreamPages*upstreamPageSize)
+			return nil, 0, false, fmt.Errorf("%w: more than %d upstream works", errRemoteSearchTooBroad, maxUpstreamPages*upstreamPageSize)
 		}
 	}
 	total := len(filtered)
@@ -375,264 +420,6 @@ func firstPositiveInt(values ...int) int {
 		}
 	}
 	return 0
-}
-
-func remoteSourceSort(value string) (string, string) {
-	switch strings.ToLower(strings.TrimSpace(value)) {
-	case "code":
-		return "code", "id"
-	case "random":
-		return "random", "random"
-	case "release":
-		return "release", "release"
-	case "rating":
-		return "rating", "rate_average_2dp"
-	case "sales":
-		return "sales", "dl_count"
-	default:
-		return "recent", "create_date"
-	}
-}
-
-func remoteSortDirection(value string) string {
-	if strings.EqualFold(strings.TrimSpace(value), "asc") {
-		return "asc"
-	}
-	return "desc"
-}
-
-type remoteSourceQueryPlan struct {
-	PushdownQuery     string
-	PushdownClause    *listSearchClause
-	PostFilterClauses []listSearchClause
-	// FocusCodes are the work codes the query names; a folded card presents
-	// the edition the user searched for.
-	FocusCodes []string
-}
-
-func planRemoteSourceQuery(query string, sourceType string) remoteSourceQueryPlan {
-	clauses := parseListSearchClauses(query)
-	if len(clauses) == 0 {
-		return remoteSourceQueryPlan{}
-	}
-	plan := planRemoteSourceClauses(clauses, sourceType)
-	for _, clause := range clauses {
-		if clause.Kind == "code" {
-			plan.FocusCodes = append(plan.FocusCodes, clause.Value)
-		}
-	}
-	return plan
-}
-
-func planRemoteSourceClauses(clauses []listSearchClause, sourceType string) remoteSourceQueryPlan {
-	if sourceType == sourceTypeKikoeruCompatible {
-		plan := remoteSourceQueryPlan{}
-		pushdown := make([]string, 0, len(clauses))
-		for _, clause := range clauses {
-			value := remoteSourcePushdownQuery(clause)
-			if value == "" {
-				plan.PostFilterClauses = append(plan.PostFilterClauses, clause)
-				continue
-			}
-			if plan.PushdownClause == nil {
-				copyClause := clause
-				plan.PushdownClause = &copyClause
-			}
-			pushdown = append(pushdown, value)
-		}
-		plan.PushdownQuery = strings.Join(pushdown, " ")
-		return plan
-	}
-	pushdownIndex := -1
-	bestRank := 999
-	for index, clause := range clauses {
-		rank := remoteSourcePushdownRank(clause)
-		if rank < bestRank {
-			bestRank = rank
-			pushdownIndex = index
-		}
-	}
-	plan := remoteSourceQueryPlan{}
-	for index, clause := range clauses {
-		if index == pushdownIndex {
-			pushdown := remoteSourcePushdownQuery(clause)
-			if pushdown != "" {
-				plan.PushdownQuery = pushdown
-				copyClause := clause
-				plan.PushdownClause = &copyClause
-				continue
-			}
-		}
-		plan.PostFilterClauses = append(plan.PostFilterClauses, clause)
-	}
-	return plan
-}
-
-func remoteSourcePushdownRank(clause listSearchClause) int {
-	switch clause.Kind {
-	case "language":
-		return 0
-	case "code":
-		return 1
-	case "circle", "voice_actor", "tag":
-		return 2
-	case "text":
-		return 3
-	case "rating_min", "sales_min", "duration_min", "duration_max", "age":
-		return 4
-	default:
-		return 999
-	}
-}
-
-func remoteSourcePushdownQuery(clause listSearchClause) string {
-	switch clause.Kind {
-	case "circle":
-		return "$circle:" + clause.Value + "$"
-	case "voice_actor":
-		return "$va:" + clause.Value + "$"
-	case "exclude_circle":
-		return "$-circle:" + clause.Value + "$"
-	case "exclude_voice_actor":
-		return "$-va:" + clause.Value + "$"
-	case "tag":
-		return "$tag:" + clause.Value + "$"
-	case "exclude_tag":
-		return "$-tag:" + clause.Value + "$"
-	case "rating_min":
-		return "$rate:" + clause.Value + "$"
-	case "sales_min":
-		return "$sell:" + clause.Value + "$"
-	case "duration_min":
-		return "$duration:" + clause.Value + "$"
-	case "duration_max":
-		return "$-duration:" + clause.Value + "$"
-	case "age":
-		value := clause.Value
-		if aliases := agerating.Aliases(value); len(aliases) > 0 {
-			value = aliases[0]
-		}
-		return "$age:" + value + "$"
-	case "language":
-		return "$lang:" + clause.Value + "$"
-	case "code", "text":
-		return clause.Value
-	default:
-		return ""
-	}
-}
-
-func filterRemoteWorkSummaries(works []remoteWorkSummary, clauses []listSearchClause) []remoteWorkSummary {
-	result := make([]remoteWorkSummary, 0, len(works))
-	for _, work := range works {
-		if remoteWorkSummaryMatchesClauses(work, clauses) {
-			result = append(result, work)
-		}
-	}
-	return result
-}
-
-func remoteWorkSummaryMatchesClauses(work remoteWorkSummary, clauses []listSearchClause) bool {
-	for _, clause := range clauses {
-		if !remoteWorkSummaryMatchesClause(work, clause) {
-			return false
-		}
-	}
-	return true
-}
-
-func remoteWorkSummaryMatchesClause(work remoteWorkSummary, clause listSearchClause) bool {
-	needle := strings.ToLower(strings.TrimSpace(clause.Value))
-	if needle == "" {
-		return true
-	}
-	switch clause.Kind {
-	case "age":
-		return agerating.Matches(work.AgeRating, needle)
-	case "code", "circle":
-		return remoteWorkSummaryMatchesTextClause(work, clause.Kind, needle)
-	case "exclude_circle":
-		return !remoteWorkSummaryMatchesTextClause(work, "circle", needle)
-	case "tag", "exclude_tag", "voice_actor", "exclude_voice_actor", "user_tag", "exclude_user_tag":
-		return remoteWorkSummaryMatchesTagClause(work, clause.Kind, needle)
-	case "rating_min", "sales_min", "duration_min", "duration_max":
-		return remoteWorkSummaryMatchesNumericClause(work, clause.Kind, needle)
-	case "language":
-		return false
-	// A remote source summary carries no staff credits.
-	case "staff", "author", "scenario", "illustration":
-		return false
-	case "exclude_staff", "exclude_author", "exclude_scenario", "exclude_illustration":
-		return true
-	default:
-		return remoteWorkSummaryMatchesFreeText(work, needle)
-	}
-}
-
-func remoteWorkSummaryMatchesTextClause(work remoteWorkSummary, kind, needle string) bool {
-	switch kind {
-	case "code":
-		return stringSliceContainsSubstringFold(remoteWorkSummaryCodes(work), needle)
-	case "circle":
-		return strings.Contains(strings.ToLower(work.Circle), needle)
-	default:
-		return strings.Contains(strings.ToLower(work.AgeRating), needle)
-	}
-}
-
-func remoteWorkSummaryMatchesTagClause(work remoteWorkSummary, kind, needle string) bool {
-	var values []string
-	switch kind {
-	case "tag", "exclude_tag":
-		values = work.Tags
-	case "voice_actor", "exclude_voice_actor":
-		values = work.VoiceActors
-	default:
-		values = work.SearchUserTags
-	}
-	matched := stringSliceContainsSubstringFold(values, needle)
-	if kind == "exclude_tag" || kind == "exclude_voice_actor" || kind == "exclude_user_tag" {
-		return !matched
-	}
-	return matched
-}
-
-func remoteWorkSummaryMatchesNumericClause(work remoteWorkSummary, kind, needle string) bool {
-	threshold := numericListClauseValue(needle)
-	switch kind {
-	case "rating_min":
-		return work.Rating != nil && *work.Rating >= threshold
-	case "sales_min":
-		return work.Sales != nil && float64(*work.Sales) >= threshold
-	case "duration_min":
-		return work.DurationSeconds != nil && float64(*work.DurationSeconds) >= threshold
-	default:
-		return work.DurationSeconds != nil && float64(*work.DurationSeconds) <= threshold
-	}
-}
-
-func remoteWorkSummaryMatchesFreeText(work remoteWorkSummary, needle string) bool {
-	if stringSliceContainsSubstringFold(remoteWorkSummaryCodes(work), needle) {
-		return true
-	}
-	for _, edition := range work.Editions {
-		if strings.Contains(strings.ToLower(edition.Title), needle) {
-			return true
-		}
-	}
-	return stringSliceContainsSubstringFold([]string{work.Title, work.Circle, work.ReleaseDate, work.AgeRating}, needle) ||
-		stringSliceContainsSubstringFold(work.Tags, needle) || stringSliceContainsSubstringFold(work.VoiceActors, needle) ||
-		stringSliceContainsSubstringFold(work.SearchUserTags, needle)
-}
-
-// remoteWorkSummaryCodes are the codes and ids a card answers to: its family
-// code and every folded edition's.
-func remoteWorkSummaryCodes(work remoteWorkSummary) []string {
-	codes := []string{work.PrimaryCode, work.RemoteCode, work.RemoteID}
-	for _, edition := range work.Editions {
-		codes = append(codes, edition.RemoteCode, edition.RemoteID)
-	}
-	return codes
 }
 
 func (s *Server) remoteWorkSummaries(ctx context.Context, userID int64, sourceID int64, works []kikoeru.Work, language string) ([]remoteWorkSummary, error) {
@@ -705,7 +492,7 @@ func (s *Server) buildRemoteWorkSummary(ctx context.Context, userID, sourceID in
 	}
 	return remoteWorkSummary{
 		RemoteID: projected.RemoteID, PrimaryCode: displayCode, RemoteCode: code,
-		Title: firstNonEmpty(projected.Title, displayCode), ReleaseDate: projected.ReleaseDate,
+		Title: firstNonBlankTrimmed(projected.Title, displayCode), ReleaseDate: projected.ReleaseDate,
 		UpdatedAt: projected.ReleaseDate, CoverURL: projected.CoverURL, Circle: projected.Circle,
 		CircleRef: projected.CircleRef, AgeRating: projected.AgeRating, Rating: projected.Rating,
 		RatingCount: projected.RatingCount, Sales: projected.Sales, Price: projected.Price,
@@ -741,104 +528,6 @@ func remoteWorkOwnEdition(work kikoeru.Work, projected remoteCatalogWorkProjecti
 		RemoteID: projected.RemoteID, RemoteCode: code, Title: projected.Title,
 		Language: language, Label: strings.TrimSpace(declared.Label), Origin: origin,
 	}
-}
-
-// remoteEditionPreference decides which folded edition a card presents: the
-// edition the query names, then the viewer's metadata languages in order,
-// then the family's canonical code. Ties keep the earlier upstream entry.
-type remoteEditionPreference struct {
-	codes     []string
-	languages []string
-}
-
-func (preference remoteEditionPreference) rank(work remoteWorkSummary) [3]int {
-	edition := presentedRemoteWorkEdition(work)
-	focus := 1
-	for _, code := range preference.codes {
-		if edition.RemoteCode != "" && strings.EqualFold(strings.TrimSpace(code), edition.RemoteCode) {
-			focus = 0
-			break
-		}
-	}
-	language := len(preference.languages)
-	for index, token := range preference.languages {
-		if remoteEditionHasLanguage(edition, token) {
-			language = index
-			break
-		}
-	}
-	canonical := 1
-	if edition.RemoteCode != "" && strings.EqualFold(edition.RemoteCode, work.PrimaryCode) {
-		canonical = 0
-	}
-	return [3]int{focus, language, canonical}
-}
-
-func (preference remoteEditionPreference) prefers(candidate, current remoteWorkSummary) bool {
-	left, right := preference.rank(candidate), preference.rank(current)
-	for index := range left {
-		if left[index] != right[index] {
-			return left[index] < right[index]
-		}
-	}
-	return false
-}
-
-func remoteEditionHasLanguage(edition remoteWorkEdition, token string) bool {
-	token = strings.TrimSpace(token)
-	if token == dlsite.OriginMetadataLanguage {
-		return edition.Origin
-	}
-	normalized := dlsite.NormalizeMetadataLanguage(token)
-	return normalized != "" && normalized == edition.Language
-}
-
-// presentedRemoteWorkEdition is the folded edition whose title, cover, and
-// actions a card shows.
-func presentedRemoteWorkEdition(work remoteWorkSummary) remoteWorkEdition {
-	for _, edition := range work.Editions {
-		if edition.RemoteID == work.RemoteID && strings.EqualFold(edition.RemoteCode, work.RemoteCode) {
-			return edition
-		}
-	}
-	return remoteWorkEdition{RemoteID: work.RemoteID, RemoteCode: work.RemoteCode, Title: work.Title}
-}
-
-// mergeRemoteWorkFamily folds two cards of one work family. The preferred
-// card's edition supplies every presented field, so a card never mixes one
-// edition's code with another's title, cover, or price.
-func mergeRemoteWorkFamily(existing, item remoteWorkSummary, preference remoteEditionPreference) remoteWorkSummary {
-	merged, other := existing, item
-	if preference.prefers(item, existing) {
-		merged, other = item, existing
-	}
-	merged.Editions = mergeRemoteWorkEditions(existing.Editions, item.Editions)
-	merged.RemotePlayable = merged.RemotePlayable || other.RemotePlayable
-	merged.Favorite = merged.Favorite || other.Favorite
-	if merged.ListeningStatus == "none" {
-		merged.ListeningStatus = other.ListeningStatus
-	}
-	if merged.WorkID == nil {
-		merged.WorkID, merged.ImportStatus = other.WorkID, other.ImportStatus
-	}
-	return merged
-}
-
-// mergeRemoteWorkEditions keeps each upstream entry once, the origin edition
-// first and the rest in upstream order.
-func mergeRemoteWorkEditions(left, right []remoteWorkEdition) []remoteWorkEdition {
-	result := make([]remoteWorkEdition, 0, len(left)+len(right))
-	seen := map[string]bool{}
-	for _, edition := range append(append([]remoteWorkEdition(nil), left...), right...) {
-		key := strings.ToUpper(edition.RemoteCode) + ":" + edition.RemoteID
-		if seen[key] {
-			continue
-		}
-		seen[key] = true
-		result = append(result, edition)
-	}
-	sort.SliceStable(result, func(i, j int) bool { return result[i].Origin && !result[j].Origin })
-	return result
 }
 
 func (s *Server) enrichRemoteWorkSummaries(ctx context.Context, userID int64, result []remoteWorkSummary) ([]remoteWorkSummary, error) {

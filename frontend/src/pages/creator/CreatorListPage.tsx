@@ -11,11 +11,13 @@ import {
   creatorCollectionClassName,
 } from "@/components/creator/CreatorCard";
 import { CreatorListToolbar } from "@/components/creator/CreatorListToolbar";
-import { Button } from "@/components/ui/button";
+import { PhoneCreatorListToolbar } from "@/components/creator/PhoneCreatorListToolbar";
+import { FailureNotice } from "@/components/failure/FailureNotice";
 import { Card, CardContent } from "@/components/ui/card";
 import { toastFromError, useToast } from "@/components/ui/toast";
 import { useStableCallback } from "@/hooks/useStableCallback";
 import { useBrowseHistoryState } from "@/hooks/useBrowseHistoryState";
+import { useMobileNavigationLayout } from "@/hooks/useMobileNavigationLayout";
 import { currentInternalLocation } from "@/lib/browserHistory";
 import { currentClientStorageScope } from "@/lib/clientStorageScope";
 import { startLoad } from "@/lib/effectScope";
@@ -79,9 +81,11 @@ export function CreatorListPage<Item extends CreatorListItem, Filter extends str
     results: string;
     empty: string;
     pages: string;
+    loadFailed: string;
   };
 }) {
   const { t } = useTranslation();
+  const phone = useMobileNavigationLayout();
   const auth = useAuth();
   const toast = useToast();
   const storageScope = currentClientStorageScope(auth.user?.id ?? null);
@@ -96,7 +100,7 @@ export function CreatorListPage<Item extends CreatorListItem, Filter extends str
   const [items, setItems] = useState<Item[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [hasLoaded, setHasLoaded] = useState(false);
-  const [loadError, setLoadError] = useState("");
+  const [loadError, setLoadError] = useState<unknown>(null);
   const [message, setMessage] = useState("");
   const [query, setQuery] = useState(initialBrowseState.query);
   const [requestQuery, setRequestQuery] = useState(initialBrowseState.query);
@@ -111,10 +115,6 @@ export function CreatorListPage<Item extends CreatorListItem, Filter extends str
   const cancelResultsScroll = resultsScroll.cancel;
   const loadItems = useStableCallback(load);
   const emptyMessage = useStableCallback(() => unfilteredEmptyMessage ?? "");
-  const notifyLoadFailure = useStableCallback((error: unknown) => {
-    setLoadError(t("errors.unavailable"));
-    toast.notify(toastFromError(error, t("errors.unavailable")));
-  });
   const hasPendingRestoration = useBrowseHistoryState({
     active,
     stateKey: creatorBrowseSearch({ query, filter, tag: "", page, pageSize }),
@@ -162,7 +162,7 @@ export function CreatorListPage<Item extends CreatorListItem, Filter extends str
       return;
     }
     setIsLoading(true);
-    setLoadError("");
+    setLoadError(null);
     return startLoad((signal) => loadItems({ page, pageSize, query: requestQuery, filter, signal }), {
       onSuccess: (result) => {
         loadedRequestKey.current = requestKey;
@@ -175,7 +175,7 @@ export function CreatorListPage<Item extends CreatorListItem, Filter extends str
       },
       onError: (error) => {
         cancelResultsScroll();
-        notifyLoadFailure(error);
+        setLoadError(error);
       },
       onSettled: () => setIsLoading(false),
     });
@@ -187,7 +187,6 @@ export function CreatorListPage<Item extends CreatorListItem, Filter extends str
     filter,
     hasPendingRestoration,
     loadItems,
-    notifyLoadFailure,
     page,
     pageSize,
     reloadToken,
@@ -207,6 +206,20 @@ export function CreatorListPage<Item extends CreatorListItem, Filter extends str
     resultsScroll.queue();
     setPage(value);
   };
+  const toolbarProps = {
+    filtersLabel: t("collection.filters", { label: copy.label }),
+    query,
+    placeholder: copy.searchPlaceholder,
+    filter,
+    filterOptions,
+    pageSize,
+    pageSizeOptions,
+    onQueryChange: setQuery,
+    onFilterChange: changeFilter,
+    onPageSizeChange: changePageSize,
+  };
+  // A failed first load leaves nothing to count.
+  const countsKnown = hasLoaded || loadError === null;
   const paginationProps = {
     page,
     pageSize,
@@ -247,35 +260,27 @@ export function CreatorListPage<Item extends CreatorListItem, Filter extends str
     <div ref={resultsScroll.anchorRef} className="relative scroll-mt-24 space-y-5">
       {message && <div className="rounded-md border bg-card px-3 py-2 text-sm text-muted-foreground">{message}</div>}
 
-      <section className="space-y-3">
-        <CreatorListToolbar
-          label={copy.label}
-          query={query}
-          placeholder={copy.searchPlaceholder}
-          filter={filter}
-          filterOptions={filterOptions}
-          pageSize={pageSize}
-          pageSizeOptions={pageSizeOptions}
-          onQueryChange={setQuery}
-          onFilterChange={changeFilter}
-          onPageSizeChange={changePageSize}
-        />
-        <CollectionPagination {...paginationProps} placement="top" />
+      {/* A phone's toolbar joins the header above it. */}
+      <section className="space-y-3 max-lg:first:-mt-[var(--page-padding-y)]">
+        {phone ? (
+          <PhoneCreatorListToolbar {...toolbarProps} label={copy.label} resultCount={hasLoaded ? total : null} />
+        ) : (
+          <CreatorListToolbar {...toolbarProps} />
+        )}
+        {/* A phone names the count in the header and the page in the bottom pagination. */}
+        {countsKnown && !phone && <CollectionPagination {...paginationProps} placement="top" />}
 
+        {loadError !== null && (
+          <FailureNotice
+            size={hasLoaded ? "line" : "area"}
+            title={copy.loadFailed}
+            error={loadError}
+            onRetry={() => setReloadToken((value) => value + 1)}
+          />
+        )}
         {isLoading && !hasLoaded ? (
           <CreatorCollectionSkeleton label={copy.loading} />
-        ) : !hasLoaded && loadError ? (
-          <Card className={creatorCardMinHeightClassName} role="alert">
-            <CardContent
-              className={`grid ${creatorCardMinHeightClassName} place-items-center gap-3 p-5 text-center text-sm text-destructive`}
-            >
-              <span>{loadError}</span>
-              <Button size="sm" variant="outline" onClick={() => setReloadToken((value) => value + 1)}>
-                {t("creatorBrowse.retry")}
-              </Button>
-            </CardContent>
-          </Card>
-        ) : (
+        ) : hasLoaded ? (
           <div className={creatorCollectionClassName} role="region" aria-label={copy.results} aria-busy={isLoading}>
             {items.length > 0 ? (
               items.map((item) => <Fragment key={itemKey(item)}>{renderItem(item, handlers)}</Fragment>)
@@ -289,8 +294,8 @@ export function CreatorListPage<Item extends CreatorListItem, Filter extends str
               </Card>
             )}
           </div>
-        )}
-        <CollectionPagination {...paginationProps} placement="bottom" />
+        ) : null}
+        {countsKnown && <CollectionPagination {...paginationProps} placement="bottom" />}
       </section>
       <BrowseLoadingIndicator refreshing={isLoading && hasLoaded} label={copy.refreshing} />
     </div>

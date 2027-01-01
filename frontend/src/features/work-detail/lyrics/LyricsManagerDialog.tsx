@@ -297,6 +297,10 @@ export function LyricsManagerDialog({
                   changedLabel={t("lyricsManager.changed")}
                   onSelect={selectLanguage}
                 />
+                <p className="flex shrink-0 items-center gap-2 text-xs text-muted-foreground">
+                  <CoverageBar count={covered} total={entries.audio.length} className="w-24" />
+                  <span className="tabular-nums">{coverage}</span>
+                </p>
                 {editable && folders.length > 0 && (
                   <div className="flex min-w-0 flex-1 basis-72 items-center justify-end gap-1">
                     <div className="flex min-w-0 flex-1 items-center sm:max-w-80">
@@ -343,22 +347,12 @@ export function LyricsManagerDialog({
                   </div>
                 )}
               </div>
-              <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
-                <p className="min-w-0 flex-1 basis-80 text-xs text-muted-foreground">
-                  {language === allLyricsLanguages ? t("lyricsManager.fallbackHint") : t("lyricsManager.languageHint")}{" "}
-                  {t("lyricsManager.playerChoice")}
-                </p>
-                <p className="flex shrink-0 items-center gap-2 text-xs text-muted-foreground">
-                  <CoverageBar count={covered} total={entries.audio.length} className="w-24" />
-                  <span className="tabular-nums">{coverage}</span>
-                </p>
-              </div>
               {alignMessage && (
                 <p
                   role="status"
-                  className="flex items-center gap-1.5 rounded-md bg-info-surface px-2.5 py-1.5 text-xs text-info-foreground"
+                  className="flex items-center gap-1.5 rounded-md bg-muted/50 px-2.5 py-1.5 text-xs text-foreground"
                 >
-                  <ListOrdered className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <ListOrdered className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
                   {alignMessage}
                 </p>
               )}

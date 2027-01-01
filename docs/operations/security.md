@@ -218,9 +218,16 @@ KIKOTO_SESSION_COOKIE_SECURE=true
 ```
 
 List each exact trusted browser origin in `KIKOTO_ALLOWED_ORIGINS` when the
-browser origin differs from the API origin. Also list the public HTTPS origin
-when TLS terminates at a reverse proxy and the proxy connects to Kikoto over
-HTTP. Do not use an open or reflected origin policy at the proxy.
+browser origin differs from the API origin. When TLS terminates at a reverse
+proxy and the proxy connects to Kikoto over HTTP, Kikoto treats a request as
+same-origin only if it knows the browser used HTTPS: list the proxy in
+`KIKOTO_TRUSTED_PROXIES` and have it set `X-Forwarded-Proto`, or list the
+public HTTPS origin in `KIKOTO_ALLOWED_ORIGINS`. Kikoto reads the nearest
+`X-Forwarded-Proto` value, so a proxy chain must pass the browser's scheme
+along rather than overwrite it with its own. Otherwise browser requests that
+send an `Origin` header, such as drawing For you, are refused with
+`origin not allowed`. Do not use an open or reflected origin policy at the
+proxy.
 
 ## HTTPS and Mobile Apps
 
@@ -230,6 +237,14 @@ across shared, wireless, or public networks. Clearing the configured server in
 the app also clears its stored session. The app opts out of Android cloud
 backup and device-to-device transfer, so that session stays on the device; a
 restored or transferred install signs in again.
+
+The Android client loads audio and video streams with a media ticket in the
+URL's `ticket` query parameter instead of the bearer session, so a reverse
+proxy's access log that records query strings holds these tickets. A ticket
+reads only media streams with `GET` and `HEAD`, as the account it came from,
+for at most 12 hours; signing out of that session, disabling the account, or
+restarting Kikoto ends it. Treat such logs as private, or leave the query
+string out of them.
 
 The iOS client also permits cleartext HTTP. It keeps its bearer session in the
 Keychain with this-device-only access, so a backup restore or a new device
@@ -300,7 +315,10 @@ overrides), LLM provider and speech recognition requests, and other built-in
 requests such as the update check. An LLM provider or speech recognition
 service on Kikoto's own machine is reached at an address only that machine
 resolves, so it always connects directly.
-Destination names are resolved and validated locally, including for `socks5h`.
+Destination names are resolved and validated locally, including for `socks5h`,
+except built-in DLsite hostnames behind an `http`, `https`, or `socks5h`
+proxy: those fixed public names go to the proxy, which resolves them, so the
+proxy must only reach public destinations for them.
 **Bypass proxy** lists up to 64 hostnames, `*.domain` suffixes, IP addresses,
 and networks that every scope reaches directly; it starts with loopback, the
 container host names, private and link-local networks, and `*.local`,
@@ -308,24 +326,28 @@ container host names, private and link-local networks, and `*.local`,
 resolved address, so a hostname resolving into it bypasses the proxy too. A
 bypassed request dials the address already validated for it, under the same
 private-address rule, so the list never widens what a request may reach.
-HTTP(S) proxies use CONNECT tunnels to a validated numeric address for both
-HTTP and HTTPS destinations; SOCKS proxies also receive a numeric destination.
+HTTP(S) proxies use CONNECT tunnels for both HTTP and HTTPS destinations.
+CONNECT and SOCKS carry the validated numeric address for locally resolved
+destinations or the hostname for DLsite destinations resolved by the proxy.
 The original HTTP Host and HTTPS certificate verification remain intact. A
 proxy must support CONNECT to the required destination ports, and the container
-must be able to resolve source hostnames. A refusing proxy fails closed.
+must be able to resolve source hostnames other than proxied DLsite ones. A
+refusing proxy fails closed.
 The proxy's configured private-address exception does not extend to
 source-returned URLs. Personal Kikoeru account imports keep their separate
 direct-only route. A request
-tries its proxies in priority order and moves to the next one only when a
-proxy produced no response, the failure was not a policy rejection, the
-request is still live, and its body can be replayed. A request that is not
+tries its proxies in priority order and moves to another route when a proxy
+produced no response, the request is still live, and its body can be replayed.
+A rejected local DNS answer for a fixed DLsite hostname limits further
+attempts to proxies that resolve that hostname themselves. Other policy
+rejections end the request. A request that is not
 idempotent, such as a translation or transcription POST, moves on only when it
 was never written, so a proxy that drops it mid-request cannot make the
 destination receive it twice. A proxy that failed stays
 behind the others for 30 seconds. If every proxy fails, the request fails
 closed rather than connecting directly unless **Direct connection fallback** is
-enabled. That opt-in switch, off by default, retries the request once without a
-proxy after every proxy was tried, under the same destination policy and its
+enabled. That opt-in switch, off by default, places a direct route last in the
+failover order, under the same destination policy and its
 public-address checks; enable it only when reaching the destination directly
 is acceptable. An unusable stored proxy configuration always fails closed.
 
@@ -334,10 +356,8 @@ address. A **Local machine** proxy connects to the host that runs Kikoto: inside
 a container that is `host.docker.internal`, which the Compose files map to
 Docker's `host-gateway`; outside a container it is `127.0.0.1`. Set
 `KIKOTO_HOST_PROXY_HOST` to override that address; the settings API cannot
-change it. With a proxy in use every connection goes to that proxy:
-destination URLs and every redirect hop still must match the request's
-destination policy. Local DNS validation and numeric tunnels preserve the
-destination address boundary even when using a proxy. Proxy passwords
+change it. Destination URLs and each redirect hop must match the request's
+destination policy across proxy and direct routes. Proxy passwords
 are stored in the SQLite settings table, are write-only through the settings
 API, and are never returned or included in validation errors.
 
@@ -389,7 +409,8 @@ capability and the writable runtime mounts.
 
 Work media assets only render recognized passive raster images inline. Other
 files, including HTML, SVG, or an HTML file named as an image, are served as
-downloads with `nosniff` and a sandbox CSP. Record image previews also require
+downloads with `nosniff` and a sandbox CSP, and only a recognized raster image
+is scaled down into a work image thumbnail. Record image previews also require
 the declared raster signature to match the file before they are served inline;
 an invalid record image is unavailable. Text previews remain JSON data rendered
 as text by the application. The application shell loads packaged scripts under

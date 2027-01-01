@@ -23,7 +23,6 @@ type DLsiteMetadataVariant struct {
 	PrimaryCode     string
 	ExternalID      string
 	EditionLanguage string
-	RequestLocale   string
 	Description     string
 	Title           string
 	TagsJSON        string
@@ -216,7 +215,6 @@ func loadDLsiteMetadataVariants(ctx context.Context, queryer metadataVariantQuer
 			COALESCE(edition.primary_code, ''),
 			variant.external_id,
 			variant.edition_language,
-			variant.request_locale,
 			variant.title,
  `+description+`,
 			variant.tags_json,
@@ -232,7 +230,7 @@ func loadDLsiteMetadataVariants(ctx context.Context, queryer metadataVariantQuer
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	variants := []DLsiteMetadataVariant{}
 	for rows.Next() {
 		var variant DLsiteMetadataVariant
@@ -244,7 +242,6 @@ func loadDLsiteMetadataVariants(ctx context.Context, queryer metadataVariantQuer
 			&variant.PrimaryCode,
 			&variant.ExternalID,
 			&variant.EditionLanguage,
-			&variant.RequestLocale,
 			&variant.Title,
 			&variant.Description,
 			&variant.TagsJSON,

@@ -17,9 +17,10 @@ vi.mock("@/lib/serverConfig", () => ({
 vi.mock("@/lib/mobileDiagnostics", () => ({ recordApiError }));
 
 import { api, ApiError, assetURL } from "./api";
-import { apiSessionVersion, changeApiSession, observeApiPrincipal } from "./apiSession";
+import { apiSessionVersion, changeApiSession, observeApiPrincipal, subscribeSessionRejected } from "./apiSession";
 import { getText } from "./apiTransport";
 import { setDemoMetadataLanguageUser, writeDemoMetadataLanguages } from "./demoMetadataLanguages";
+import { applyOfflineSwitches, resetOfflineSwitchForTests } from "./offlineSwitch";
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -54,7 +55,34 @@ describe("API client transport", () => {
     clearStoredSessionToken.mockResolvedValue(undefined);
   });
 
-  afterEach(() => vi.unstubAllGlobals());
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    resetOfflineSwitchForTests();
+  });
+
+  it("sends nothing to the server while offline mode is on by hand, as if it were out of reach", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(jsonResponse({ status: "ok", version: "0.4.1" }));
+    vi.stubGlobal("fetch", fetchMock);
+    isNativeApp.mockReturnValue(true);
+    getStoredServerURL.mockReturnValue("https://server.example.invalid");
+    applyOfflineSwitches({ manualOffline: true });
+
+    await expect(api.health("https://server.example.invalid")).rejects.toBeInstanceOf(TypeError);
+    await expect(api.me()).rejects.toBeInstanceOf(TypeError);
+    expect(assetURL("/api/assets/covers/example.jpg")).toBe("");
+    // Device-local offline URLs stay intact on both Android and iOS even while offline mode is on.
+    expect(assetURL("kikoto-asset://offline/_kikoto_offline/RJ00000000/cover")).toBe(
+      "kikoto-asset://offline/_kikoto_offline/RJ00000000/cover",
+    );
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    applyOfflineSwitches({ manualOffline: false });
+    expect(assetURL("kikoto-asset://offline/_kikoto_offline/RJ00000000/cover")).toBe(
+      "kikoto-asset://offline/_kikoto_offline/RJ00000000/cover",
+    );
+    await expect(api.health("https://server.example.invalid")).resolves.toMatchObject({ status: "ok" });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
 
   it("checks the selected server without credentials or redirects", async () => {
     const fetchMock = vi.fn().mockResolvedValue(jsonResponse({ status: "ok", version: "0.4.1" }));
@@ -149,6 +177,32 @@ describe("API client transport", () => {
     expect(loginInit.method).toBe("POST");
     expect(loginInit.body).toBe(JSON.stringify({ username: "synthetic-user", password: "synthetic-password" }));
     expect(setStoredSessionToken).toHaveBeenCalledWith("synthetic-new-token");
+  });
+
+  it("reports a refused session only for authenticated requests of the current session", async () => {
+    const refused = vi.fn();
+    const unsubscribe = subscribeSessionRejected(refused);
+    const refusal = () => jsonResponse({ error: "login required", code: "authentication_required" }, 401);
+    const delayed = deferred<Response>();
+    const fetchMock = vi
+      .fn()
+      .mockImplementationOnce(async () => refusal())
+      .mockImplementationOnce(async () => refusal())
+      .mockImplementationOnce(() => delayed.promise);
+    vi.stubGlobal("fetch", fetchMock);
+
+    try {
+      await expect(api.listUsers()).rejects.toMatchObject({ status: 401 });
+      await expect(api.health("https://server.example.invalid")).rejects.toMatchObject({ status: 401 });
+      const stale = api.listUsers();
+      changeApiSession();
+      delayed.resolve(refusal());
+      await expect(stale).rejects.toThrow("The session has changed.");
+    } finally {
+      unsubscribe();
+    }
+
+    expect(refused).toHaveBeenCalledTimes(1);
   });
 
   it.each([false, true])("authenticates plain-text previews when native=%s", async (native) => {

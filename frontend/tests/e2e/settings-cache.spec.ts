@@ -16,6 +16,13 @@ import type {
   LocalWorkCleanupPage,
   MaintenanceWorkPage,
   ManagedUser,
+  OpenListIndexDir,
+  OpenListCardCoverage,
+  OpenListIndexDirListing,
+  OpenListIndexRun,
+  OpenListIndexState,
+  OpenListIndexSummary,
+  OpenListIndexWorksPage,
   RecommendationConfig,
   RecordRoot,
   RecommendationTelemetrySummary,
@@ -91,6 +98,7 @@ async function mockCacheSettings(
   onHealthCheck: () => void = () => undefined,
   onSourceUpdate: (payload: Record<string, unknown>) => void = () => undefined,
   initialCacheEnabled = true,
+  extraSources: FileSource[] = [],
 ) {
   const transcodeClearRequests: string[] = [];
   const databaseCleanupRequests: unknown[] = [];
@@ -178,6 +186,7 @@ async function mockCacheSettings(
         },
         healthStatus: "unknown",
       }),
+      ...extraSources,
     ],
   };
   let metadataLanguages: string[] | null = null;
@@ -341,6 +350,10 @@ async function mockCacheSettings(
           tried: ["https://compatible.example.invalid"],
         } satisfies FileSourceDetectResult,
       });
+      return;
+    }
+    if (url.pathname === "/api/file-sources" && route.request().method() === "GET") {
+      await route.fulfill({ json: currentSettings.fileSources });
       return;
     }
     if (url.pathname === "/api/file-sources" && route.request().method() === "POST") {
@@ -1144,7 +1157,16 @@ test("remote sources toggle in place and new sources start from address detectio
 
   await page.getByRole("button", { name: "Add source", exact: true }).first().click();
   const dialog = page.getByRole("dialog", { name: "Add remote source" });
-  await expect(dialog.getByLabel("Name")).toHaveCount(0);
+  await expect(dialog.getByLabel("Name")).toHaveValue("");
+  await expect(dialog.getByRole("button", { name: "Add source", exact: true })).toBeDisabled();
+  // Choosing another type swaps the form without resizing the dialog under the pointer.
+  const types = dialog.getByRole("radiogroup", { name: "Source type", exact: true });
+  const dialogHeight = () => dialog.evaluate((element) => (element as HTMLElement).offsetHeight);
+  const openedHeight = await dialogHeight();
+  await types.getByRole("radio", { name: "OpenList", exact: true }).click();
+  await expect(dialog.getByLabel("Server address")).toBeVisible();
+  expect(await dialogHeight()).toBe(openedHeight);
+  await types.getByRole("radio", { name: "Kikoeru", exact: true }).click();
   await dialog.getByLabel("Address").fill("unknown.example.invalid");
   await dialog.getByRole("button", { name: "Detect", exact: true }).click();
   await expect(dialog.getByText("No API was detected automatically", { exact: true })).toBeVisible();
@@ -1260,7 +1282,7 @@ test("routing drag order becomes the saved internal priority", async ({ page }) 
   await expect(page.getByText("Enabled", { exact: true })).toHaveCount(0);
   await page.getByRole("button", { name: "Drag Main story" }).dragTo(page.getByRole("button", { name: "Drag MP3" }));
   await expect(page.locator('[data-routing-rule-id="main"]')).not.toHaveClass(/opacity-55/);
-  await page.getByRole("button", { name: "Save playback settings" }).click();
+  await page.getByRole("button", { name: "Save folder preferences" }).click();
 
   await expect.poll(() => settingsPayloads.length).toBe(1);
   const rules = settingsPayloads[0].directoryRoutingRules as Array<{ id: string; weight: number; enabled: boolean }>;
@@ -1392,7 +1414,7 @@ test("@desktop administrators turn Record on in Library settings and initialize 
     () => undefined,
     (payload) => saves.push(payload),
   );
-  const sidebarRecord = page.locator("aside nav").getByRole("button", { name: "Record", exact: true });
+  const sidebarRecord = page.locator("aside nav").getByRole("link", { name: "Record", exact: true });
 
   // While Record is off, the sidebar does not offer it and its address is not found.
   await page.goto("/records");
@@ -1610,7 +1632,7 @@ test("ordinary users save folder preferences without instance administration", a
   });
   await page.goto("/settings?tab=playback");
   await expect(page.getByRole("heading", { name: /^Folder preference/ })).toBeVisible();
-  await page.getByRole("button", { name: "Save playback settings", exact: true }).click();
+  await page.getByRole("button", { name: "Save folder preferences", exact: true }).click();
   await expect.poll(() => saves.length).toBe(1);
   expect(Object.keys(saves[0])).toEqual(["directoryRoutingRules"]);
   expect(instanceRequests).toBe(0);
@@ -1715,7 +1737,14 @@ test("a remote source's library work check runs and schedules from its row", asy
   const runs: unknown[] = [];
   const settingsWrites: SourcePresenceCheckSettings[] = [];
   let presenceCheck: FileSourcePresenceCheck = {
-    lastRun: { id: 61, status: "succeeded", at: fixtureTimestamp, checkedWorks: 100, availableWorks: 12 },
+    lastRun: {
+      id: 61,
+      status: "succeeded",
+      at: fixtureTimestamp,
+      checkedWorks: 100,
+      availableWorks: 12,
+      indexIncompleteWorks: 0,
+    },
     nextRunAt: null,
     options: { sourceId: 8, library: "local", filter: "no_remote_source", limit: 100 },
     startup: { enabled: false },
@@ -1779,6 +1808,283 @@ test("a remote source's library work check runs and schedules from its row", asy
   await expect.poll(() => runs).toEqual([{ sourceId: 8, library: "local", filter: "no_remote_source", limit: 250 }]);
   await expect(dialog).toHaveCount(0);
   await expect(page.getByText("Library work check queued as run #62.", { exact: true })).toBeVisible();
+});
+
+test("remote source cards show the health a work check or a DLTree sync records", async ({ page }) => {
+  const syncState = {
+    revision: 1,
+    lastSuccessAt: fixtureTimestamp,
+    lastAttemptAt: fixtureTimestamp,
+    entryCount: 2,
+    skippedCount: 0,
+    syncing: false,
+  };
+  let index = fileSourceFixture({
+    id: 12,
+    code: "example-index",
+    displayName: "Example Index",
+    sourceType: "dltree",
+    priority: 40,
+    config: { syncIntervalHours: 24 },
+    endpoint: { ...fileSourceFixture().endpoint, baseUrl: "https://index.example", apiUrl: "https://index.example" },
+    healthStatus: "unavailable",
+    sync: { ...syncState, lastStatus: "unavailable" },
+  });
+  await mockCacheSettings(page, () => undefined, undefined, undefined, undefined, true, [index]);
+  const remote = fileSourceFixture({
+    id: 8,
+    code: "example-remote",
+    displayName: "Example Remote",
+    sourceType: "kikoeru_compatible",
+    priority: 30,
+    endpoint: {
+      ...fileSourceFixture().endpoint,
+      baseUrl: "https://remote.example",
+      apiUrl: "https://api.remote.example",
+    },
+  });
+  const check = (status: string): FileSourcePresenceCheck => ({
+    lastRun: { id: 61, status, at: fixtureTimestamp, checkedWorks: 0, availableWorks: 0, indexIncompleteWorks: 0 },
+    nextRunAt: null,
+    options: { sourceId: 8, library: "local", filter: "no_remote_source", limit: 100 },
+    startup: { enabled: false },
+    schedule: { enabled: false, intervalMinutes: 1440 },
+  });
+  // A work check that a save queued runs until the test ends it, and then has
+  // recorded the source as unavailable.
+  let running = true;
+  let listReads = 0;
+  await page.route("**/api/file-sources", async (route) => {
+    if (route.request().method() !== "GET") return route.fallback();
+    listReads += 1;
+    await route.fulfill({
+      json: [
+        {
+          ...remote,
+          healthStatus: running ? "unknown" : "unavailable",
+          presenceCheck: check(running ? "running" : "failed"),
+        },
+        index,
+      ] satisfies FileSource[],
+    });
+  });
+  await page.route("**/api/file-sources/12/dltree-sync", async (route) => {
+    index = { ...index, healthStatus: "healthy", sync: { ...syncState, lastStatus: "ok" } };
+    await route.fulfill({ json: { synced: true, unchanged: false, source: index } });
+  });
+
+  await page.goto("/system?tab=library");
+  const libraries = page.getByRole("region", { name: "Libraries", exact: true });
+  const remoteCard = libraries.getByRole("button", { name: /^Example Remote/ });
+  const indexCard = libraries.getByRole("button", { name: /^Example Index/ });
+  await expect(indexCard).toContainText("Unavailable");
+  await expect(remoteCard).toContainText("Not checked");
+
+  // The card follows the check when it ends, without reloading the page.
+  await expect.poll(() => listReads).toBeGreaterThan(0);
+  running = false;
+  await expect(remoteCard).toContainText("Unavailable", { timeout: 10_000 });
+
+  // Sync now shows the health the sync recorded on the whole card.
+  await libraries.getByRole("button", { name: "Sync now", exact: true }).click();
+  await expect(indexCard).toContainText("Healthy");
+});
+
+test("@desktop the OpenList index panel opens folders on demand and follows a run it starts", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 900 });
+  const summary: OpenListIndexSummary = {
+    status: "partial",
+    running: false,
+    followUp: false,
+    works: 12,
+    dirs: { listed: 2, pending: 4, failed: 1 },
+    lastCompleteAt: null,
+    lastAttemptAt: fixtureTimestamp,
+    stopReason: "unauthorized",
+    cards: null,
+  };
+  const source = fileSourceFixture({
+    id: 9,
+    code: "example-openlist",
+    displayName: "Example OpenList",
+    sourceType: "openlist",
+    priority: 30,
+    config: { rootPath: "/works", scanDepth: 3 },
+    endpoint: { ...fileSourceFixture().endpoint, baseUrl: "https://files.example", apiUrl: "https://files.example" },
+    catalog: false,
+    openListIndex: summary,
+  });
+  await mockCacheSettings(page, () => undefined, undefined, undefined, undefined, true, [source]);
+
+  const dir = (overrides: Partial<OpenListIndexDir> & Pick<OpenListIndexDir, "path" | "name">): OpenListIndexDir => ({
+    depth: 1,
+    status: "listed",
+    running: false,
+    errorKind: null,
+    listedAt: fixtureTimestamp,
+    attemptedAt: fixtureTimestamp,
+    dirCount: 0,
+    workCount: 0,
+    subtree: { works: 0, pending: 0, failed: 0 },
+    expandable: false,
+    ...overrides,
+  });
+  const root = dir({
+    path: "/works",
+    name: "works",
+    depth: 0,
+    dirCount: 3,
+    workCount: 2,
+    subtree: { works: 12, pending: 4, failed: 1 },
+    expandable: true,
+  });
+  const circleA = dir({
+    path: "/works/Circle A",
+    name: "Circle A",
+    dirCount: 1,
+    workCount: 10,
+    subtree: { works: 10, pending: 0, failed: 0 },
+    expandable: true,
+  });
+  let circleB = dir({
+    path: "/works/Circle B",
+    name: "Circle B",
+    status: "failed",
+    errorKind: "timeout",
+    listedAt: null,
+    subtree: { works: 0, pending: 0, failed: 1 },
+  });
+  const circleC = dir({
+    path: "/works/Circle C",
+    name: "Circle C",
+    status: "pending",
+    listedAt: null,
+    attemptedAt: null,
+    subtree: { works: 0, pending: 4, failed: 0 },
+  });
+  const run: OpenListIndexRun = {
+    kind: "refresh",
+    path: "/works/Circle B",
+    recursive: false,
+    startedAt: fixtureTimestamp,
+    dirsListed: 0,
+    dirsPending: 1,
+    dirsFailed: 0,
+    worksFound: 0,
+  };
+  let state: OpenListIndexState = {
+    ...summary,
+    sourceId: 9,
+    rootPath: "/works",
+    scanDepth: 3,
+    run: null,
+    refreshBypassesServerCache: false,
+  };
+  const dirRequests: string[] = [];
+  const noCards: OpenListCardCoverage = {
+    codes: 0,
+    described: 0,
+    found: 0,
+    notFound: 0,
+    remaining: 0,
+    foundOlderThan: {},
+  };
+  const runRequests: unknown[] = [];
+  let stateReads = 0;
+  await page.route("**/api/file-sources/9/openlist-index", async (route) => {
+    stateReads += 1;
+    // The run that the panel starts ends on the second read after it.
+    if (state.running && stateReads > 1) {
+      circleB = {
+        ...circleB,
+        status: "listed",
+        errorKind: null,
+        listedAt: fixtureTimestamp,
+        subtree: { works: 0, pending: 0, failed: 0 },
+      };
+      state = { ...state, running: false, run: null, dirs: { listed: 3, pending: 4, failed: 0 }, stopReason: null };
+    }
+    await route.fulfill({ json: state });
+  });
+  await page.route("**/api/file-sources/9/openlist-index/dirs?*", async (route) => {
+    const path = new URL(route.request().url()).searchParams.get("path") ?? "";
+    dirRequests.push(path);
+    const listing: OpenListIndexDirListing =
+      path === "/works/Circle A"
+        ? {
+            dir: circleA,
+            children: [dir({ path: "/works/Circle A/Series", name: "Series", depth: 2 })],
+            cards: noCards,
+          }
+        : { dir: root, children: [circleA, circleB, circleC], cards: noCards };
+    await route.fulfill({ json: listing });
+  });
+  await page.route("**/api/file-sources/9/openlist-index/dirs", async (route) => {
+    dirRequests.push("");
+    await route.fulfill({
+      json: { dir: root, children: [circleA, circleB, circleC], cards: noCards } satisfies OpenListIndexDirListing,
+    });
+  });
+  await page.route("**/api/file-sources/9/openlist-index/works?*", async (route) => {
+    const path = new URL(route.request().url()).searchParams.get("path");
+    await route.fulfill({
+      json: {
+        works:
+          path === "/works"
+            ? [{ code: "RJ00000001", name: "Example Work One", path: "/works/RJ00000001", modifiedAt: null }]
+            : [],
+        total: path === "/works" ? 1 : 0,
+        page: 1,
+        pageSize: 50,
+      } satisfies OpenListIndexWorksPage,
+    });
+  });
+  await page.route("**/api/file-sources/9/openlist-index/runs", async (route) => {
+    runRequests.push(route.request().postDataJSON());
+    stateReads = 0;
+    state = { ...state, running: true, run };
+    await route.fulfill({ status: 202, json: state });
+  });
+
+  await page.goto("/system?tab=library");
+  const libraries = page.getByRole("region", { name: "Libraries", exact: true });
+  await expect(
+    libraries.getByText("12 works · incomplete: 4 folders not listed, 1 failed · Last run stopped: Sign-in refused", {
+      exact: true,
+    }),
+  ).toBeVisible();
+  await expect(libraries.getByRole("button", { name: "Continue", exact: true })).toBeVisible();
+
+  await libraries.getByRole("button", { name: "Open the index of Example OpenList", exact: true }).click();
+  const panel = page.getByRole("dialog", { name: "OpenList index" });
+  // The root opens with the panel and shows its own work folders.
+  await expect(panel.getByRole("button", { name: /^Circle B/ })).toContainText("Timed out");
+  await expect(panel.getByText("Example Work One", { exact: true })).toBeVisible();
+  expect(dirRequests).not.toContain("/works/Circle A");
+
+  // A folder is read only once it is opened.
+  await panel.getByRole("button", { name: "Expand Circle A", exact: true }).click();
+  await expect(panel.getByRole("button", { name: /^Series/ })).toBeVisible();
+  expect(dirRequests).toContain("/works/Circle A");
+
+  // Problems only keeps the branches with something to list or fix.
+  await panel.getByRole("switch", { name: "Problems only", exact: true }).click();
+  await expect(panel.getByRole("button", { name: /^Circle A/ })).toHaveCount(0);
+  await expect(panel.getByRole("button", { name: /^Circle C/ })).toContainText("Not listed");
+
+  await panel.getByRole("button", { name: /^Circle B/ }).click();
+  await expect(panel.getByText(/^Timed out · tried /)).toBeVisible();
+  await expect(panel.getByText(/answers a refresh from its own cache/)).toBeVisible();
+  await panel.getByRole("button", { name: "Refresh this folder", exact: true }).click();
+  expect(runRequests).toEqual([{ action: "refresh", path: "/works/Circle B", recursive: false }]);
+  await expect(panel.getByRole("progressbar", { name: "Refreshing /works/Circle B" })).toBeVisible();
+  await expect(panel.getByRole("button", { name: "Refresh this folder", exact: true })).toBeDisabled();
+
+  // Polling follows the run to its end, and the card behind the panel with it.
+  await expect(panel.getByRole("progressbar")).toHaveCount(0, { timeout: 10_000 });
+  await expect(panel.getByRole("button", { name: /^Circle B/ })).toHaveCount(0);
+  await panel.getByRole("button", { name: "Close", exact: true }).click();
+  await expect(libraries.getByText("12 works · incomplete: 4 folders not listed", { exact: true })).toBeVisible();
 });
 
 test("@desktop cleanup works searches only when asked and keeps its pages while away", async ({ page }) => {

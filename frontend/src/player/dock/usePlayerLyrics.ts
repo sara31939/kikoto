@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useState } from "react";
 
 import { api, type TimedLyricsResult } from "@/lib/api";
+import { useOfflineSwitch } from "@/hooks/useOfflineDownloads";
 import { startLoad } from "@/lib/effectScope";
+import { offlineLyricsURLFor, readOfflineLyrics } from "@/lib/offlineStore";
 import {
   activeTimedLyricIndex,
   offsetTimedLyrics,
@@ -30,7 +32,8 @@ export function usePlayerLyrics({
   changeLyricsOffset: (target: LyricsPreferenceTarget, offsetMs: number) => void;
 }) {
   const [lyricsFile, setLyricsFile] = useState<TimedLyricsResult | null>(null);
-  const [lyricsError, setLyricsError] = useState("");
+  const [lyricsError, setLyricsError] = useState<unknown>(null);
+  const [attempt, setAttempt] = useState(0);
   const [activeLyricsLocationId, setActiveLyricsLocationId] = useState<number | null>(null);
   const [usingAutomaticLyrics, setUsingAutomaticLyrics] = useState(true);
   const lyricsOffsetMs = track?.lyricsOffsetMs ?? 0;
@@ -40,6 +43,9 @@ export function usePlayerLyrics({
   );
   const parsedLyrics = useMemo(() => offsetTimedLyrics(fileLyrics, lyricsOffsetMs), [fileLyrics, lyricsOffsetMs]);
   const activeLyricsChoice = track?.lyricsChoices?.find((choice) => choice.locationId === activeLyricsLocationId);
+  // Turning reading downloads online on or off, or entering offline mode, loads the lyrics again from the other side.
+  const offlineSwitch = useOfflineSwitch();
+  const downloadsPreferred = offlineSwitch.offlineMode || offlineSwitch.manualOffline || offlineSwitch.readLocal;
 
   useEffect(() => {
     if (!track) {
@@ -57,20 +63,26 @@ export function usePlayerLyrics({
 
   useEffect(() => {
     setLyricsFile(null);
-    setLyricsError("");
+    setLyricsError(null);
     if (!activeLyricsLocationId) return;
     // The server reads the file where its bytes are, within its text preview
     // limit, and returns its timed lines.
     const lyricsURL = activeLyricsChoice?.url;
+    // A downloaded lyrics file plays its parsed result from this device first.
+    const downloadedURL = offlineLyricsURLFor({ locationId: activeLyricsLocationId, url: lyricsURL });
     return startLoad(
       (signal) =>
-        lyricsURL ? api.getTextUrlLyrics(lyricsURL, signal) : api.getMediaLyrics(activeLyricsLocationId, signal),
+        downloadedURL
+          ? readOfflineLyrics(downloadedURL, signal)
+          : lyricsURL
+            ? api.getTextUrlLyrics(lyricsURL, signal)
+            : api.getMediaLyrics(activeLyricsLocationId, signal),
       {
         onSuccess: setLyricsFile,
-        onError: (error) => setLyricsError(error instanceof Error ? error.message : "Lyrics preview failed."),
+        onError: setLyricsError,
       },
     );
-  }, [activeLyricsChoice?.url, activeLyricsLocationId]);
+  }, [activeLyricsChoice?.url, activeLyricsLocationId, attempt, downloadsPreferred]);
 
   const selectLyricsLocation = (locationId: number | null) => {
     if (!track) return;
@@ -91,7 +103,9 @@ export function usePlayerLyrics({
     lyricsText: lyricsFile === null ? null : (lyricsFile.text ?? ""),
     /** The file's lines before the listener's offset; a new file is a new object. */
     fileLyrics,
+    /** Why the file did not load, else null. */
     lyricsError,
+    reloadLyrics: () => setAttempt((value) => value + 1),
     activeLyricsLocationId,
     activeLyricsChoice,
     usingAutomaticLyrics,

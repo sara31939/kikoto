@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 
 	"github.com/yexca/kikoto/backend/internal/workflow"
@@ -88,6 +87,10 @@ type mediaCleanupCheckpoint struct {
 	Retained       []unlinkedWorkMaintenanceSkip `json:"retained,omitempty"`
 	ClearedRatings int64                         `json:"clearedRatings,omitempty"`
 	ClearedMarks   int64                         `json:"clearedMarks,omitempty"`
+
+	// causes is why the failures of this execution happened. A resumed run
+	// starts without the earlier ones.
+	causes workflow.FailureTally
 }
 
 type mediaCleanupChangedLocation struct {
@@ -294,7 +297,7 @@ func (s *Server) insertMediaCleanupWorkflow(ctx context.Context, targets []media
 	if err != nil {
 		return 0, 0, err
 	}
-	if err := tx.Commit(); err != nil {
+	if err := s.workflowStore.CommitQueuedJob(tx); err != nil {
 		return 0, 0, err
 	}
 	return runID, jobID, nil
@@ -618,7 +621,7 @@ func (s *Server) finishCancelledMediaCleanup(ctx context.Context, job workflowJo
 func (s *Server) executeMediaLocationCleanupJob(ctx context.Context, job workflowJobRecord) error {
 	payload, checkpoint, err := decodeMediaCleanupExecution(job)
 	if err != nil {
-		s.failJobOrLog(context.WithoutCancel(ctx), job, err.Error())
+		s.failJobOrLog(context.WithoutCancel(ctx), job, err)
 		return err
 	}
 	statusCtx := context.WithoutCancel(ctx)
@@ -640,7 +643,7 @@ func (s *Server) executeMediaLocationCleanupJob(ctx context.Context, job workflo
 	}
 	workIDs, err := mediaCleanupForgetWorkIDs(payload)
 	if err != nil {
-		s.failJobOrLog(statusCtx, job, err.Error())
+		s.failJobOrLog(statusCtx, job, err)
 		return err
 	}
 	if stopped, err := s.stopMediaCleanupIfNeeded(ctx, statusCtx, job.RunID, finishCancelled); stopped {
@@ -788,7 +791,7 @@ func (s *Server) clearMediaCleanupTarget(ctx context.Context, target mediaCleanu
 
 func (s *Server) failMediaCleanupTarget(ctx context.Context, job workflowJobRecord, err error) error {
 	logWorkflowWriteError(ctx, "restore cleanup folders", job, s.restoreMediaCleanupFolders(ctx, job.RunID))
-	s.failJobOrLog(ctx, job, err.Error())
+	s.failJobOrLog(ctx, job, err)
 	return err
 }
 
@@ -841,11 +844,11 @@ func (s *Server) finishMediaCleanupExecution(
 		return finishCancelled()
 	}
 	if payload.Mode == mediaCleanupFilesOnly {
-		status := "succeeded"
+		result := workflow.JobResult{Status: "succeeded"}
 		if len(checkpoint.ChangedLocations) > 0 {
-			status = "partial"
+			result.Status, result.FailureCode = "partial", workflow.FailureInputChanged
 		}
-		return s.finishMediaCleanupFilesOnly(ctx, tx, job, status, fileOutput, finishCancelled)
+		return s.finishMediaCleanupFilesOnly(ctx, tx, job, result, fileOutput, len(payload.Targets), finishCancelled)
 	}
 	return s.finishMediaCleanupForget(ctx, tx, job, payload, checkpoint, workIDs, fileOutput, finishCancelled)
 }
@@ -854,44 +857,49 @@ func (s *Server) finishMediaCleanupFilesOnly(
 	ctx context.Context,
 	tx *sql.Tx,
 	job workflowJobRecord,
-	runStatus string,
+	result workflow.JobResult,
 	fileOutput map[string]any,
+	targets int,
 	finishCancelled func() error,
 ) error {
-	output := mustJSON(fileOutput)
-	updates := []struct {
-		query string
-		args  []any
-	}{
-		{"UPDATE workflow_node_run SET status = 'succeeded', output_json = ?, finished_at = CURRENT_TIMESTAMP WHERE id = ? AND status IN ('queued', 'running')", []any{output, job.NodeRunID}},
-		{"UPDATE workflow_job SET status = 'succeeded', progress_current = progress_total, locked_by = '', locked_at = NULL, heartbeat_at = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND status = 'running'", []any{job.ID}},
-		{"UPDATE workflow_run SET status = ?, summary_json = ?, finished_at = CURRENT_TIMESTAMP WHERE id = ? AND status IN ('queued', 'running')", []any{runStatus, output, job.RunID}},
+	result.JobStatus = "succeeded"
+	result.Nodes = []workflow.NodeResult{{NodeRunID: job.NodeRunID, Status: "succeeded", Output: fileOutput}}
+	result.Progress = &workflow.JobProgress{Current: targets, Total: targets}
+	result.Summary = fileOutput
+	settled, err := workflow.FinishJobTx(ctx, tx, job.lease(), result)
+	if err != nil {
+		return err
 	}
-	for _, update := range updates {
-		affected, err := execMediaCleanupUpdate(ctx, tx, update.query, update.args...)
-		if err != nil {
-			return err
-		}
-		if !affected {
-			_ = tx.Rollback()
-			return finishCancelled()
-		}
+	if !settled {
+		_ = tx.Rollback()
+		return s.settleRefusedMediaCleanup(ctx, job, finishCancelled)
 	}
+	return s.commitMediaCleanupResult(ctx, tx, job)
+}
+
+// commitMediaCleanupResult commits a finished cleanup. When the commit fails,
+// the folders the run claimed go back to their works and the run fails.
+func (s *Server) commitMediaCleanupResult(ctx context.Context, tx *sql.Tx, job workflowJobRecord) error {
 	if err := tx.Commit(); err != nil {
 		logWorkflowWriteError(ctx, "restore cleanup folders", job, s.restoreMediaCleanupFolders(ctx, job.RunID))
-		s.failJobOrLog(ctx, job, err.Error())
+		s.failJobOrLog(ctx, job, err)
 		return err
 	}
 	return nil
 }
 
-func execMediaCleanupUpdate(ctx context.Context, tx *sql.Tx, query string, args ...any) (bool, error) {
-	result, err := tx.ExecContext(ctx, query, args...)
+// settleRefusedMediaCleanup ends a cleanup whose result was refused. A
+// cancelled run is settled as every cancelled cleanup is; a job that lost its
+// lease otherwise belongs to whoever holds it now.
+func (s *Server) settleRefusedMediaCleanup(ctx context.Context, job workflowJobRecord, finishCancelled func() error) error {
+	cancelled, err := s.mediaCleanupRunCancelled(ctx, job.RunID)
 	if err != nil {
-		return false, err
+		return err
 	}
-	affected, err := result.RowsAffected()
-	return affected > 0, err
+	if !cancelled {
+		return errWorkflowJobLeaseLost
+	}
+	return finishCancelled()
 }
 
 type mediaCleanupForgetResult struct {
@@ -899,6 +907,7 @@ type mediaCleanupForgetResult struct {
 	forgetNodeID   int64
 	status         string
 	runStatus      string
+	failureCode    workflow.FailureCode
 	forgetOutput   map[string]any
 	combinedOutput map[string]any
 }
@@ -929,9 +938,13 @@ func (s *Server) prepareMediaCleanupForget(
 	if partial {
 		status = "partial"
 	}
-	runStatus := status
+	runStatus, failureCode := status, workflow.FailureCode("")
 	if len(checkpoint.ChangedLocations) > 0 {
 		runStatus = "partial"
+		// A work kept for another source is a second reason of its own.
+		if !partial {
+			failureCode = workflow.FailureInputChanged
+		}
 	}
 	forgetOutput := map[string]any{
 		"forgotten_family_count": purge.DeletedFamilyCount,
@@ -955,7 +968,7 @@ func (s *Server) prepareMediaCleanupForget(
 		combinedOutput["changed_locations"] = checkpoint.ChangedLocations
 	}
 	return mediaCleanupForgetResult{
-		purge: purge, forgetNodeID: forgetNodeID, status: status, runStatus: runStatus,
+		purge: purge, forgetNodeID: forgetNodeID, status: status, runStatus: runStatus, failureCode: failureCode,
 		forgetOutput: forgetOutput, combinedOutput: combinedOutput,
 	}, nil
 }
@@ -974,32 +987,20 @@ func (s *Server) finishMediaCleanupForget(
 	if err != nil {
 		return err
 	}
-	updates := []struct {
-		query string
-		args  []any
-	}{
-		{"UPDATE workflow_node_run SET status = 'succeeded', output_json = ?, finished_at = CURRENT_TIMESTAMP WHERE id = ? AND status IN ('queued', 'running')", []any{mustJSON(fileOutput), job.NodeRunID}},
-		{"UPDATE workflow_job SET status = 'succeeded', progress_current = progress_total, locked_by = '', locked_at = NULL, heartbeat_at = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND status = 'running'", []any{job.ID}},
+	settled, err := workflow.FinishJobTx(ctx, tx, job.lease(), workflow.JobResult{
+		Status: result.runStatus, JobStatus: "succeeded", FailureCode: result.failureCode,
+		Nodes: []workflow.NodeResult{
+			{NodeRunID: job.NodeRunID, Status: "succeeded", Output: fileOutput},
+			{NodeRunID: result.forgetNodeID, Status: result.status, Output: result.forgetOutput},
+		},
+		Progress: &workflow.JobProgress{Current: len(payload.Targets), Total: len(payload.Targets)}, Summary: result.combinedOutput,
+	})
+	if err != nil {
+		return err
 	}
-	for _, update := range updates {
-		affected, err := execMediaCleanupUpdate(ctx, tx, update.query, update.args...)
-		if err != nil {
-			return err
-		}
-		if !affected {
-			_ = tx.Rollback()
-			return finishCancelled()
-		}
-	}
-	if result.forgetNodeID > 0 {
-		affected, err := execMediaCleanupUpdate(ctx, tx, "UPDATE workflow_node_run SET status = ?, output_json = ?, finished_at = CURRENT_TIMESTAMP WHERE id = ? AND status IN ('queued', 'running')", result.status, mustJSON(result.forgetOutput), result.forgetNodeID)
-		if err != nil {
-			return err
-		}
-		if !affected {
-			_ = tx.Rollback()
-			return finishCancelled()
-		}
+	if !settled {
+		_ = tx.Rollback()
+		return s.settleRefusedMediaCleanup(ctx, job, finishCancelled)
 	}
 	if len(result.purge.Skipped) > 0 {
 		if err := workflow.InsertEvent(ctx, tx, job.RunID, workflow.EventSpec{
@@ -1010,168 +1011,7 @@ func (s *Server) finishMediaCleanupForget(
 			return err
 		}
 	}
-	affected, err := execMediaCleanupUpdate(ctx, tx, "UPDATE workflow_run SET status = ?, summary_json = ?, finished_at = CURRENT_TIMESTAMP WHERE id = ? AND status IN ('queued', 'running')", result.runStatus, mustJSON(result.combinedOutput), job.RunID)
-	if err != nil {
-		return err
-	}
-	if !affected {
-		_ = tx.Rollback()
-		return finishCancelled()
-	}
-	if err := tx.Commit(); err != nil {
-		logWorkflowWriteError(ctx, "restore cleanup folders", job, s.restoreMediaCleanupFolders(ctx, job.RunID))
-		s.failJobOrLog(ctx, job, err.Error())
-		return err
-	}
-	return nil
-}
-
-func (s *Server) clearLocalWorkRoot(ctx context.Context, target mediaCleanupTarget) (bool, error) {
-	// On an offline pool the folder Kikoto would find is not the indexed one,
-	// and an empty mount point would mark every file unavailable.
-	if err := s.ensureLibraryPathOnline(ctx, target.Path); err != nil {
-		return false, err
-	}
-	// The lyrics folder's marker is never indexed, so no file target removes
-	// it; it goes with the folder that holds it.
-	if err := s.removeLyricsRootMarker(target.Path); err != nil {
-		return false, err
-	}
-	// Nor are the sidecars a NAS or operating system keeps beside the files,
-	// such as Thumbs.db or @eaDir; they go with the folder as in a merge.
-	absoluteRoot, err := validateDestructivePath(s.cfg.DataRoot, target.Path, true, true)
-	if err != nil {
-		return false, err
-	}
-	if err := s.removeWorkFolderEditMergeSidecars(absoluteRoot); err != nil {
-		return false, err
-	}
-	rootPath, err := validateDestructiveDirectoryTree(s.cfg.DataRoot, target.Path)
-	if err != nil {
-		return false, err
-	}
-	directories, err := collectLocalWorkRootDirectories(rootPath)
-	if err != nil {
-		return false, err
-	}
-	deleted, err := s.removeLocalWorkRootDirectories(rootPath, directories)
-	if err != nil {
-		return false, err
-	}
-	if err := s.markLocalWorkRootUnavailable(ctx, target); err != nil {
-		return false, err
-	}
-	return deleted, nil
-}
-
-func collectLocalWorkRootDirectories(rootPath string) ([]string, error) {
-	directories := []string{}
-	err := filepath.WalkDir(rootPath, func(path string, entry os.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			if errors.Is(walkErr, os.ErrNotExist) && path == rootPath {
-				return nil
-			}
-			return walkErr
-		}
-		info, infoErr := entry.Info()
-		if infoErr != nil {
-			return infoErr
-		}
-		if unsafeFetchStagingEntry(info) || !entry.IsDir() {
-			return fmt.Errorf("local work root still contains %s", filepath.ToSlash(path))
-		}
-		directories = append(directories, path)
-		return nil
-	})
-	if err != nil {
-		return nil, err
-	}
-	sort.Slice(directories, func(i, j int) bool { return len(directories[i]) > len(directories[j]) })
-	return directories, nil
-}
-
-func (s *Server) removeLocalWorkRootDirectories(rootPath string, directories []string) (bool, error) {
-	deleted := false
-	for _, directory := range directories {
-		if _, err := validateDestructivePath(s.cfg.DataRoot, relativeDataPath(s.cfg.DataRoot, directory), false, true); err != nil {
-			return false, err
-		}
-		if err := os.Remove(directory); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return false, err
-		} else if err == nil && directory == rootPath {
-			deleted = true
-		}
-	}
-	return deleted, nil
-}
-
-func (s *Server) markLocalWorkRootUnavailable(ctx context.Context, target mediaCleanupTarget) error {
-	tx, err := beginTxWithDatabaseBusyRetry(ctx, s.db)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
-	if err := markLocalWorkRootUnavailableTx(ctx, tx, target); err != nil {
-		return err
-	}
-	return tx.Commit()
-}
-
-// markLocalWorkRootUnavailableTx records in tx that a local work root and its
-// files left the library.
-func markLocalWorkRootUnavailableTx(ctx context.Context, tx *sql.Tx, target mediaCleanupTarget) error {
-	root := normalizeFolderRootPath(target.Path)
-	if _, err := tx.ExecContext(ctx, `
-		UPDATE media_file_location
-		SET availability = 'unavailable', last_checked_at = CURRENT_TIMESTAMP
-		WHERE file_source_id = ? AND location_type = 'local'
-			AND media_item_id IN (SELECT id FROM media_item WHERE work_id = ?)
-			AND (path = ? OR substr(path, 1, length(?) + 1) = ? || '/')
-	`, target.SourceID, target.WorkID, root, root, root); err != nil {
-		return err
-	}
-	if target.FolderID > 0 {
-		if _, err := tx.ExecContext(ctx, `
-			UPDATE work_folder_location
-			SET state = 'ignored', cleanup_run_id = NULL, updated_at = CURRENT_TIMESTAMP
-			WHERE id = ? AND work_id = ? AND file_source_id = ? AND root_path = ?
-				AND state = 'pending_cleanup'
-				AND (cleanup_run_id = ? OR (? = 0 AND cleanup_run_id IS NULL))
-		`, target.FolderID, target.WorkID, target.SourceID, root, target.CleanupRunID, target.CleanupRunID); err != nil {
-			return err
-		}
-	}
-	var available int
-	if err := tx.QueryRowContext(ctx, `
-		SELECT EXISTS (
-			SELECT 1
-			FROM media_file_location AS location
-			INNER JOIN media_item AS item ON item.id = location.media_item_id
-			WHERE item.work_id = ? AND location.file_source_id = ?
-			AND location.location_type = 'local' AND location.availability = 'available'
-		) OR EXISTS (
-			SELECT 1 FROM work_folder_location
-			WHERE work_id = ? AND file_source_id = ? AND state = 'active'
-		)
-	`, target.WorkID, target.SourceID, target.WorkID, target.SourceID).Scan(&available); err != nil {
-		return err
-	}
-	remainingRoot := ""
-	_ = tx.QueryRowContext(ctx, `
-		SELECT root_path FROM work_folder_location
-		WHERE work_id = ? AND file_source_id = ? AND state = 'active'
-		ORDER BY is_primary DESC, updated_at DESC, id ASC LIMIT 1
-	`, target.WorkID, target.SourceID).Scan(&remainingRoot)
-	if _, err := tx.ExecContext(ctx, `
-		UPDATE work_source_presence
-		SET availability = CASE WHEN ? <> 0 THEN 'available' ELSE 'unavailable' END,
-			source_url = CASE WHEN ? <> '' THEN ? ELSE source_url END,
-			last_checked_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
-		WHERE work_id = ? AND file_source_id = ? AND presence_type = 'local'
-	`, available, remainingRoot, remainingRoot, target.WorkID, target.SourceID); err != nil {
-		return err
-	}
-	return nil
+	return s.commitMediaCleanupResult(ctx, tx, job)
 }
 
 func (s *Server) clearLocalMediaLocation(ctx context.Context, locationID int64, relPath string) (bool, error) {

@@ -25,6 +25,7 @@ import type { FolderEditReveal } from "@/features/work-detail/folder-edit/folder
 import { formatBytes } from "@/features/work-detail/media/mediaTreeModel";
 import type { RemoteFetchFileDecision, RemoteFetchResolution } from "@/lib/api";
 import { naturalNameCompare } from "@/lib/naturalNameOrder";
+import { targetConflictText } from "@/lib/remoteFetchPlan";
 import { cn } from "@/lib/tailwindClassNames";
 
 /**
@@ -38,7 +39,8 @@ export function PaneSwitch<Pane extends string>({
   value,
   onChange,
 }: {
-  panes: readonly { value: Pane; label: string; count: number }[];
+  /** A view without a `count` shows its label alone. */
+  panes: readonly { value: Pane; label: string; count?: number }[];
   value: Pane;
   onChange: (pane: Pane) => void;
 }) {
@@ -62,9 +64,18 @@ export function PaneSwitch<Pane extends string>({
             )}
           >
             <span className="truncate">{pane.label}</span>
-            <span aria-hidden="true" className="rounded-full bg-background/60 px-1.5 text-3xs tabular-nums">
-              {pane.count}
-            </span>
+            {(pane.count !== undefined || stacked) && (
+              <span
+                aria-hidden="true"
+                className={cn(
+                  "rounded-full bg-background/60 px-1.5 text-3xs tabular-nums",
+                  // Stacked labels line up, with or without a count below them.
+                  pane.count === undefined && "invisible",
+                )}
+              >
+                {pane.count ?? 0}
+              </span>
+            )}
           </button>
         ))}
       </div>
@@ -533,6 +544,7 @@ export function ResultRow({
     targetPath: entry.path,
   };
   const showEditor = Boolean(item && (item.targetConflict || current.resolution !== "auto"));
+  const conflictText = item ? targetConflictText(item) : "";
   const source = item
     ? item.sourceKind === "remote"
       ? t("folderEdit.fromSource", { source: `${item.remoteSourceName} · ${item.remoteCode ?? ""}` })
@@ -592,13 +604,7 @@ export function ResultRow({
               />
             </label>
           )}
-          {item.targetBlock ? (
-            <div className="text-destructive">
-              {t(`folderEdit.targetBlock.${item.targetBlock}`, { path: item.targetBlocker ?? "" })}
-            </div>
-          ) : (
-            item.targetConflictReason && <div className="text-destructive">{item.targetConflictReason}</div>
-          )}
+          {conflictText && <div className="text-destructive">{conflictText}</div>}
         </div>
       )}
     </div>

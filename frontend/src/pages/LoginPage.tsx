@@ -2,40 +2,40 @@ import { Lock, LogIn } from "lucide-react";
 import { FormEvent, useState } from "react";
 import { useTranslation } from "react-i18next";
 
+import { FailureNotice } from "@/components/failure/FailureNotice";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
+import { Field } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { useAuth } from "@/auth/AuthProvider";
+import { UiLanguageSelect } from "@/components/UiLanguageSelect";
 import { ApiError } from "@/lib/api";
-import { clearStoredServerURL, getStoredServerURL, isNativeApp } from "@/lib/serverConfig";
+import { leaveStoredServer } from "@/lib/serverChange";
+import { getStoredServerURL, isNativeApp } from "@/lib/serverConfig";
 
 export function LoginPage({ embedded = false, onSuccess }: { embedded?: boolean; onSuccess?: () => void }) {
   const auth = useAuth();
   const { t } = useTranslation();
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
-  const [error, setError] = useState("");
+  const [failure, setFailure] = useState<{ title: string; error?: unknown } | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const mobileServerURL = isNativeApp() ? getStoredServerURL() : "";
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
-    setError("");
+    setFailure(null);
     setIsSubmitting(true);
     try {
       await auth.login(username, password);
       onSuccess?.();
     } catch (err) {
-      setError(
+      setFailure(
         err instanceof ApiError && err.status === 401
-          ? t("login.invalidCredentials")
+          ? { title: t("login.invalidCredentials") }
           : err instanceof ApiError && err.status === 429
-            ? t("login.tooManyAttempts")
-            : err instanceof TypeError
-              ? t("errors.network")
-              : err instanceof Error
-                ? err.message
-                : t("login.failed"),
+            ? { title: t("login.tooManyAttempts") }
+            : { title: t("login.failed"), error: err },
       );
     } finally {
       setIsSubmitting(false);
@@ -46,8 +46,11 @@ export function LoginPage({ embedded = false, onSuccess }: { embedded?: boolean;
     <Card className="w-full max-w-sm">
       <CardContent className="space-y-5 p-6">
         <div>
-          <div className="mb-3 grid h-10 w-10 place-items-center rounded-lg bg-secondary text-secondary-foreground">
-            <Lock className="h-5 w-5" />
+          <div className="mb-3 flex items-center justify-between gap-3">
+            <div className="grid h-10 w-10 shrink-0 place-items-center rounded-lg bg-secondary text-secondary-foreground">
+              <Lock className="h-5 w-5" />
+            </div>
+            {!embedded && <UiLanguageSelect className="w-auto" />}
           </div>
           <h1 className="text-xl font-semibold">{t("login.title")}</h1>
           <p className="mt-1 text-sm text-muted-foreground">{t("login.subtitle")}</p>
@@ -55,17 +58,15 @@ export function LoginPage({ embedded = false, onSuccess }: { embedded?: boolean;
         </div>
 
         <form className="space-y-3" onSubmit={submit}>
-          <label className="grid gap-1.5 text-sm font-medium">
-            {t("login.username")}
+          <Field label={t("login.username")} className="font-medium">
             <Input
               name="username"
               value={username}
               onChange={(event) => setUsername(event.target.value)}
               autoComplete="username"
             />
-          </label>
-          <label className="grid gap-1.5 text-sm font-medium">
-            {t("login.password")}
+          </Field>
+          <Field label={t("login.password")} className="font-medium">
             <Input
               name="password"
               type="password"
@@ -73,12 +74,8 @@ export function LoginPage({ embedded = false, onSuccess }: { embedded?: boolean;
               onChange={(event) => setPassword(event.target.value)}
               autoComplete="current-password"
             />
-          </label>
-          {error && (
-            <div className="rounded-md border border-error-border bg-error-surface px-3 py-2 text-sm text-error-foreground">
-              {error}
-            </div>
-          )}
+          </Field>
+          {failure && <FailureNotice size="line" title={failure.title} error={failure.error} />}
           <Button className="w-full" disabled={isSubmitting}>
             <LogIn className="h-4 w-4" />
             {isSubmitting ? t("login.signingIn") : t("account.signIn")}
@@ -89,12 +86,12 @@ export function LoginPage({ embedded = false, onSuccess }: { embedded?: boolean;
               className="w-full"
               variant="ghost"
               onClick={() => {
-                setError("");
+                setFailure(null);
                 setIsSubmitting(true);
-                void clearStoredServerURL()
+                void leaveStoredServer()
                   .then(() => window.location.reload())
                   .catch(() => {
-                    setError(t("serverGate.settingsUnavailable"));
+                    setFailure({ title: t("serverGate.settingsUnavailable") });
                     setIsSubmitting(false);
                   });
               }}

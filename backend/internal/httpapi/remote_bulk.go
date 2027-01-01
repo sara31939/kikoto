@@ -5,9 +5,11 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strings"
 
+	"github.com/yexca/kikoto/backend/internal/runfailure"
 	"github.com/yexca/kikoto/backend/internal/workflow"
 )
 
@@ -71,6 +73,9 @@ type remoteBulkWorkflowResult struct {
 	Failed    int      `json:"failed"`
 	Failures  []string `json:"failures"`
 	ChildRuns []int64  `json:"childRuns"`
+
+	// causes is why the failed codes failed.
+	causes workflow.FailureTally
 }
 
 type remoteBulkActionJobPayload struct {
@@ -133,16 +138,16 @@ func (s *Server) enqueueRemoteBulkWorkflowWith(ctx context.Context, payload remo
 func (s *Server) executeRemoteBulkActionJob(ctx context.Context, job workflowJobRecord) error {
 	var payload remoteBulkActionJobPayload
 	if err := decodeWorkflowJobPayload(job.PayloadJSON, &payload); err != nil {
-		s.failJobOrLog(ctx, job, err.Error())
+		s.failJobOrLog(ctx, job, err)
 		return err
 	}
 	owner, err := s.accountStore.LoadByID(ctx, payload.UserID)
 	if err != nil {
-		s.failJobOrLog(ctx, job, "Remote bulk requester is unavailable")
+		s.failUnavailableRequesterOrLog(ctx, job, err, "Remote bulk requester is unavailable")
 		return err
 	}
 	if missing := missingWorkflowGraphPermission(owner.Permissions, append([]string{"workflows:run"}, remoteBulkActionPermissions(payload.Action)...)); missing != "" {
-		s.failJobOrLog(ctx, job, "Remote bulk permission is no longer available")
+		s.failJobOrLog(ctx, job, workflow.NewCodedFailure(workflow.FailurePermissionRevoked, "Remote bulk permission is no longer available"))
 		return fmt.Errorf("remote bulk action requires permission %s", missing)
 	}
 	result := remoteBulkWorkflowResult{RunID: job.RunID, SourceID: payload.SourceID, Action: payload.Action, Codes: payload.Codes, Status: "succeeded", Failures: []string{}}
@@ -153,7 +158,7 @@ func (s *Server) executeRemoteBulkActionJob(ctx context.Context, job workflowJob
 	if result.Failed > 0 {
 		status = "partial"
 	}
-	return s.finishRemoteBulkWorkflowJob(ctx, job, status, result, nil)
+	return s.finishRemoteBulkWorkflowJob(ctx, job, status, result)
 }
 
 func (s *Server) startRemoteBulkWorkflow(ctx context.Context, payload remoteBulkActionJobPayload, beforeCommit func(tx *sql.Tx, runID int64) error) (int64, int64, error) {
@@ -206,7 +211,7 @@ func (s *Server) startRemoteBulkWorkflow(ctx context.Context, payload remoteBulk
 			return 0, 0, err
 		}
 	}
-	if err := tx.Commit(); err != nil {
+	if err := s.workflowStore.CommitQueuedJob(tx); err != nil {
 		return 0, 0, err
 	}
 	return runID, jobID, nil
@@ -250,6 +255,9 @@ func (s *Server) processRemoteBulkCode(ctx context.Context, bulkRunID int64, pay
 		fail("fetch", err)
 		return
 	}
+	if err := workflow.FollowChildRun(ctx, s.db, bulkRunID, saveResult.RunID); err != nil {
+		slog.Warn("follow bulk Fetch", "run_id", saveResult.RunID, "error", err)
+	}
 	result.Fetched++
 	result.ChildRuns = append(result.ChildRuns, saveResult.RunID)
 	if watchTargetID > 0 {
@@ -260,10 +268,10 @@ func (s *Server) processRemoteBulkCode(ctx context.Context, bulkRunID int64, pay
 func recordRemoteBulkFailure(result *remoteBulkWorkflowResult, code string, err error) {
 	result.Failed++
 	result.Failures = append(result.Failures, fmt.Sprintf("%s: %s", code, err.Error()))
+	result.causes.Add(runfailure.Classify(err))
 }
 
-func (s *Server) finishRemoteBulkWorkflow(ctx context.Context, runID int64, dispatchNodeID int64, status string, result remoteBulkWorkflowResult, runErr error) error {
-	result.Status = status
+func (s *Server) finishRemoteBulkWorkflowJob(ctx context.Context, job workflowJobRecord, status string, result remoteBulkWorkflowResult) error {
 	output := map[string]any{
 		"action":     result.Action,
 		"source_id":  result.SourceID,
@@ -274,28 +282,9 @@ func (s *Server) finishRemoteBulkWorkflow(ctx context.Context, runID int64, disp
 		"failures":   result.Failures,
 		"child_runs": result.ChildRuns,
 	}
-	errorMessage := ""
-	if runErr != nil {
-		errorMessage = runErr.Error()
-		output["error"] = errorMessage
-	}
-	if _, err := s.db.ExecContext(ctx, "UPDATE workflow_node_run SET status = ?, output_json = ?, error_message = ?, finished_at = CURRENT_TIMESTAMP WHERE id = ? AND status <> 'cancelled'", status, mustJSON(output), errorMessage, dispatchNodeID); err != nil {
-		return err
-	}
-	if _, err := s.db.ExecContext(ctx, "UPDATE workflow_run SET status = ?, summary_json = ?, finished_at = CURRENT_TIMESTAMP WHERE id = ? AND status <> 'cancelled'", status, mustJSON(output), runID); err != nil {
-		return err
-	}
-	return nil
-}
-
-func (s *Server) finishRemoteBulkWorkflowJob(ctx context.Context, job workflowJobRecord, status string, result remoteBulkWorkflowResult, runErr error) error {
-	if err := s.finishRemoteBulkWorkflow(ctx, job.RunID, job.NodeRunID, status, result, runErr); err != nil {
-		return err
-	}
-	message := strings.Join(result.Failures, "\n")
-	_, err := s.db.ExecContext(ctx, `UPDATE workflow_job
-		SET status = ?, progress_current = progress_total, error_message = ?,
-			locked_by = '', locked_at = NULL, heartbeat_at = NULL, updated_at = CURRENT_TIMESTAMP
-		WHERE id = ? AND status <> 'cancelled'`, status, message, job.ID)
+	_, err := s.finishClaimedJob(ctx, job, workflow.JobResult{
+		Status: status, ErrorMessage: strings.Join(result.Failures, "\n"), FailureCode: result.causes.Code(result.Failed), Summary: output,
+		Nodes: []workflow.NodeResult{{NodeRunID: job.NodeRunID, Output: output}},
+	}, nil)
 	return err
 }

@@ -12,14 +12,23 @@ import (
 	"github.com/yexca/kikoto/backend/internal/dlsite"
 	"github.com/yexca/kikoto/backend/internal/kikoeru"
 	"github.com/yexca/kikoto/backend/internal/metasync"
+	"github.com/yexca/kikoto/backend/internal/openlist"
 )
 
 const maxRemoteEditionCandidates = 8
 
-func (s *Server) resolveRemoteEdition(ctx context.Context, source remoteSourceForUse, client *kikoeru.Client, code string) (kikoeru.Work, json.RawMessage, error) {
-	work, raw, err := s.resolveKikoeruWork(ctx, client, code)
-	if errors.Is(err, errRemoteWorkNotFound) {
+// resolveRemoteEdition looks a code up on a source and, when the source has
+// no such work, tries the work's other editions. A source whose index is
+// incomplete cannot say a code is absent, so it tries them as well: another
+// edition the index holds is an answer, and none leaves the question open.
+func (s *Server) resolveRemoteEdition(ctx context.Context, source remoteSourceForUse, client remoteSourceClient, code string) (kikoeru.Work, json.RawMessage, error) {
+	work, raw, err := s.resolveRemoteSourceWork(ctx, client, code)
+	incomplete := errors.Is(err, openlist.ErrIndexIncomplete)
+	if incomplete || errors.Is(err, errRemoteWorkNotFound) {
 		work, err = s.resolveRemoteEditionFallback(ctx, source, client, code)
+		if incomplete && errors.Is(err, errRemoteWorkNotFound) {
+			err = errOpenListIndexIncomplete
+		}
 		if err == nil {
 			raw, err = json.Marshal(work)
 		}
@@ -52,8 +61,8 @@ func remoteEditionCodeMatches(requestedCode string, work kikoeru.Work) bool {
 // Requests use the supplied source client and the shared DLsite transport; no
 // URL from either response becomes a new request destination. When DLsite
 // cannot answer, the local code is reported as not found on the source.
-func (s *Server) resolveRemoteEditionFallback(ctx context.Context, source remoteSourceForUse, client *kikoeru.Client, localCode string) (kikoeru.Work, error) {
-	if s.cfg.IsDemo() || !source.Enabled || !isKikoeruSourceType(source.SourceType) {
+func (s *Server) resolveRemoteEditionFallback(ctx context.Context, source remoteSourceForUse, client remoteSourceClient, localCode string) (kikoeru.Work, error) {
+	if s.cfg.IsDemo() || !source.Enabled || !isRemoteSourceType(source.SourceType) {
 		return kikoeru.Work{}, errRemoteWorkNotFound
 	}
 	if err := ctx.Err(); err != nil {
@@ -70,7 +79,7 @@ func (s *Server) resolveRemoteEditionFallback(ctx context.Context, source remote
 		return kikoeru.Work{}, err
 	}
 	for _, code := range aliases {
-		work, _, err := s.resolveKikoeruWork(ctx, client, code)
+		work, _, err := s.resolveRemoteEditionCandidate(ctx, client, code)
 		if err == nil && strings.EqualFold(normalizedRemoteWorkCode(work), code) {
 			return work, nil
 		}
@@ -88,7 +97,7 @@ func (s *Server) resolveRemoteEditionFallback(ctx context.Context, source remote
 	if canonical == "" || canonical == localCode {
 		return kikoeru.Work{}, errRemoteWorkNotFound
 	}
-	origin, _, err := s.resolveKikoeruWork(ctx, client, canonical)
+	origin, _, err := s.resolveRemoteEditionCandidate(ctx, client, canonical)
 	if err != nil {
 		return kikoeru.Work{}, err
 	}
@@ -122,7 +131,7 @@ func (s *Server) resolveRemoteEditionFallback(ctx context.Context, source remote
 		if err != nil {
 			return kikoeru.Work{}, err
 		}
-		if normalizeWorkCode(firstNonEmpty(product.WorkNo, product.ProductID)) != candidate {
+		if normalizeWorkCode(firstNonBlankTrimmed(product.WorkNo, product.ProductID)) != candidate {
 			continue
 		}
 		matches, err := metasync.ProductMatchesExistingEdition(ctx, s.db, product, localCode)
@@ -132,7 +141,7 @@ func (s *Server) resolveRemoteEditionFallback(ctx context.Context, source remote
 		if !matches {
 			continue
 		}
-		work, _, err := s.resolveKikoeruWork(ctx, client, candidate)
+		work, _, err := s.resolveRemoteEditionCandidate(ctx, client, candidate)
 		if errors.Is(err, errRemoteWorkNotFound) {
 			continue
 		}
@@ -151,6 +160,17 @@ func (s *Server) resolveRemoteEditionFallback(ctx context.Context, source remote
 		}
 	}
 	return kikoeru.Work{}, errRemoteWorkNotFound
+}
+
+// resolveRemoteEditionCandidate looks up another edition of a work. An
+// incomplete index that lacks it has not found it; resolveRemoteEdition keeps
+// the question open when no edition is found.
+func (s *Server) resolveRemoteEditionCandidate(ctx context.Context, client remoteSourceClient, code string) (kikoeru.Work, json.RawMessage, error) {
+	work, raw, err := s.resolveRemoteSourceWork(ctx, client, code)
+	if errors.Is(err, openlist.ErrIndexIncomplete) {
+		return kikoeru.Work{}, nil, errRemoteWorkNotFound
+	}
+	return work, raw, err
 }
 
 func (s *Server) remoteEditionAliasCodes(ctx context.Context, localCode string) ([]string, error) {
@@ -203,7 +223,7 @@ func (s *Server) persistDLsiteReplacementAlias(ctx context.Context, localCode, c
 		return false, nil
 	}
 	canonical := normalizeDLsiteCode(product.TranslationInfo.OriginalWorkNo)
-	if canonical == "" || normalizeWorkCode(firstNonEmpty(product.WorkNo, product.ProductID)) != candidate {
+	if canonical == "" || normalizeWorkCode(firstNonBlankTrimmed(product.WorkNo, product.ProductID)) != candidate {
 		return false, nil
 	}
 	ownerID, ownerCode, err := metasync.ExistingReplacementEdition(ctx, s.db, product)
@@ -314,7 +334,7 @@ func (s *Server) verifyRemoteWorkIdentity(ctx context.Context, work kikoeru.Work
 	if err != nil {
 		return err
 	}
-	if normalizeWorkCode(firstNonEmpty(product.WorkNo, product.ProductID)) != code {
+	if normalizeWorkCode(firstNonBlankTrimmed(product.WorkNo, product.ProductID)) != code {
 		slog.Warn("dlsite edition identity lookup returned another product code", "work_code", code)
 		return nil
 	}

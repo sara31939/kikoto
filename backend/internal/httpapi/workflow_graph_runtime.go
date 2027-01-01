@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"strings"
 
+	"github.com/yexca/kikoto/backend/internal/runfailure"
 	"github.com/yexca/kikoto/backend/internal/workflow"
 )
 
@@ -40,6 +41,8 @@ type graphNodeExecution struct {
 	// downstream port, such as metadata refresh or source checks.
 	Summary map[string]any
 	Partial bool
+	// Causes is why the parts of a partial node failed.
+	Causes workflow.FailureTally
 }
 
 // executeWorkflowGraphJob runs the graph's nodes in topological order within
@@ -74,34 +77,38 @@ func (s *Server) prepareWorkflowGraphRuntime(ctx context.Context, job workflowJo
 	var runtime workflowGraphRuntime
 	var payload workflowGraphJobPayload
 	if err := decodeWorkflowJobPayload(job.PayloadJSON, &payload); err != nil {
-		logWorkflowWriteError(ctx, "fail custom workflow", job, s.failWorkflowGraphJob(ctx, job, 0, "custom workflow payload is invalid"))
+		logWorkflowWriteError(ctx, "fail custom workflow", job, s.failWorkflowGraphJob(ctx, job, 0, "custom workflow payload is invalid", err))
 		return runtime, err
 	}
 	graph, err := validateWorkflowGraphDefinition(payload.DefinitionJSON)
 	if err != nil {
-		logWorkflowWriteError(ctx, "fail custom workflow", job, s.failWorkflowGraphJob(ctx, job, 0, "custom workflow snapshot is invalid"))
+		logWorkflowWriteError(ctx, "fail custom workflow", job, s.failWorkflowGraphJob(ctx, job, 0, "custom workflow snapshot is invalid", err))
 		return runtime, err
 	}
 	if missing := missingWorkflowGraphPermission(payload.Permissions, workflowGraphRequiredPermissions(graph)); missing != "" {
 		err := fmt.Errorf("permission snapshot is missing %s", missing)
-		logWorkflowWriteError(ctx, "fail custom workflow", job, s.failWorkflowGraphJob(ctx, job, 0, "custom workflow permission snapshot is invalid"))
+		logWorkflowWriteError(ctx, "fail custom workflow", job, s.failWorkflowGraphJob(ctx, job, 0, "custom workflow permission snapshot is invalid", err))
 		return runtime, err
 	}
 	checkpoint := workflowGraphCheckpoint{Outputs: map[string]map[string]graphPortValue{}, CompletedNodeIDs: []string{}}
 	if err := decodeWorkflowJobCheckpointDetail(job.CheckpointJSON, &checkpoint); err != nil {
-		logWorkflowWriteError(ctx, "fail custom workflow", job, s.failWorkflowGraphJob(ctx, job, 0, "custom workflow checkpoint is invalid"))
+		logWorkflowWriteError(ctx, "fail custom workflow", job, s.failWorkflowGraphJob(ctx, job, 0, "custom workflow checkpoint is invalid", err))
 		return runtime, err
 	}
 	if checkpoint.Outputs == nil {
 		checkpoint.Outputs = map[string]map[string]graphPortValue{}
 	}
+	if checkpoint.Partial {
+		// Why an earlier execution's node was partial is not kept.
+		checkpoint.causes.Add("")
+	}
 	completed := map[string]bool{}
 	for _, nodeID := range checkpoint.CompletedNodeIDs {
 		completed[nodeID] = true
 	}
-	nodeRunIDs, err := workflowNodeIDsByNodeID(ctx, s.db, job.RunID)
+	nodeRunIDs, err := workflow.NodeRunIDs(ctx, s.db, job.RunID)
 	if err != nil {
-		logWorkflowWriteError(ctx, "fail custom workflow", job, s.failWorkflowGraphJob(ctx, job, 0, "custom workflow node runs are unavailable"))
+		logWorkflowWriteError(ctx, "fail custom workflow", job, s.failWorkflowGraphJob(ctx, job, 0, "custom workflow node runs are unavailable", err))
 		return runtime, err
 	}
 	return workflowGraphRuntime{payload: payload, graph: graph, checkpoint: checkpoint, completed: completed, nodeRunIDs: nodeRunIDs}, nil
@@ -114,7 +121,7 @@ func (s *Server) executeWorkflowGraphRuntimeNode(ctx context.Context, job workfl
 	node := runtime.graph.NodesByID[nodeID]
 	inputs, err := graphRuntimeNodeInputs(runtime.graph, node, runtime.checkpoint.Outputs)
 	if err != nil {
-		logWorkflowWriteError(ctx, "fail custom workflow", job, s.failWorkflowGraphJob(ctx, job, runtime.nodeRunIDs[nodeID], "custom workflow input resolution failed"))
+		logWorkflowWriteError(ctx, "fail custom workflow", job, s.failWorkflowGraphJob(ctx, job, runtime.nodeRunIDs[nodeID], "custom workflow input resolution failed", err))
 		return err
 	}
 	nodeRunID := runtime.nodeRunIDs[nodeID]
@@ -124,13 +131,14 @@ func (s *Server) executeWorkflowGraphRuntimeNode(ctx context.Context, job workfl
 	execution, runErr := s.executeWorkflowGraphNode(ctx, job.RunID, runtime.payload, node, inputs)
 	if runErr != nil {
 		slog.Error("custom workflow node failed", "run_id", job.RunID, "node_id", node.ID, "node_type", node.Type, "error", runErr)
-		logWorkflowWriteError(ctx, "fail custom workflow", job, s.failWorkflowGraphJob(ctx, job, nodeRunID, publicWorkflowGraphError(node.Type)))
+		logWorkflowWriteError(ctx, "fail custom workflow", job, s.failWorkflowGraphJob(ctx, job, nodeRunID, publicWorkflowGraphError(node.Type), runErr))
 		return runErr
 	}
 	status := "succeeded"
 	if execution.Partial {
 		status = "partial"
 		runtime.checkpoint.Partial = true
+		runtime.checkpoint.causes.Add(execution.Causes.Code(0))
 	}
 	if execution.Outputs == nil {
 		execution.Outputs = map[string]graphPortValue{}
@@ -150,12 +158,12 @@ func (s *Server) startWorkflowGraphNode(ctx context.Context, job workflowJobReco
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	if _, err := tx.ExecContext(ctx, `
-		UPDATE workflow_node_run
-		SET status = 'running', input_json = ?, error_message = '', started_at = COALESCE(started_at, CURRENT_TIMESTAMP), finished_at = NULL
-		WHERE id = ?
-	`, mustJSON(graphPortValuesSummary(inputs)), nodeRunID); err != nil {
+	started, err := workflow.StartNodeTx(ctx, tx, job.lease(), nodeRunID, graphPortValuesSummary(inputs))
+	if err != nil {
 		return err
+	}
+	if !started {
+		return errWorkflowJobLeaseLost
 	}
 	if err := workflow.InsertEvent(ctx, tx, job.RunID, workflow.EventSpec{
 		NodeRunID: nodeRunID, JobID: job.ID, Level: "info", Type: "custom_workflow.node_started",
@@ -176,12 +184,12 @@ func (s *Server) completeWorkflowGraphNode(ctx context.Context, job workflowJobR
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	if _, err := tx.ExecContext(ctx, `
-		UPDATE workflow_node_run
-		SET status = ?, output_json = ?, error_message = '', finished_at = CURRENT_TIMESTAMP
-		WHERE id = ?
-	`, status, mustJSON(output), nodeRunID); err != nil {
+	recorded, err := workflow.FinishNodeTx(ctx, tx, job.lease(), workflow.NodeResult{NodeRunID: nodeRunID, Status: status, Output: output})
+	if err != nil {
 		return err
+	}
+	if !recorded {
+		return errWorkflowJobLeaseLost
 	}
 	level := "info"
 	if status == "partial" {
@@ -213,77 +221,45 @@ func graphRuntimeNodeInputs(graph workflowGraph, node workflowGraphNode, outputs
 }
 
 func (s *Server) finishWorkflowGraphJob(ctx context.Context, job workflowJobRecord, checkpoint workflowGraphCheckpoint, total int) error {
-	status := "succeeded"
+	status, level := "succeeded", "info"
 	if checkpoint.Partial {
-		status = "partial"
+		status, level = "partial", "warn"
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
-	runResult, err := tx.ExecContext(ctx, `
-		UPDATE workflow_run
-		SET status = ?, summary_json = ?, finished_at = CURRENT_TIMESTAMP
-		WHERE id = ? AND status IN ('queued', 'running')
-	`, status, mustJSON(map[string]any{"completed_nodes": len(checkpoint.CompletedNodeIDs), "partial": checkpoint.Partial}), job.RunID)
-	if err != nil {
-		return err
-	}
-	updated, err := runResult.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if updated == 0 {
-		return nil
-	}
-	if _, err := tx.ExecContext(ctx, `
-		UPDATE workflow_job
-		SET status = ?, progress_current = ?, progress_total = ?, locked_by = '', locked_at = NULL, heartbeat_at = NULL, error_message = '', updated_at = CURRENT_TIMESTAMP
-		WHERE id = ? AND status IN ('queued', 'running')
-	`, status, total, total, job.ID); err != nil {
-		return err
-	}
-	if err := workflow.InsertEvent(ctx, tx, job.RunID, workflow.EventSpec{
-		JobID: job.ID, Level: map[bool]string{true: "warn", false: "info"}[checkpoint.Partial], Type: "custom_workflow.completed",
-		Message: "Custom workflow " + status, Detail: map[string]any{"status": status},
-	}); err != nil {
-		return err
-	}
-	if err := updateWorkflowTriggerSuccess(ctx, tx, job.RunID); err != nil {
-		return err
-	}
-	return tx.Commit()
+	_, err := s.finishClaimedJob(ctx, job, workflow.JobResult{
+		Status: status, FailureCode: checkpoint.causes.Code(0), Progress: &workflow.JobProgress{Current: total, Total: total},
+		Summary: map[string]any{"completed_nodes": len(checkpoint.CompletedNodeIDs), "partial": checkpoint.Partial},
+	}, func(tx *sql.Tx) error {
+		if err := workflow.InsertEvent(ctx, tx, job.RunID, workflow.EventSpec{
+			JobID: job.ID, Level: level, Type: "custom_workflow.completed",
+			Message: "Custom workflow " + status, Detail: map[string]any{"status": status},
+		}); err != nil {
+			return err
+		}
+		// Every node ran, so a partial custom workflow still counts as a
+		// success on its trigger.
+		return workflow.RecordTriggerResultTx(ctx, tx, job.RunID, "succeeded", "")
+	})
+	return err
 }
 
-func (s *Server) failWorkflowGraphJob(ctx context.Context, job workflowJobRecord, failedNodeRunID int64, message string) error {
+func (s *Server) failWorkflowGraphJob(ctx context.Context, job workflowJobRecord, failedNodeRunID int64, message string, cause error) error {
 	message = strings.TrimSpace(message)
 	if message == "" {
 		message = "custom workflow failed"
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
-	failedNodeID, failedNodeType, err := loadWorkflowGraphFailedNode(ctx, tx, job.RunID, failedNodeRunID)
-	if err != nil {
-		return err
-	}
-	updated, err := markWorkflowGraphRunAndJobFailed(ctx, tx, job, failedNodeRunID, message)
-	if err != nil || !updated {
-		return err
-	}
-	if err := markWorkflowGraphNodeRunsFailed(ctx, tx, job.RunID, failedNodeRunID, message); err != nil {
-		return err
-	}
-	if err := insertWorkflowGraphFailureEvents(ctx, tx, job, failedNodeRunID, failedNodeID, failedNodeType, message); err != nil {
-		return err
-	}
-	if err := updateWorkflowTriggerFailure(ctx, tx, job.RunID, message); err != nil {
-		return err
-	}
-	return tx.Commit()
+	_, err := s.finishRecoverableJob(ctx, job, workflow.JobResult{
+		Status: "failed", ErrorMessage: message, FailureCode: runfailure.Classify(cause),
+		Nodes:           []workflow.NodeResult{{NodeRunID: failedNodeRunID, ErrorMessage: message}},
+		UnfinishedNodes: workflow.NodeOutcome{Status: "skipped", ErrorMessage: "Not executed because a previous node failed"},
+		Summary:         map[string]any{"error": message, "failed_node_run_id": nullablePositiveInt64(failedNodeRunID)},
+	}, func(tx *sql.Tx) error {
+		failedNodeID, failedNodeType, err := loadWorkflowGraphFailedNode(ctx, tx, job.RunID, failedNodeRunID)
+		if err != nil {
+			return err
+		}
+		return insertWorkflowGraphFailureEvents(ctx, tx, job, failedNodeRunID, failedNodeID, failedNodeType, message)
+	})
+	return err
 }
 
 func loadWorkflowGraphFailedNode(ctx context.Context, tx *sql.Tx, runID, nodeRunID int64) (string, string, error) {
@@ -296,55 +272,6 @@ func loadWorkflowGraphFailedNode(ctx context.Context, tx *sql.Tx, runID, nodeRun
 		return "", "", nil
 	}
 	return nodeID, nodeType, err
-}
-
-func markWorkflowGraphRunAndJobFailed(ctx context.Context, tx *sql.Tx, job workflowJobRecord, failedNodeRunID int64, message string) (bool, error) {
-	var failedNodeValue any
-	if failedNodeRunID > 0 {
-		failedNodeValue = failedNodeRunID
-	}
-	runResult, err := tx.ExecContext(ctx, `
-		UPDATE workflow_run
-		SET status = 'failed', summary_json = ?, finished_at = CURRENT_TIMESTAMP
-		WHERE id = ? AND status IN ('queued', 'running')
-	`, mustJSON(map[string]any{"error": message, "failed_node_run_id": failedNodeValue}), job.RunID)
-	if err != nil {
-		return false, err
-	}
-	updated, err := runResult.RowsAffected()
-	if err != nil {
-		return false, err
-	}
-	if updated == 0 {
-		return false, nil
-	}
-	if _, err := tx.ExecContext(ctx, `
-		UPDATE workflow_job
-		SET status = 'failed', error_message = ?, locked_by = '', locked_at = NULL,
-			heartbeat_at = NULL, updated_at = CURRENT_TIMESTAMP
-		WHERE id = ? AND status IN ('queued', 'running')
-	`, message, job.ID); err != nil {
-		return false, err
-	}
-	return true, nil
-}
-
-func markWorkflowGraphNodeRunsFailed(ctx context.Context, tx *sql.Tx, runID, failedNodeRunID int64, message string) error {
-	if failedNodeRunID > 0 {
-		if _, err := tx.ExecContext(ctx, `
-			UPDATE workflow_node_run
-			SET status = 'failed', error_message = ?, finished_at = CURRENT_TIMESTAMP
-			WHERE id = ? AND workflow_run_id = ?
-		`, message, failedNodeRunID, runID); err != nil {
-			return err
-		}
-	}
-	_, err := tx.ExecContext(ctx, `
-		UPDATE workflow_node_run
-		SET status = 'skipped', error_message = 'Not executed because a previous node failed', finished_at = CURRENT_TIMESTAMP
-		WHERE workflow_run_id = ? AND id <> ? AND status IN ('queued', 'running')
-	`, runID, failedNodeRunID)
-	return err
 }
 
 func insertWorkflowGraphFailureEvents(ctx context.Context, tx *sql.Tx, job workflowJobRecord, failedNodeRunID int64, failedNodeID, failedNodeType, message string) error {

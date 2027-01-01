@@ -1,18 +1,22 @@
-import { ChevronLeft, ChevronRight, Trash2, X } from "lucide-react";
+import { ChevronLeft, ChevronRight, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 
-import { MediaOverlay } from "@/components/media-overlay";
+import { MediaOverlay, MediaOverlayTitle } from "@/components/media-overlay";
 import { ActionMenu } from "@/components/ui/action-menu";
 import { Button } from "@/components/ui/button";
 import { type ImageZoom, ZoomableImage } from "@/components/zoomable-image";
 import { assetURL, type RecordAsset } from "@/lib/api";
+import { useMobileNavigationLayout } from "@/hooks/useMobileNavigationLayout";
 
+import { RecordFavoriteButton } from "./RecordFavorite";
+import { recordItemActions } from "./recordItemActions";
 import { baseName } from "./recordsModel";
 
 /**
  * The full-screen photo viewer: previous and next by button, arrow key, or
  * touch swipe, and zoom by click, wheel, pinch, or keys. Each photo opens fitted.
+ * Its More menu holds Details and, for a viewer who may delete files, Delete.
  */
 export function RecordPhotoViewer({
   photo,
@@ -20,24 +24,36 @@ export function RecordPhotoViewer({
   total,
   previous,
   next,
+  favorite,
   onStep,
+  onFavorite,
+  onInfo,
   onDelete,
   onClose,
 }: {
   photo: RecordAsset;
-  index: number;
+  /** Null until the photo's place in the folder is known. */
+  index: number | null;
   total: number;
   previous: RecordAsset | null;
   next: RecordAsset | null;
+  favorite: boolean;
   onStep: (id: number) => void;
+  /** Marks the photo as a favorite or takes the mark away; absent for a viewer who may not. */
+  onFavorite?: () => void;
+  /** Shows the photo's details, its whole name among them. */
+  onInfo: () => void;
   /** Reviews deleting the photo; absent for a viewer who may not delete files. */
   onDelete?: () => void;
   onClose: () => void;
 }) {
   const { t } = useTranslation();
+  const sheet = useMobileNavigationLayout();
   const [zoomState, setZoomState] = useState<{ id: number; zoom: ImageZoom }>({ id: photo.id, zoom: "fit" });
   const zoom = zoomState.id === photo.id ? zoomState.zoom : "fit";
   const title = baseName(photo.name);
+  // The menu renders here, inside the overlay's dark theme.
+  const [header, setHeader] = useState<HTMLDivElement | null>(null);
 
   // Warm the neighbours so stepping shows them without a blank frame.
   useEffect(() => {
@@ -63,7 +79,7 @@ export function RecordPhotoViewer({
         }
       }}
     >
-      <div className="flex shrink-0 items-center gap-1 px-2 py-2 sm:gap-2 sm:px-4">
+      <div ref={setHeader} className="flex shrink-0 items-center gap-1 px-2 py-2 sm:gap-2 sm:px-4">
         <Button
           variant="ghost"
           size="icon"
@@ -73,30 +89,23 @@ export function RecordPhotoViewer({
         >
           <X className="h-5 w-5" />
         </Button>
-        <div className="min-w-0 flex-1">
-          <h2 className="truncate text-sm font-medium sm:text-base">{title}</h2>
-          <p className="text-xs tabular-nums text-muted-foreground">
-            {t("records.photo.position", { current: index + 1, total })}
-          </p>
-        </div>
-        {onDelete && (
-          <ActionMenu
-            quiet
-            label={t("records.actions.more")}
-            buttonLabel={t("records.actions.more")}
-            buttonLabelClassName="hidden"
-            triggerClassName="h-11 w-11"
-            items={[
-              {
-                key: "delete",
-                label: t("records.delete.action"),
-                icon: <Trash2 className="h-4 w-4" />,
-                destructive: true,
-                onSelect: onDelete,
-              },
-            ]}
-          />
-        )}
+        <MediaOverlayTitle
+          title={title}
+          detail={index === null ? undefined : t("records.photo.position", { current: index + 1, total })}
+        />
+        {onFavorite && <RecordFavoriteButton favorite={favorite} onToggle={onFavorite} />}
+        <ActionMenu
+          sheet={sheet}
+          quiet
+          label={t("records.actions.more")}
+          buttonLabel={t("records.actions.more")}
+          buttonLabelClassName="hidden"
+          triggerClassName="h-11 w-11"
+          align="end"
+          subject={{ title: photo.name }}
+          container={header}
+          items={recordItemActions(t, { onInfo, onDelete })}
+        />
       </div>
       <div className="relative flex min-h-0 flex-1 select-none">
         <ZoomableImage

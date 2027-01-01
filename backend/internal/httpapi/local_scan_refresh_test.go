@@ -13,9 +13,11 @@ import (
 	"github.com/yexca/kikoto/backend/internal/config"
 	"github.com/yexca/kikoto/backend/internal/localfs"
 	"github.com/yexca/kikoto/backend/internal/storagepool"
+	"github.com/yexca/kikoto/backend/internal/workflow"
 )
 
 func TestFullLocalScanRefreshesIndexedFilesAfterRestart(t *testing.T) {
+	t.Parallel()
 	for _, scenario := range []string{"added and removed files", "all files removed", "same-size replacement", "completed empty folder", "duplicate primary folder", "duplicate additional folder"} {
 		t.Run(scenario, func(t *testing.T) {
 			db := openMigratedTestDB(t)
@@ -125,7 +127,8 @@ func TestFullLocalScanRefreshesIndexedFilesAfterRestart(t *testing.T) {
 }
 
 func TestFullLocalScanRefreshCoalescesWithAnIndexWithoutWritingToAnOfflinePool(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(context.Background(), testHangTimeout)
 	defer cancel()
 	db := openMigratedTestDB(t)
 	dataRoot := t.TempDir()
@@ -223,6 +226,7 @@ func TestFullLocalScanRefreshCoalescesWithAnIndexWithoutWritingToAnOfflinePool(t
 }
 
 func TestFullLocalScanKeepsUnchangedIndexedMediaUntouched(t *testing.T) {
+	t.Parallel()
 	dataRoot := t.TempDir()
 	root := "RJ00000000"
 	if err := os.MkdirAll(filepath.Join(dataRoot, root), 0o755); err != nil {
@@ -282,6 +286,7 @@ func TestFullLocalScanKeepsUnchangedIndexedMediaUntouched(t *testing.T) {
 }
 
 func TestFullLocalScanSkipsAnIndexedTreeWithAnUnreadableDescendant(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	db := openMigratedTestDB(t)
 	dataRoot := t.TempDir()
@@ -334,19 +339,19 @@ func TestFullLocalScanSkipsAnIndexedTreeWithAnUnreadableDescendant(t *testing.T)
 		t.Fatal(err)
 	}
 	scope = scope.withUnreadableFolders(summary.UnreadableFolders)
-	nodes, err := workflowNodeIDsByNodeID(ctx, db, job.RunID)
+	nodes, err := workflow.NodeRunIDs(ctx, db, job.RunID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	result, runSummary, err := server.persistLocalScanResults(ctx, job, payload, scope, folders, summary, nodes)
+	result, runSummary, nodeResults, err := server.persistLocalScanResults(ctx, job, payload, scope, folders, summary, nodes)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if result.Status != "partial" || len(result.Failures) != 1 {
 		t.Fatalf("unreadable tree result = %+v", result)
 	}
-	if err := server.finishQueuedLocalScanJob(ctx, job, nodes["sync"], result, runSummary); err != nil {
-		t.Fatal(err)
+	if settled, err := server.finishQueuedLocalScanJob(ctx, job, nodes["sync"], result, runSummary, nodeResults); err != nil || !settled {
+		t.Fatalf("finish scan = %t, %v", settled, err)
 	}
 	assertLocalScanLocationAvailability(t, db, "RJ00000000/Disc/old.mp3", "available")
 	assertLocalScanLocationAvailability(t, db, "RJ00000001/Disc/old.mp3", "missing")
@@ -365,6 +370,7 @@ func TestFullLocalScanSkipsAnIndexedTreeWithAnUnreadableDescendant(t *testing.T)
 // cannot be read skips that work, and the rest of the scan, including marking
 // works that are gone missing, still completes.
 func TestFullLocalScanSkipsAWorkWhoseTreeCannotBeReadBelowTheScanDepth(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
 		t.Skip("folder permissions are not enforced for this user")
 	}
@@ -431,6 +437,7 @@ func TestFullLocalScanSkipsAWorkWhoseTreeCannotBeReadBelowTheScanDepth(t *testin
 // A pool that goes offline after discovery leaves its works as they were and
 // is reported offline, while the other pool's works are still reconciled.
 func TestFullLocalScanSkipsAPoolThatGoesOfflineDuringTheScan(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	db := openMigratedTestDB(t)
 	dataRoot := t.TempDir()
@@ -498,7 +505,7 @@ func TestFullLocalScanSkipsAPoolThatGoesOfflineDuringTheScan(t *testing.T) {
 		t.Fatal(err)
 	}
 	folders = scope.filterFolders(folders)
-	nodes, err := workflowNodeIDsByNodeID(ctx, db, job.RunID)
+	nodes, err := workflow.NodeRunIDs(ctx, db, job.RunID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -506,7 +513,7 @@ func TestFullLocalScanSkipsAPoolThatGoesOfflineDuringTheScan(t *testing.T) {
 	if err := os.Remove(filepath.Join(dataRoot, "disk2", storagepool.MarkerName)); err != nil {
 		t.Fatal(err)
 	}
-	result, runSummary, err := server.persistLocalScanResults(ctx, job, payload, scope, folders, summary, nodes)
+	result, runSummary, _, err := server.persistLocalScanResults(ctx, job, payload, scope, folders, summary, nodes)
 	if err != nil {
 		t.Fatalf("scan with a pool going offline: %v", err)
 	}

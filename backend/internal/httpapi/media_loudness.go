@@ -83,7 +83,7 @@ func (s *Server) getMediaLoudness(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, http.StatusBadRequest, "invalid_request", "invalid media location id", false)
 		return
 	}
-	target, _, err := s.loadMediaStreamTarget(r.Context(), locationID)
+	target, err := s.loadMediaStreamTarget(r.Context(), locationID)
 	if errors.Is(err, sql.ErrNoRows) {
 		writeAPIError(w, http.StatusNotFound, "not_found", "media location not found", false)
 		return
@@ -118,7 +118,7 @@ func (s *Server) getMediaLoudness(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, os.ErrNotExist):
 		writeAPIError(w, http.StatusNotFound, "media_not_found", "media file was not found", false)
 	default:
-		slog.Warn("media loudness measurement failed", "location_id", locationID, "error", err)
+		logRequestFailure(w, slog.LevelWarn, "media loudness measurement failed", http.StatusServiceUnavailable, err, "location_id", locationID)
 		writeAPIError(w, http.StatusServiceUnavailable, "media_loudness_unavailable", "loudness could not be measured", true)
 	}
 }

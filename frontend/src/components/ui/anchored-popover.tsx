@@ -5,7 +5,18 @@ import { cn } from "@/lib/tailwindClassNames";
 
 import { popoverLeft, type PopoverAlign } from "./anchoredPopoverPosition";
 
-type PopoverPosition = { left: number; top: number; maxHeight: number; anchorWidth: number; visible: boolean };
+type PopoverPosition = {
+  left: number;
+  top: number;
+  maxHeight: number;
+  anchorWidth: number;
+  visible: boolean;
+  /** The anchor sits in a mobile sheet, whose layer is above the popover's default one. */
+  inSheet: boolean;
+};
+// `sheet` on the shared stacking scale (tailwind.config.cjs): portaled after the sheet, the
+// popover paints above it at the same level and stays below toasts (`toast`, 80).
+const aboveSheetZIndex = 70;
 const openFloatingLayerSelector = "[data-app-floating-layer][data-state='open']";
 // Layers that are spawned from inside a popover but portaled elsewhere: modal dialogs
 // (panel and scrim), mobile sheets and the toast region.
@@ -69,6 +80,7 @@ export function AnchoredPopover({
     maxHeight: 0,
     anchorWidth: 0,
     visible: false,
+    inSheet: false,
   });
 
   const updatePosition = useCallback(() => {
@@ -77,6 +89,12 @@ export function AnchoredPopover({
     if (!anchor || !content) return;
     const anchorRect = anchor.getBoundingClientRect();
     const contentRect = content.getBoundingClientRect();
+    // The height the content needs, not the height the last placement capped
+    // it to, so content that grows while open can move to the roomier side.
+    const contentHeight = Math.max(
+      contentRect.height,
+      content.scrollHeight + content.offsetHeight - content.clientHeight,
+    );
     const contentWidth = matchAnchorWidth ? Math.max(contentRect.width, anchorRect.width) : contentRect.width;
     const viewport = window.visualViewport;
     const viewportLeft = viewport?.offsetLeft ?? 0;
@@ -86,10 +104,10 @@ export function AnchoredPopover({
     const viewportBottom = viewportTop + viewportHeight;
     const availableBelow = viewportBottom - bottomCollisionPadding - anchorRect.bottom - gap;
     const availableAbove = anchorRect.top - viewportTop - collisionPadding - gap;
-    const openBelow = availableBelow >= contentRect.height || availableBelow >= availableAbove;
-    const desiredTop = openBelow ? anchorRect.bottom + gap : anchorRect.top - contentRect.height - gap;
+    const openBelow = availableBelow >= contentHeight || availableBelow >= availableAbove;
+    const desiredTop = openBelow ? anchorRect.bottom + gap : anchorRect.top - contentHeight - gap;
     const minTop = viewportTop + collisionPadding;
-    const maxTop = Math.max(minTop, viewportBottom - contentRect.height - bottomCollisionPadding);
+    const maxTop = Math.max(minTop, viewportBottom - Math.min(contentHeight, availableBelow) - bottomCollisionPadding);
     const availableHeight = Math.max(8, openBelow ? availableBelow : availableAbove);
     setPosition({
       left: popoverLeft({
@@ -105,6 +123,7 @@ export function AnchoredPopover({
       maxHeight: availableHeight,
       anchorWidth: anchorRect.width,
       visible: true,
+      inSheet: anchor.closest("[data-mobile-sheet]") !== null,
     });
   }, [align, anchorRef, bottomCollisionPadding, collisionPadding, gap, matchAnchorWidth]);
 
@@ -116,7 +135,11 @@ export function AnchoredPopover({
     updatePosition();
     const content = contentRef.current;
     const observer = typeof ResizeObserver === "undefined" || !content ? null : new ResizeObserver(updatePosition);
-    if (observer && content) observer.observe(content);
+    if (observer && content) {
+      // A capped popover keeps its size while its content grows, so the content is watched too.
+      observer.observe(content);
+      for (const child of content.children) observer.observe(child);
+    }
     window.addEventListener("resize", updatePosition);
     window.addEventListener("scroll", updatePosition, true);
     window.visualViewport?.addEventListener("resize", updatePosition);
@@ -175,7 +198,7 @@ export function AnchoredPopover({
         maxHeight: position.maxHeight > 0 ? position.maxHeight : undefined,
         minWidth: matchAnchorWidth && position.anchorWidth > 0 ? position.anchorWidth : undefined,
         visibility: position.visible ? "visible" : "hidden",
-        zIndex,
+        zIndex: zIndex ?? (position.inSheet ? aboveSheetZIndex : undefined),
       }}
       onPointerDown={(event) => event.stopPropagation()}
     >

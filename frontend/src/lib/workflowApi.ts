@@ -1,16 +1,5 @@
-import {
-  assertResponseCurrent,
-  completeResponse,
-  deleteJSON,
-  fetchAPI,
-  getJSON,
-  patchJSONBody,
-  postJSON,
-  postJSONBody,
-  putJSONBody,
-  responseError,
-  responseSignal,
-} from "@/lib/apiTransport";
+import { deleteJSON, getJSON, patchJSONBody, postJSON, postJSONBody, putJSONBody } from "@/lib/apiTransport";
+import { readEventStream } from "@/lib/eventStream";
 import type { RemoteMetadataFallbackSettings } from "@/lib/settingsApi";
 
 export type WorkflowRun = {
@@ -48,6 +37,12 @@ export type WorkflowRun = {
   triggerId: number | null;
   /** The one work, circle, series, voice actor, or remote source the run acts on; empty for runs over many. */
   subject?: string;
+  /** Why the run failed or did not finish everything; empty when that is not known. */
+  failureCode: string;
+  /** How many times in a row the run's task has failed, this run included; 0 for a run that did not fail. */
+  failureCount: number;
+  /** Whether the viewer can retry the run. */
+  canRetry?: boolean;
 };
 
 export type WorkflowRunsPage = {
@@ -55,6 +50,8 @@ export type WorkflowRunsPage = {
   page: number;
   pageSize: number;
   total: number;
+  /** Of the runs that need attention, how many the viewer can dismiss; only in that view. */
+  dismissible?: number;
   viewTotals: {
     attention?: number;
     history?: number;
@@ -122,7 +119,12 @@ export type ShownWorksActionResult = {
   existing: boolean;
 };
 
+/** The run list that holds a run: what is running, what needs attention, or what ended. */
+export type WorkflowRunView = "running" | "attention" | "history";
+
 export type WorkflowRunDetail = WorkflowRun & {
+  /** The list that holds the run for the viewer; a server before API level 2 does not say. */
+  view?: WorkflowRunView;
   metadataIssues?: { encountered: number; pending: number };
   /** False when the viewer may see the run but not cancel, retry, or review it. */
   canManage?: boolean;
@@ -179,6 +181,16 @@ export type WorkflowRunActionResult = {
   requeued?: number;
   failed?: number;
   active?: number;
+};
+
+/** What a dismissal of several runs did, and the runs that still need the viewer's attention after it. */
+export type WorkflowRunsReviewResult = {
+  reviewed: number;
+  remaining: number;
+  /** Remaining runs with items to review. */
+  remainingCandidates: number;
+  /** Remaining runs with metadata failures to retry. */
+  remainingMetadata: number;
 };
 
 export type LocalCandidateCleanupResult = {
@@ -275,10 +287,15 @@ export type AvailabilityWatchTarget = {
   nextCheckAt: string;
   lastCheckedAt: string;
   lastStatus: string;
+  /** The server's English reason, for a code this client does not know. */
   lastError: string;
+  /** Why the last check or action failed; `watchTargetError` words it. Absent from a server before API level 3. */
+  lastErrorCode?: string;
   availableSourceId: number | null;
-  /** The family edition the remote source offered. */
+  /** The family edition the source offered. */
   availableCode: string;
+  /** The available source holds the work's files; false for a DLTree source, and absent from a server that asks none. */
+  availableHasFiles?: boolean;
   trackRunId: number | null;
   fetchRunId: number | null;
   /** The status of the referenced Track or Fetch run; empty when there is none. */
@@ -294,12 +311,32 @@ export type AvailabilityWatchTarget = {
   family: AvailabilityWatchFamilyMember[];
 };
 
+/** A shared schedule the Discover settings hold: whether it runs by itself, how often, and how it last went. */
+export type IntervalSchedule = {
+  enabled: boolean;
+  intervalHours: number;
+  nextRunAt: string | null;
+  lastRunAt: string | null;
+  lastSuccessAt: string | null;
+  lastError: string;
+  latestRun: { id: number; status: string } | null;
+};
+
+export type IntervalSchedulePatch = Partial<Pick<IntervalSchedule, "enabled" | "intervalHours">>;
+
 export type AvailabilityWatch = {
   id: number;
   sourceId: number | null;
   revision: number;
   targets: AvailabilityWatchTarget[];
+  /** The watch's own schedule; absent from a server whose subscription refresh checks it. */
+  schedule?: IntervalSchedule;
+  /** Enabled DLTree sources, which the watch checks beside the remote sources; absent from a server that does not. */
+  indexSources?: AvailabilityWatchSource[];
 };
+
+/** A source the watch can check. */
+export type AvailabilityWatchSource = { id: number; displayName: string };
 
 /** What a Track or Fetch of watched works queued: one bulk run per remote source. */
 export type AvailabilityWatchActionResult = {
@@ -370,9 +407,49 @@ export type NotificationAttention = {
   runningRun: WorkflowRun | null;
 };
 
+/** One entry of the bell's run sections: a run, or the runs of one workflow that one request queued. */
+export type BellRun = {
+  /** The entry's newest run, or a running one in the running section. */
+  run: WorkflowRun;
+  runIds: number[];
+  /** Every run of the request, whatever its state, and how many of them ended. */
+  batchTotal: number;
+  batchFinished: number;
+  /** The viewer's own notification of `run`, 0 without one. */
+  notificationId: number;
+};
+
+/** The first few entries of a section; `total` counts them all. */
+export type BellRuns = { total: number; items: BellRun[] };
+
+/** One message: a run or batch that succeeded, or news a run brought. */
+export type BellNewsItem = {
+  id: number;
+  runId: number;
+  type: string;
+  workflowCode: string;
+  /** The one work, circle, or source the message is about, or the first of several works. */
+  subject: string;
+  /** How many runs a batch folds, or how many works the news is about; 0 when not recorded. */
+  count: number;
+  fileSourceId: number | null;
+  createdAt: string;
+  unread: boolean;
+};
+
+/** The sections of the header bell. */
+export type Bell = {
+  needsAction: BellRuns;
+  running: BellRuns;
+  /** `sequence` is the newest message; reading or clearing up to it leaves later ones alone. */
+  news: { total: number; unread: number; sequence: number; items: BellNewsItem[] };
+};
+
 /** What the header bell shows, as the server decided it. */
 export type NotificationSummary = {
-  /** The badge: undismissed notifications plus runs needing attention. */
+  /** Absent before API level 2, which has only the lists below. */
+  bell?: Bell;
+  /** Undismissed notifications plus runs needing attention. */
   unreadCount: number;
   /** Null for an account without library access. */
   notifications: WorkflowNotificationsPage | null;
@@ -456,102 +533,61 @@ async function streamWorkflowRunEvents(
   onMessage: (message: WorkflowRunEventStreamMessage) => void,
 ) {
   const query = afterId > 0 ? `?afterId=${encodeURIComponent(String(afterId))}` : "";
-  const path = `/api/workflow-runs/${id}/events/stream${query}`;
-  const response = await fetchAPI(path, {
-    signal,
-    headers: { Accept: "text/event-stream" },
-  });
-  if (!response.ok) {
-    throw await responseError(response, `GET ${path} failed with ${response.status}`);
-  }
-  if (!response.body) throw new Error("Workflow event stream is unavailable.");
-
-  assertResponseCurrent(response);
-  const reader = response.body.getReader();
-  const cancel = () => void reader.cancel().catch(() => undefined);
-  const current = responseSignal(response);
-  current.addEventListener("abort", cancel, { once: true });
-  const decoder = new TextDecoder();
-  let buffer = "";
-  let eventName = "";
-  let eventID = "";
-  let dataLines: string[] = [];
-  let terminal = false;
-
-  const dispatch = () => {
-    if (dataLines.length === 0) return;
-    assertResponseCurrent(response);
-    const data = dataLines.join("\n");
-    const payload: unknown = JSON.parse(data);
-    if (eventName === "workflow" && typeof payload === "object" && payload !== null && "id" in payload) {
+  const ended = await readEventStream(`/api/workflow-runs/${id}/events/stream${query}`, signal, (event) => {
+    const payload: unknown = JSON.parse(event.data);
+    if (typeof payload !== "object" || payload === null) return;
+    if (event.name === "workflow" && "id" in payload) {
       onMessage({ type: "workflow", event: payload as WorkflowEvent });
-    } else if (eventName === "tick" && typeof payload === "object" && payload !== null) {
-      const tick = payload as { status?: unknown; lastEventId?: unknown };
-      const message: WorkflowRunEventStreamMessage = {
-        type: "tick",
-        status: typeof tick.status === "string" ? tick.status : "",
-        lastEventId: typeof tick.lastEventId === "number" ? tick.lastEventId : Number(eventID) || 0,
-      };
-      onMessage(message);
-      const status = message.status.trim().toLowerCase();
-      terminal = status !== "" && status !== "queued" && status !== "running";
-    }
-    eventName = "";
-    eventID = "";
-    dataLines = [];
-  };
-
-  const consumeLine = (rawLine: string) => {
-    const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
-    if (line === "") {
-      dispatch();
       return;
     }
-    if (line.startsWith(":")) return;
-    const separator = line.indexOf(":");
-    const field = separator >= 0 ? line.slice(0, separator) : line;
-    const value = separator >= 0 ? line.slice(separator + 1).replace(/^ /, "") : "";
-    if (field === "event") eventName = value;
-    if (field === "id") eventID = value;
-    if (field === "data") dataLines.push(value);
-  };
+    if (event.name !== "tick") return;
+    const tick = payload as { status?: unknown; lastEventId?: unknown };
+    const message: WorkflowRunEventStreamMessage = {
+      type: "tick",
+      status: typeof tick.status === "string" ? tick.status : "",
+      lastEventId: typeof tick.lastEventId === "number" ? tick.lastEventId : Number(event.id) || 0,
+    };
+    onMessage(message);
+    const status = message.status.trim().toLowerCase();
+    // A terminal status ends the run, and with it the stream.
+    return status !== "" && status !== "queued" && status !== "running";
+  });
+  if (ended === "closed") throw new Error("Workflow event stream closed.");
+}
 
-  try {
-    while (!terminal) {
-      const { value, done } = await reader.read();
-      assertResponseCurrent(response);
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-      let newline = buffer.indexOf("\n");
-      while (newline >= 0) {
-        consumeLine(buffer.slice(0, newline));
-        buffer = buffer.slice(newline + 1);
-        newline = buffer.indexOf("\n");
-        if (terminal) break;
-      }
+// The flat notification list that a server before API level 2 sends instead of
+// the bell's sections. The summary and its event stream name the same page.
+const bellPageQuery = "page=1&pageSize=50";
+
+/**
+ * Follows the server event stream for the header bell: `onNotifications`
+ * receives the bell's version when the stream opens and each time it changes.
+ * Resolves when the server ends a stream it kept for its lifetime.
+ */
+async function streamServerEvents(signal: AbortSignal, onNotifications: (version: string) => void) {
+  await readEventStream(`/api/events?${bellPageQuery}`, signal, (event) => {
+    if (event.name !== "notifications") return;
+    const payload: unknown = JSON.parse(event.data);
+    if (
+      typeof payload === "object" &&
+      payload !== null &&
+      "version" in payload &&
+      typeof payload.version === "string"
+    ) {
+      onNotifications(payload.version);
     }
-    if (!terminal) {
-      buffer += decoder.decode();
-      if (buffer) consumeLine(buffer);
-      dispatch();
-    }
-  } catch (error) {
-    assertResponseCurrent(response);
-    throw error;
-  } finally {
-    current.removeEventListener("abort", cancel);
-    reader.releaseLock();
-    completeResponse(response);
-  }
-  if (terminal) return;
-  throw new Error("Workflow event stream closed.");
+  });
 }
 
 export const workflowApi = {
-  getNotificationSummary: (page = 1, pageSize = 50) =>
-    getJSON<NotificationSummary>(`/api/notifications/summary?page=${page}&pageSize=${pageSize}`),
-  dismissNotification: (id: number) => deleteJSON<{ ok: boolean }>(`/api/notifications/${id}`),
-  clearSucceededNotifications: () => postJSON<{ ok: boolean; dismissed: number }>("/api/notifications/clear-succeeded"),
+  getNotificationSummary: () => getJSON<NotificationSummary>(`/api/notifications/summary?${bellPageQuery}`),
+  /** With `batch`, dismisses every notification its entry in the bell folds. */
+  dismissNotification: (id: number, batch = false) =>
+    deleteJSON<{ ok: boolean }>(`/api/notifications/${id}${batch ? "?batch=true" : ""}`),
+  markNotificationsRead: (through: number) =>
+    postJSONBody<{ ok: boolean; read: number }>("/api/notifications/read", { through }),
+  clearSucceededNotifications: (through = 0) =>
+    postJSONBody<{ ok: boolean; dismissed: number }>("/api/notifications/clear-succeeded", { through }),
   listWorkflowDefinitions: () => getJSON<WorkflowDefinition[]>("/api/workflow-definitions"),
   /** The status of the named system workflows, or of every one when none is named. */
   listWorkflowStatuses: (codes: readonly string[] = [], signal?: AbortSignal) =>
@@ -562,6 +598,8 @@ export const workflowApi = {
   getAvailabilityWatch: () => getJSON<AvailabilityWatch>("/api/availability-watch"),
   updateAvailabilityWatch: (payload: { sourceId: number | null }) =>
     putJSONBody<AvailabilityWatch>("/api/availability-watch", payload),
+  updateAvailabilityWatchSchedule: (patch: IntervalSchedulePatch) =>
+    putJSONBody<AvailabilityWatch>("/api/availability-watch/schedule", patch),
   updateAvailabilityWatchTargets: (targetCodes: string[]) =>
     putJSONBody<AvailabilityWatch>("/api/availability-watch/targets", { targetCodes }),
   addAvailabilityWatchTargets: (targetCodes: string[]) =>
@@ -610,6 +648,7 @@ export const workflowApi = {
   getWorkflowRun: (id: number) => getJSON<WorkflowRunDetail>(`/api/workflow-runs/${id}`),
   listWorkflowRunEvents: (id: number, afterId = 0) =>
     getJSON<WorkflowEvent[]>(`/api/workflow-runs/${id}/events${afterId > 0 ? `?afterId=${afterId}` : ""}`),
+  streamServerEvents,
   streamWorkflowRunEvents: (
     id: number,
     afterId: number,
@@ -639,6 +678,9 @@ export const workflowApi = {
   cancelWorkflowRun: (id: number) => postJSON<WorkflowRunActionResult>(`/api/workflow-runs/${id}/cancel`),
   retryWorkflowRun: (id: number) => postJSON<WorkflowRunActionResult>(`/api/workflow-runs/${id}/retry`),
   reviewWorkflowRun: (id: number) => postJSON<WorkflowRun>(`/api/workflow-runs/${id}/review`),
+  /** Dismisses the listed runs, or every run the viewer can dismiss; the others stay and are counted. */
+  reviewWorkflowRuns: (runIds?: number[]) =>
+    postJSONBody<WorkflowRunsReviewResult>("/api/workflow-runs/review", runIds ? { runIds } : {}),
   recoverStaleWorkflowRuns: () => postJSON<WorkflowRunActionResult>("/api/workflow-runs/recover-stale"),
   runLocalScan: () => postJSONBody<LocalScanResult>("/api/workflow-runs/local-scan", {}),
   runLocalMediaIndex: (payload: { mode: LocalMediaIndexMode }) =>

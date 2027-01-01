@@ -46,6 +46,7 @@ const workflowGraphAPIDefinitionJSON = `{
 }`
 
 func TestWorkflowGraphExecutionRecordsNodeLifecycleEvents(t *testing.T) {
+	t.Parallel()
 	db := openMigratedTestDB(t)
 	ownerID := insertWorkflowGraphAPIUser(t, db, "workflow-lifecycle-owner")
 	definitionJSON := `{
@@ -73,10 +74,9 @@ func TestWorkflowGraphExecutionRecordsNodeLifecycleEvents(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var job workflowJobRecord
-	if err := db.QueryRow(`SELECT id, workflow_run_id, COALESCE(workflow_node_run_id, 0), worker_type, payload_json, checkpoint_json FROM workflow_job WHERE workflow_run_id = ?`, runID).
-		Scan(&job.ID, &job.RunID, &job.NodeRunID, &job.WorkerType, &job.PayloadJSON, &job.CheckpointJSON); err != nil {
-		t.Fatal(err)
+	job, ok, err := server.claimNextQueuedWorkflowJob(context.Background(), "example-lease")
+	if err != nil || !ok || job.RunID != runID {
+		t.Fatalf("claim = %+v, %t, %v", job, ok, err)
 	}
 	if err := server.executeWorkflowGraphJob(context.Background(), job); err != nil {
 		t.Fatal(err)
@@ -101,6 +101,7 @@ func TestWorkflowGraphExecutionRecordsNodeLifecycleEvents(t *testing.T) {
 }
 
 func TestLocalLibraryScanAcceptsStartupAndScheduleTriggers(t *testing.T) {
+	t.Parallel()
 	db := openMigratedTestDB(t)
 	ownerID := insertWorkflowGraphAPIUser(t, db, "system-schedule-owner")
 	server := NewServer(db, config.Config{})
@@ -159,6 +160,7 @@ func TestLocalLibraryScanAcceptsStartupAndScheduleTriggers(t *testing.T) {
 }
 
 func TestRunStartupWorkflowsDoesNotRecreateDeletedBuiltInTrigger(t *testing.T) {
+	t.Parallel()
 	db := openMigratedTestDB(t)
 	if _, err := db.Exec(`
 		DELETE FROM workflow_trigger
@@ -188,6 +190,7 @@ func TestRunStartupWorkflowsDoesNotRecreateDeletedBuiltInTrigger(t *testing.T) {
 }
 
 func TestWorkflowTagNameTemplateRejectsUnknownTokensAndChangesByDate(t *testing.T) {
+	t.Parallel()
 	first, err := renderWorkflowTagNameTemplate("{date}_{remote_name}_popular", map[string]string{"date": "260725", "remote_name": "Example_Remote"})
 	if err != nil {
 		t.Fatal(err)
@@ -205,6 +208,7 @@ func TestWorkflowTagNameTemplateRejectsUnknownTokensAndChangesByDate(t *testing.
 }
 
 func TestWorkflowGraphFailureDistinguishesFailedAndPendingNodes(t *testing.T) {
+	t.Parallel()
 	db := openMigratedTestDB(t)
 	ownerID := insertWorkflowGraphAPIUser(t, db, "workflow-failure-owner")
 	definitionID := insertWorkflowGraphAPIDefinition(t, db, ownerID)
@@ -240,7 +244,7 @@ func TestWorkflowGraphFailureDistinguishesFailedAndPendingNodes(t *testing.T) {
 	jobID, _ := jobResult.LastInsertId()
 	server := NewServer(db, config.Config{})
 	job := workflowJobRecord{ID: jobID, RunID: runID, NodeRunID: failedNodeID, WorkerType: "custom_workflow"}
-	if err := server.failWorkflowGraphJob(context.Background(), job, failedNodeID, "synthetic failure"); err != nil {
+	if err := server.failWorkflowGraphJob(context.Background(), job, failedNodeID, "synthetic failure", nil); err != nil {
 		t.Fatal(err)
 	}
 	var failedStatus, pendingStatus string
@@ -266,6 +270,7 @@ func TestWorkflowGraphFailureDistinguishesFailedAndPendingNodes(t *testing.T) {
 }
 
 func TestWorkflowGraphFailureDoesNotOverwriteCancellation(t *testing.T) {
+	t.Parallel()
 	db := openMigratedTestDB(t)
 	ownerID := insertWorkflowGraphAPIUser(t, db, "workflow-cancel-owner")
 	definitionID := insertWorkflowGraphAPIDefinition(t, db, ownerID)
@@ -295,7 +300,7 @@ func TestWorkflowGraphFailureDoesNotOverwriteCancellation(t *testing.T) {
 	jobID, _ := jobResult.LastInsertId()
 	server := NewServer(db, config.Config{})
 	job := workflowJobRecord{ID: jobID, RunID: runID, NodeRunID: nodeID, WorkerType: "custom_workflow"}
-	if err := server.failWorkflowGraphJob(context.Background(), job, nodeID, "late failure"); err != nil {
+	if err := server.failWorkflowGraphJob(context.Background(), job, nodeID, "late failure", nil); err != nil {
 		t.Fatal(err)
 	}
 	var runStatus, runSummary, nodeStatus, nodeError, jobStatus, jobError string
@@ -314,6 +319,7 @@ func TestWorkflowGraphFailureDoesNotOverwriteCancellation(t *testing.T) {
 }
 
 func TestWorkflowGraphRetryRequiresCurrentPermissions(t *testing.T) {
+	t.Parallel()
 	db := openMigratedTestDB(t)
 	ownerID := insertWorkflowGraphAPIUser(t, db, "workflow-retry-owner")
 	definitionID := insertWorkflowGraphAPIDefinition(t, db, ownerID)
@@ -374,6 +380,7 @@ func TestWorkflowGraphRetryRequiresCurrentPermissions(t *testing.T) {
 // An administrator who did not start a graph run retries it, as the workflow
 // permissions allow every run's retry to `sources:write`.
 func TestWorkflowGraphRetryAllowsWorkflowAdministrator(t *testing.T) {
+	t.Parallel()
 	db := openMigratedTestDB(t)
 	ownerID := insertWorkflowGraphAPIUser(t, db, "workflow-retry-requester")
 	adminID := insertWorkflowGraphAPIUser(t, db, "workflow-retry-admin")
@@ -429,6 +436,7 @@ func TestWorkflowGraphRetryAllowsWorkflowAdministrator(t *testing.T) {
 // A retried graph keeps the result of a node its checkpoint completed: the
 // runtime skips that node, so queuing it again would leave it queued forever.
 func TestWorkflowGraphRetryKeepsCheckpointCompletedNodes(t *testing.T) {
+	t.Parallel()
 	db := openMigratedTestDB(t)
 	ownerID := insertWorkflowGraphAPIUser(t, db, "workflow-retry-checkpoint")
 	definitionID := insertWorkflowGraphAPIDefinition(t, db, ownerID)
@@ -485,6 +493,7 @@ func TestWorkflowGraphRetryKeepsCheckpointCompletedNodes(t *testing.T) {
 }
 
 func TestGraphFilterWorksUsesNormalizedMetadataAndUserTags(t *testing.T) {
+	t.Parallel()
 	db := openMigratedTestDB(t)
 	userID := insertWorkflowGraphAPIUser(t, db, "workflow-filter-owner")
 	workResult, err := db.Exec(`INSERT INTO work (primary_code, title, release_date) VALUES ('RJ00000001', 'Synthetic work', '2026-04-03')`)

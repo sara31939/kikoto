@@ -17,6 +17,7 @@ import (
 )
 
 func TestCancelActiveWorkflowJobCancelsEveryJobInRun(t *testing.T) {
+	t.Parallel()
 	server := NewServer(nil, config.Config{})
 	firstContext, cancelFirst := context.WithCancel(context.Background())
 	secondContext, cancelSecond := context.WithCancel(context.Background())
@@ -44,6 +45,7 @@ func TestCancelActiveWorkflowJobCancelsEveryJobInRun(t *testing.T) {
 }
 
 func TestClaimNextQueuedWorkflowJobUsesPersistentPriorityBeforeAge(t *testing.T) {
+	t.Parallel()
 	db := openMigratedTestDB(t)
 	server := NewServer(db, config.Config{})
 	statements := []string{
@@ -67,6 +69,7 @@ func TestClaimNextQueuedWorkflowJobUsesPersistentPriorityBeforeAge(t *testing.T)
 }
 
 func TestClaimNextQueuedWorkflowJobBlocksWhenAnyJobRunning(t *testing.T) {
+	t.Parallel()
 	db := openMigratedTestDB(t)
 	server := NewServer(db, config.Config{})
 	statements := []string{
@@ -89,6 +92,7 @@ func TestClaimNextQueuedWorkflowJobBlocksWhenAnyJobRunning(t *testing.T) {
 }
 
 func TestRecoverInterruptedWorkflowsRequeuesAndReclaimsCheckpoint(t *testing.T) {
+	t.Parallel()
 	db := openMigratedTestDB(t)
 	server := NewServer(db, config.Config{})
 	ctx := context.Background()
@@ -122,6 +126,7 @@ func TestRecoverInterruptedWorkflowsRequeuesAndReclaimsCheckpoint(t *testing.T) 
 }
 
 func TestDecodeWorkflowJobCheckpointDetailSupportsRawAndEnvelope(t *testing.T) {
+	t.Parallel()
 	type checkpoint struct {
 		Completed []string `json:"completed"`
 	}
@@ -143,6 +148,7 @@ func TestDecodeWorkflowJobCheckpointDetailSupportsRawAndEnvelope(t *testing.T) {
 }
 
 func TestRetryFailedWorkflowJobRequeuesSameCheckpoint(t *testing.T) {
+	t.Parallel()
 	db := openMigratedTestDB(t)
 	server := NewServer(db, config.Config{})
 	statements := []string{
@@ -175,6 +181,7 @@ func TestRetryFailedWorkflowJobRequeuesSameCheckpoint(t *testing.T) {
 }
 
 func TestRetryableWorkflowErrorOnlyAcceptsTransientDownloads(t *testing.T) {
+	t.Parallel()
 	if !isRetryableWorkflowError(remoteDownloadError{StatusCode: 503, Retryable: true}) {
 		t.Fatal("503 download should be retryable")
 	}
@@ -198,13 +205,14 @@ func TestRetryableWorkflowErrorOnlyAcceptsTransientDownloads(t *testing.T) {
 }
 
 func TestRemoteOriginBlockPausesFetchForReviewAndManualRetryResolvesCandidate(t *testing.T) {
+	t.Parallel()
 	db := openMigratedTestDB(t)
 	server := NewServer(db, config.Config{})
 	statements := []string{
 		`INSERT INTO file_source (id, code, display_name, source_type) VALUES (1, 'example-remote', 'Example Remote', 'kikoeru_compatible')`,
 		`INSERT INTO workflow_run (id, workflow_definition_id, workflow_code, display_name, status, trigger_type) VALUES (1, (SELECT id FROM workflow_definition WHERE code = 'remote_work_fetch'), 'remote_work_fetch', 'Fetch remote work', 'running', 'manual')`,
 		`INSERT INTO workflow_node_run (id, workflow_run_id, node_id, node_type, display_name, position, status) VALUES (1, 1, 'cache', 'materialize_cache', 'Cache selected files', 4, 'running')`,
-		`INSERT INTO workflow_job (id, workflow_run_id, workflow_node_run_id, worker_type, status, payload_json, checkpoint_json, recoverable, max_retries, retry_count) VALUES (1, 1, 1, 'remote_work_fetch', 'running', '{"source_id":1,"work_code":"RJ00000000"}', '{"phase":"materialize"}', 1, 5, 0)`,
+		`INSERT INTO workflow_job (id, workflow_run_id, workflow_node_run_id, worker_type, status, locked_by, payload_json, checkpoint_json, recoverable, max_retries, retry_count) VALUES (1, 1, 1, 'remote_work_fetch', 'running', 'fetch-lease', '{"source_id":1,"work_code":"RJ00000000"}', '{"phase":"materialize"}', 1, 5, 0)`,
 	}
 	for _, statement := range statements {
 		if _, err := db.Exec(statement); err != nil {
@@ -214,8 +222,7 @@ func TestRemoteOriginBlockPausesFetchForReviewAndManualRetryResolvesCandidate(t 
 	origin := "https://media.example.invalid:443"
 	if err := server.pauseRemoteFetchForOriginReview(
 		context.Background(),
-		1,
-		1,
+		workflowJobRecord{ID: 1, RunID: 1, NodeRunID: 1, LockedBy: "fetch-lease"},
 		1,
 		0,
 		remoteSourceForUse{ID: 1, DisplayName: "Example Remote"},
@@ -287,6 +294,7 @@ func TestRemoteOriginBlockPausesFetchForReviewAndManualRetryResolvesCandidate(t 
 }
 
 func TestLocalLocationCleanupResumeSkipsCompletedLocations(t *testing.T) {
+	t.Parallel()
 	db := openMigratedTestDB(t)
 	server := NewServer(db, config.Config{DataRoot: t.TempDir()})
 	statements := []string{
@@ -296,7 +304,7 @@ func TestLocalLocationCleanupResumeSkipsCompletedLocations(t *testing.T) {
 		`INSERT INTO media_file_location (id, media_item_id, file_source_id, location_type, path, availability) VALUES (1, 1, 1, 'cache', 'already-completed.mp3', 'available'), (2, 2, 1, 'local', 'pending.mp3', 'available')`,
 		`INSERT INTO workflow_run (id, workflow_definition_id, workflow_code, display_name, status, trigger_type) VALUES (1, (SELECT id FROM workflow_definition WHERE code = 'local_location_cleanup'), 'local_location_cleanup', 'Cleanup', 'running', 'manual')`,
 		`INSERT INTO workflow_node_run (id, workflow_run_id, node_id, node_type, display_name, position, status) VALUES (1, 1, 'cleanup', 'cleanup_cache', 'Cleanup', 1, 'running'), (2, 1, 'review', 'filter_candidates', 'Review', 2, 'queued')`,
-		`INSERT INTO workflow_job (id, workflow_run_id, workflow_node_run_id, worker_type, status, payload_json, checkpoint_json, recoverable, max_retries) VALUES (1, 1, 1, 'local_location_cleanup', 'running', '{"candidate_id":1,"action":"mark_unavailable","location_ids":[1,2]}', '{"phase":"cleanup","detail":{"completedLocationIds":[1],"result":{"runId":1,"candidateId":1,"action":"mark_unavailable","status":"succeeded","marked":1,"failures":[]}}}', 1, 3)`,
+		`INSERT INTO workflow_job (id, workflow_run_id, workflow_node_run_id, worker_type, status, locked_by, payload_json, checkpoint_json, recoverable, max_retries) VALUES (1, 1, 1, 'local_location_cleanup', 'running', 'cleanup-lease', '{"candidate_id":1,"action":"mark_unavailable","location_ids":[1,2]}', '{"phase":"cleanup","detail":{"completedLocationIds":[1],"result":{"runId":1,"candidateId":1,"action":"mark_unavailable","status":"succeeded","marked":1,"failures":[]}}}', 1, 3)`,
 		`INSERT INTO workflow_candidate (id, workflow_run_id, workflow_node_run_id, candidate_type, external_key, status, payload_json) VALUES (1, 1, 2, 'local_fetch_merge_cleanup', 'test', 'pending', '{}')`,
 	}
 	for _, statement := range statements {
@@ -305,7 +313,7 @@ func TestLocalLocationCleanupResumeSkipsCompletedLocations(t *testing.T) {
 		}
 	}
 	job := workflowJobRecord{
-		ID: 1, RunID: 1, NodeRunID: 1,
+		ID: 1, RunID: 1, NodeRunID: 1, LockedBy: "cleanup-lease",
 		PayloadJSON:    `{"candidate_id":1,"action":"mark_unavailable","location_ids":[1,2]}`,
 		CheckpointJSON: `{"phase":"cleanup","detail":{"completedLocationIds":[1],"result":{"runId":1,"candidateId":1,"action":"mark_unavailable","status":"succeeded","marked":1,"failures":[]}}}`,
 	}
@@ -335,6 +343,7 @@ func TestLocalLocationCleanupResumeSkipsCompletedLocations(t *testing.T) {
 }
 
 func TestWorkflowJobWaitsForSourceBackoffWithoutSpendingRetries(t *testing.T) {
+	t.Parallel()
 	retryAt := time.Now().Add(4 * time.Minute)
 	tests := []struct {
 		name          string

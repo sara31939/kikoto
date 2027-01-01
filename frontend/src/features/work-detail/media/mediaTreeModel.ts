@@ -1,3 +1,4 @@
+import i18n from "../../../i18n";
 import type { MediaItem, RemoteLyricsChoice, RemoteTrack, RemoteWorkDetail, WorkDetail } from "../../../lib/api";
 import { naturalNameCompare } from "../../../lib/naturalNameOrder";
 import type { PlayerTrack, PlayerTrackLocation } from "../../../player/playerTypes";
@@ -10,6 +11,7 @@ import {
 } from "../../../player/lyricsMatching";
 import { playbackKeyForLocation, remotePlaybackKey } from "../../../player/playbackIdentity";
 import { remoteMediaURL } from "../../../player/mediaPlayback";
+import { assetRevision, storedImageURLs } from "./workImageURLs";
 
 export type TreeNode = {
   name: string;
@@ -34,6 +36,10 @@ export type TreeTrack = {
   streamUrl: string;
   downloadUrl: string;
   assetUrl: string;
+  /** A local or cached image downscaled for a gallery tile. */
+  imageTileUrl?: string;
+  /** A local or cached image downscaled to fit a screen; absent for an animated format the viewer shows whole. */
+  imagePreviewUrl?: string;
   textPreviewUrl?: string;
   sizeBytes: number | null;
   durationSeconds: number | null;
@@ -121,11 +127,15 @@ export function buildTree(items: MediaItem[], fileSourceId: number | null): Tree
       // Any file below a folder carries the folder's display name.
       if (names[index] && !cursor.displayName) cursor.displayName = names[index];
     });
+    const stored = location.locationType === "local" || location.locationType === "cache";
     cursor.files.push({
       mediaItemId: item.id,
       locationId: location.id,
       title: fileName,
       ...(displayTitle ? { displayTitle } : {}),
+      ...(stored && item.kind === "image"
+        ? storedImageURLs(location.id, fileName, assetRevision(item.fingerprint, location.sizeBytes))
+        : {}),
       baseName: baseNameWithoutExtension(fileName),
       sourcePath: parts.length > 0 ? `${parts.join("/")}/${fileName}` : fileName,
       kind: item.kind,
@@ -133,10 +143,9 @@ export function buildTree(items: MediaItem[], fileSourceId: number | null): Tree
       locationType: location.locationType,
       streamUrl: locationStreamUrl,
       downloadUrl: location.downloadUrl,
-      assetUrl:
-        location.locationType === "local" || location.locationType === "cache"
-          ? versionedMediaAssetURL(location.id, item.fingerprint, location.sizeBytes)
-          : location.downloadUrl,
+      assetUrl: stored
+        ? `/api/media/${location.id}/asset?v=${encodeURIComponent(assetRevision(item.fingerprint, location.sizeBytes))}`
+        : location.downloadUrl,
       textPreviewUrl: "",
       sizeBytes: location.sizeBytes,
       durationSeconds: location.durationSeconds ?? item.durationSeconds,
@@ -199,6 +208,7 @@ export function buildRemoteTree(tracks: RemoteTrack[], identity?: RemoteTreeIden
         streamUrl: hasCache ? `/api/media/${node.cacheLocationId}/stream` : remoteStreamUrl,
         downloadUrl: node.downloadUrl,
         assetUrl: hasCache ? `/api/media/${node.cacheLocationId}/asset` : node.downloadUrl || node.streamUrl,
+        ...(hasCache && remoteKind === "image" ? storedImageURLs(node.cacheLocationId!, title) : {}),
         textPreviewUrl:
           identity && (node.type === "text" || mediaKindFromRemotePath(title) === "text")
             ? `/api/remote-sources/${identity.sourceId}/works/${encodeURIComponent(identity.workCode)}/text?path=${encodeURIComponent(sourcePath)}`
@@ -228,7 +238,7 @@ export function buildRemoteTree(tracks: RemoteTrack[], identity?: RemoteTreeIden
                   locationType: "local",
                   streamUrl: `/api/media/${node.localLocationId}/stream`,
                   sourceId: 0,
-                  sourceName: "Local",
+                  sourceName: "",
                   availability: "available",
                 },
               ]
@@ -240,7 +250,7 @@ export function buildRemoteTree(tracks: RemoteTrack[], identity?: RemoteTreeIden
                   locationType: "cache",
                   streamUrl: `/api/media/${node.cacheLocationId}/stream`,
                   sourceId: 0,
-                  sourceName: "Cache",
+                  sourceName: "",
                   availability: "available",
                 },
               ]
@@ -252,7 +262,7 @@ export function buildRemoteTree(tracks: RemoteTrack[], identity?: RemoteTreeIden
                   locationType: "remote_stream",
                   streamUrl: remoteStreamUrl,
                   sourceId: 0,
-                  sourceName: "Remote",
+                  sourceName: "",
                   availability: "remote",
                 },
               ]
@@ -421,7 +431,7 @@ export function treeStats(node: TreeNode): TreeStats {
 }
 
 export function formatBytes(value: number | null) {
-  if (value === null) return "unknown";
+  if (value === null) return i18n.t("libraryDetail.unknownSize");
   if (value >= 1024 * 1024 * 1024) return `${(value / 1024 / 1024 / 1024).toFixed(1)} GB`;
   if (value >= 1024 * 1024) return `${(value / 1024 / 1024).toFixed(1)} MB`;
   if (value >= 1024) return `${(value / 1024).toFixed(1)} KB`;
@@ -429,7 +439,7 @@ export function formatBytes(value: number | null) {
 }
 
 export function formatDuration(value: number | null) {
-  if (!value || value <= 0) return "Unknown";
+  if (!value || value <= 0) return i18n.t("libraryDetail.unknownDuration");
   const hours = Math.floor(value / 3600);
   const minutes = Math.floor((value % 3600) / 60);
   if (hours > 0) return `${hours}h ${minutes.toString().padStart(2, "0")}m`;
@@ -765,9 +775,4 @@ function remotePlayableKind(kind: string, path: string) {
     return "video";
   }
   return normalizedKind || "file";
-}
-
-function versionedMediaAssetURL(locationId: number, fingerprint: string, sizeBytes: number | null) {
-  const revision = `${fingerprint}:${sizeBytes ?? "unknown"}`;
-  return `/api/media/${locationId}/asset?v=${encodeURIComponent(revision)}`;
 }

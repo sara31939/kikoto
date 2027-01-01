@@ -55,6 +55,7 @@ func metadataRequest(handler http.HandlerFunc, method, url, body string, permiss
 }
 
 func TestMetadataIssuesPermissionsAndPrivateRunFiltering(t *testing.T) {
+	t.Parallel()
 	db := openMigratedTestDB(t)
 	s := NewServer(db, config.Config{})
 	seedMetadataIssue(t, db, 0)
@@ -84,6 +85,7 @@ func TestMetadataIssuesPermissionsAndPrivateRunFiltering(t *testing.T) {
 }
 
 func TestMetadataRecoveryRechecksUnavailableAndKeepsReviews(t *testing.T) {
+	t.Parallel()
 	db := openMigratedTestDB(t)
 	s := NewServer(db, config.Config{CacheRoot: t.TempDir()})
 	workID := seedMetadataIssue(t, db, 0)
@@ -146,6 +148,7 @@ func TestMetadataRecoveryRechecksUnavailableAndKeepsReviews(t *testing.T) {
 }
 
 func TestMetadataJobFailuresExposeRunRecoverySummary(t *testing.T) {
+	t.Parallel()
 	db := openMigratedTestDB(t)
 	s := NewServer(db, config.Config{CacheRoot: t.TempDir()})
 	workID := seedMetadataIssue(t, db, 0)
@@ -167,9 +170,10 @@ func TestMetadataJobFailuresExposeRunRecoverySummary(t *testing.T) {
 	s.getWorkflowRun(response, request)
 	var detail struct {
 		ID     int64                    `json:"id"`
+		View   string                   `json:"view"`
 		Issues metasync.RunIssueSummary `json:"metadataIssues"`
 	}
-	if err := json.Unmarshal(response.Body.Bytes(), &detail); err != nil || response.Code != http.StatusOK || detail.ID != run.RunID || detail.Issues.Encountered != 1 || detail.Issues.Pending != 1 {
+	if err := json.Unmarshal(response.Body.Bytes(), &detail); err != nil || response.Code != http.StatusOK || detail.ID != run.RunID || detail.View != "attention" || detail.Issues.Encountered != 1 || detail.Issues.Pending != 1 {
 		t.Fatalf("run detail=%d %s, %v", response.Code, response.Body, err)
 	}
 	response = metadataRequest(s.listMetadataIssues, http.MethodGet, "/api/metadata/issues?runId="+strconv.FormatInt(run.RunID, 10), "", "metadata:sync", "workflows:run")
@@ -183,6 +187,7 @@ func TestMetadataJobFailuresExposeRunRecoverySummary(t *testing.T) {
 // repeated not-found result; a retryable failure is never dismissed and lists
 // the work again.
 func TestMetadataIssueDismissalSettlesNotFoundUntilOutcomeChanges(t *testing.T) {
+	t.Parallel()
 	db := openMigratedTestDB(t)
 	s := NewServer(db, config.Config{CacheRoot: t.TempDir()})
 	notFoundID := seedMetadataIssue(t, db, 0)
@@ -243,6 +248,7 @@ func TestMetadataIssueDismissalSettlesNotFoundUntilOutcomeChanges(t *testing.T) 
 }
 
 func TestMetadataIssueRetryRejectsInvalidSelectionsBeforeQueuing(t *testing.T) {
+	t.Parallel()
 	db := openMigratedTestDB(t)
 	s := NewServer(db, config.Config{})
 	id := seedMetadataIssue(t, db, 0)

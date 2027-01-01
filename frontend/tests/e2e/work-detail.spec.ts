@@ -10,11 +10,18 @@ import {
   silentWav,
   withLyricsChoices,
 } from "./fixtures/player-library";
-import type { LocalMediaRefreshResult, MaintenanceWorkPage, Work, WorkTranslation } from "../../src/lib/api";
+import type {
+  DLTreeWorkListings,
+  LocalMediaRefreshResult,
+  MaintenanceWorkPage,
+  Work,
+  WorkTranslation,
+} from "../../src/lib/api";
 import type { PlaybackReport } from "../../src/lib/playbackReportApi";
 import {
   mediaItemFixture,
   mediaLocationFixture,
+  rolePermissions,
   workDetailFixture,
   workFixture,
   workTranslationFixture,
@@ -27,6 +34,7 @@ import {
   openDetailSources,
   openDirectoryEditions,
   openWorkMetadataEditor,
+  showWorkDetailTab,
 } from "./fixtures/work-detail";
 import { showFullWorkCards } from "./fixtures/library-view";
 
@@ -165,7 +173,7 @@ test("a work address that fails to load ends in a retry or not-found state, neve
   });
 
   await page.goto("/RJ00000000");
-  await expect(page.getByRole("heading", { name: "Work could not be loaded" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "RJ00000000 could not be loaded." })).toBeVisible();
   await expect(page.getByText("Loading RJ00000000...")).toHaveCount(0);
 
   summaryStatus = 200;
@@ -558,39 +566,123 @@ test("@desktop image viewer zooms to any scale with the wheel and returns to fit
   await page.setViewportSize({ width: 1440, height: 900 });
   const mediaItems = [mediaFixture(1, "01.mp3", "RJ00000000/Main/01.mp3", "audio"), imageFixture(2, "scan.png")];
   await mockApplication(page, undefined, false, 1, 0, mediaItems, undefined, { authenticated: true });
-  await page.route("**/api/media/2/asset**", (route) =>
-    route.fulfill({
+  const picture = (width: number, height: number) =>
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}"><rect width="100%" height="100%" fill="#888"/></svg>`;
+  const requested: string[] = [];
+  let busyTiles = 1;
+  await page.route("**/api/media/2/thumbnail**", (route) => {
+    // The tile's first failure asks whether one can come; it can.
+    if (route.request().method() === "HEAD") return route.fulfill({ status: 204 });
+    const size = new URL(route.request().url()).searchParams.get("size") ?? "";
+    requested.push(size);
+    if (size === "tile" && busyTiles-- > 0) {
+      return route.fulfill({ status: 503, json: { error: { code: "media_thumbnail_busy", retryable: true } } });
+    }
+    // A preview the server made has a long side of exactly its 2048-pixel box.
+    return route.fulfill({
       contentType: "image/svg+xml",
-      body: '<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1200"><rect width="100%" height="100%" fill="#888"/></svg>',
-    }),
-  );
+      body: size === "screen" ? picture(2048, 1536) : picture(480, 360),
+    });
+  });
+  await page.route("**/api/media/2/asset**", (route) => {
+    requested.push("full");
+    return route.fulfill({ contentType: "image/svg+xml", body: picture(2560, 1920) });
+  });
   await page.goto("/RJ00000000");
-  const folders = page.getByRole("navigation", { name: "Folders" });
-  await folders.getByRole("button", { name: /^Images/ }).click();
+  await page.getByRole("button", { name: "Show folders" }).click();
+  await page
+    .getByRole("dialog", { name: "Folders" })
+    .getByRole("button", { name: /^Images/ })
+    .click();
+  // A gallery tile the server is still busy making is asked for again.
+  await expect.poll(() => requested.filter((size) => size === "tile").length).toBeGreaterThanOrEqual(2);
   await page.getByTestId("directory-file-row").filter({ hasText: "scan.png" }).click();
 
+  // The viewer opens on the screen-sized preview and reports no size until the full image is shown.
   const viewer = page.getByRole("dialog", { name: "scan.png" });
   const image = viewer.getByRole("img", { name: "scan.png" });
-  await expect(viewer.getByText(/1600 × 1200/)).toBeVisible();
+  await expect.poll(() => image.evaluate((element) => (element as HTMLImageElement).naturalWidth)).toBe(2048);
+  await expect(viewer.getByText(/×/)).toHaveCount(0);
+  expect(requested).not.toContain("full");
   // Layout width ignores the dialog's opening zoom transform.
   const layoutWidth = () => image.evaluate((element) => element.clientWidth);
   const fitted = await layoutWidth();
-  expect(fitted).toBeLessThan(1600);
+  expect(fitted).toBeLessThan(2048);
 
-  // Each wheel step zooms a little further, past the fitted size but not straight to actual size.
+  // Each wheel step zooms a little further, past the fitted size but not straight to actual size,
+  // and the full image takes the preview's place at the same size.
   const box = (await image.boundingBox())!;
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
   await page.mouse.wheel(0, -100);
   await expect(viewer.getByRole("button", { name: "Fit to window" })).toBeVisible();
+  await expect(viewer.getByText(/2560 × 1920/)).toBeVisible();
   await expect.poll(layoutWidth).toBeGreaterThan(fitted);
   const stepped = await layoutWidth();
-  expect(stepped).toBeLessThan(1600);
+  // One step is about a fifth larger; the larger full image did not make it jump.
+  expect(stepped).toBeLessThan(fitted * 1.4);
   await page.mouse.wheel(0, -100);
   await expect.poll(layoutWidth).toBeGreaterThan(stepped);
 
   await page.keyboard.press("0");
   await expect(viewer.getByRole("button", { name: "Actual size" })).toBeVisible();
   await expect.poll(layoutWidth).toBe(fitted);
+});
+
+test("@desktop a gallery tile the server can never make is not asked for again", async ({ page }) => {
+  await page.clock.install();
+  const mediaItems = [mediaFixture(1, "01.mp3", "RJ00000000/Main/01.mp3", "audio"), imageFixture(2, "page.png")];
+  await mockApplication(page, undefined, false, 1, 0, mediaItems, undefined, { authenticated: true });
+  const requests: string[] = [];
+  // The file named as an image is not one, so no thumbnail of it will ever come.
+  await page.route("**/api/media/2/thumbnail**", (route) => {
+    requests.push(route.request().method());
+    return route.fulfill({ status: 404, json: { error: { code: "media_thumbnail_unavailable", retryable: false } } });
+  });
+  await page.goto("/RJ00000000");
+  await page.getByRole("button", { name: "Show folders" }).click();
+  await page
+    .getByRole("dialog", { name: "Folders" })
+    .getByRole("button", { name: /^Images/ })
+    .click();
+
+  // The first failure asks the server once, and the answer ends the retries.
+  await expect.poll(() => requests).toEqual(["GET", "HEAD"]);
+  await page.clock.runFor(30_000);
+  expect(requests).toEqual(["GET", "HEAD"]);
+});
+
+test("@desktop image viewer treats a screen preview the server sent whole as the image", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  const mediaItems = [mediaFixture(1, "01.mp3", "RJ00000000/Main/01.mp3", "audio"), imageFixture(2, "small.png")];
+  await mockApplication(page, undefined, false, 1, 0, mediaItems, undefined, { authenticated: true });
+  let fullRequests = 0;
+  // The image already fits the screen box, so the server answers the preview with the image itself.
+  await page.route("**/api/media/2/thumbnail**", (route) =>
+    route.fulfill({
+      contentType: "image/svg+xml",
+      body: '<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="900"><rect width="100%" height="100%" fill="#888"/></svg>',
+    }),
+  );
+  await page.route("**/api/media/2/asset**", (route) => {
+    fullRequests++;
+    return route.fulfill({ status: 500 });
+  });
+  await page.goto("/RJ00000000");
+  await page.getByRole("button", { name: "Show folders" }).click();
+  await page
+    .getByRole("dialog", { name: "Folders" })
+    .getByRole("button", { name: /^Images/ })
+    .click();
+  await page.getByTestId("directory-file-row").filter({ hasText: "small.png" }).click();
+
+  // Its size shows at once, and zooming in loads nothing more.
+  const viewer = page.getByRole("dialog", { name: "small.png" });
+  await expect(viewer.getByText(/1200 × 900/)).toBeVisible();
+  await page.keyboard.press("+");
+  await expect(viewer.getByRole("button", { name: "Fit to window" })).toBeVisible();
+  await page.keyboard.press("+");
+  await expect(viewer.getByText(/1200 × 900/)).toBeVisible();
+  expect(fullRequests).toBe(0);
 });
 
 test("image viewer pinches to any scale on phones", async ({ page }) => {
@@ -811,6 +903,107 @@ test("work detail summarizes DLsite stats in the hero and groups active source i
   await expect(sourceInfo).toHaveText("Main local libraryPlayable1Files1Size2.0 KB");
   const sourceMetrics = sourceInfo.locator("dl");
   expect((await sourceMetrics.boundingBox())!.height).toBeLessThanOrEqual(18);
+});
+
+test("a DLTree listing is one Source info line until Check sources finds the work gone", async ({ page }) => {
+  const listed = (sourceId: number, displayName: string): DLTreeWorkListings["sources"][number] => ({
+    sourceId,
+    displayName,
+    listed: true,
+    listing: {
+      sourceId,
+      displayName,
+      code: work.primaryCode,
+      title: "Example Listed Title",
+      circle: "Example Circle",
+      sizeBytes: 2048,
+      syncedAt: "2026-01-01T00:00:00Z",
+    },
+    lastSuccessAt: "2026-01-01T00:00:00Z",
+    lastStatus: "ok",
+  });
+  const unlisted = (sourceId: number, displayName: string) => ({
+    ...listed(sourceId, displayName),
+    listed: false,
+    listing: null,
+  });
+  const requests: string[] = [];
+  await mockApplication(page, undefined, false, 1, 0, [], undefined, {
+    authenticated: true,
+    permissions: rolePermissions.contributor,
+    work: {
+      ...work,
+      availability: [],
+      // What a check leaves behind for a remote source that does not have the work.
+      sourcePresence: [
+        {
+          type: "source",
+          availability: "missing",
+          fileSourceId: 7,
+          fileSourceCode: "example_remote_a",
+          fileSourceName: "Example Remote A",
+        },
+      ],
+    },
+  });
+  await page.route("**/api/works/*/dltree-listings", (route) => {
+    const method = route.request().method();
+    requests.push(method);
+    return route.fulfill({
+      json: {
+        workCode: work.primaryCode,
+        sources:
+          method === "POST"
+            ? [unlisted(8, "Example List A"), unlisted(9, "Example List B")]
+            : [listed(8, "Example List A"), unlisted(9, "Example List B")],
+      } satisfies DLTreeWorkListings,
+    });
+  });
+  await page.goto(`/${work.primaryCode}`);
+
+  // Without any file source, the Directory names the list as the one lead to the work.
+  const directory = page.getByTestId("directory-panel");
+  await expect(page.getByText("No files linked to this work", { exact: true })).toBeVisible();
+  await expect(directory.getByText("No source linked", { exact: true })).toBeVisible();
+  await expect(directory.getByText("Listed in Example List A", { exact: true })).toBeVisible();
+
+  await showWorkDetailTab(page, "Info");
+  const sourceInfo = page.getByRole("complementary", { name: "Source info", exact: true });
+  await sourceInfo.getByRole("button", { name: "Listed in Example List A", exact: true }).click();
+  const details = page.getByRole("dialog", { name: "DLTree listings", exact: true });
+  await expect(details.getByText("Example Listed Title", { exact: true })).toBeVisible();
+  await expect(details.getByRole("listitem").filter({ hasText: "Example List B" })).toContainText("Not listed");
+  await page.keyboard.press("Escape");
+  await expect(details).toHaveCount(0);
+  expect(requests).not.toContain("POST");
+
+  await showWorkDetailTab(page, "Directory");
+  const sources = await openDetailSources(page);
+  await sources.getByRole("button", { name: /^Check sources/ }).click();
+  await expect(directory.getByText(/^Listed in/)).toHaveCount(0);
+  expect(requests.filter((method) => method === "POST")).toHaveLength(1);
+  await showWorkDetailTab(page, "Info");
+  await expect(sourceInfo).toBeVisible();
+  await expect(sourceInfo.getByRole("button", { name: /isted/ })).toHaveCount(0);
+});
+
+test("the shown source's state follows a language change on the page", async ({ page }) => {
+  await mockApplication(page, undefined, false, 1, 0, [], undefined, {
+    authenticated: false,
+    permissions: ["library:read"],
+    work: { ...work, availability: [], sourcePresence: [] },
+  });
+  await page.goto(`/${work.primaryCode}`);
+  await showWorkDetailTab(page, "Info");
+  const sourceInfo = page.getByTestId("active-source-info");
+  await expect(sourceInfo).toContainText("Remote sources need checking");
+
+  await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  const account = page.getByRole("dialog", { name: "Account", exact: true });
+  await account.getByRole("button", { name: /^Language/ }).click();
+  await account.getByRole("combobox", { name: "UI language" }).click();
+  await page.getByRole("option", { name: "简体中文", exact: true }).click();
+  await expect(sourceInfo).toContainText("远程来源需要检查");
 });
 
 test("work detail prompts for missing metadata and refreshes after sync completes", async ({ page }) => {

@@ -49,30 +49,32 @@ func (r OrphanSweepResult) Changed() int64 {
 // spending one resume, and fails an orphaned job that cannot resume. Every
 // change is conditioned on the lease the sweep read, so a job that finished or
 // was claimed again meanwhile is left as it is.
+//
+// A sweep that repairs no idle runs first looks for an orphan without the
+// writer, so a periodic sweep writes nothing while every running job has its
+// executor. The sweep itself reads the jobs and leases again.
 func (s *Store) SettleOrphans(ctx context.Context, sweep OrphanSweep) (OrphanSweepResult, error) {
 	sweep.Reason = strings.TrimSpace(sweep.Reason)
 	if sweep.Reason == "" {
 		sweep.Reason = "executor no longer holds the lease"
+	}
+	if !sweep.SettleIdleRuns {
+		orphans, active, err := findOrphans(ctx, s.db, sweep)
+		if err != nil || len(orphans) == 0 {
+			return OrphanSweepResult{Active: active}, err
+		}
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return OrphanSweepResult{}, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	candidates, err := loadRunningLeases(ctx, tx, sweep)
+	orphans, active, err := findOrphans(ctx, tx, sweep)
 	if err != nil {
 		return OrphanSweepResult{}, err
 	}
-	live := map[string]bool{}
-	if sweep.LiveLeases != nil {
-		live = sweep.LiveLeases()
-	}
-	result := OrphanSweepResult{}
-	for _, candidate := range candidates {
-		if candidate.lease.LockedBy != "" && live[candidate.lease.LockedBy] {
-			result.Active++
-			continue
-		}
+	result := OrphanSweepResult{Active: active}
+	for _, candidate := range orphans {
 		settlement := orphanSettlement(candidate.resumable, sweep.Reason)
 		settled, err := settleLeaseTx(ctx, tx, candidate.lease, settlement)
 		if err != nil {
@@ -97,7 +99,35 @@ func (s *Store) SettleOrphans(ctx context.Context, sweep OrphanSweep) (OrphanSwe
 	if err := tx.Commit(); err != nil {
 		return OrphanSweepResult{}, err
 	}
+	if result.Changed() > 0 {
+		// A requeued job may start, and so may a job the orphan held back.
+		s.WakeJobWorker()
+	}
 	return result, nil
+}
+
+// findOrphans returns the running jobs no live executor holds and counts the
+// ones an executor does hold. It reads the jobs before the live leases, the
+// order OrphanSweep.LiveLeases relies on.
+func findOrphans(ctx context.Context, db rowsQuerier, sweep OrphanSweep) ([]runningLease, int64, error) {
+	running, err := loadRunningLeases(ctx, db, sweep)
+	if err != nil {
+		return nil, 0, err
+	}
+	live := map[string]bool{}
+	if sweep.LiveLeases != nil {
+		live = sweep.LiveLeases()
+	}
+	orphans := []runningLease{}
+	var active int64
+	for _, job := range running {
+		if job.lease.LockedBy != "" && live[job.lease.LockedBy] {
+			active++
+			continue
+		}
+		orphans = append(orphans, job)
+	}
+	return orphans, active, nil
 }
 
 type runningLease struct {
@@ -105,16 +135,15 @@ type runningLease struct {
 	resumable bool
 }
 
-func loadRunningLeases(ctx context.Context, tx *sql.Tx, sweep OrphanSweep) ([]runningLease, error) {
-	conditions, args := appendRunVisibility([]string{"job.status = 'running'"}, nil, sweep.ViewerUserID, sweep.CanViewAll)
-	rows, err := tx.QueryContext(ctx, `
+func loadRunningLeases(ctx context.Context, db rowsQuerier, sweep OrphanSweep) ([]runningLease, error) {
+	rows, err := db.QueryContext(ctx, `
 		SELECT job.id, job.workflow_run_id, COALESCE(job.workflow_node_run_id, 0), job.locked_by,
 			job.recoverable = 1 AND job.resume_count < job.max_retries
 		FROM workflow_job AS job
 		INNER JOIN workflow_run AS run ON run.id = job.workflow_run_id
-		WHERE `+strings.Join(conditions, " AND ")+`
+		WHERE job.status = 'running' AND `+visibleRunSQL("run", sweep.ViewerUserID, sweep.CanViewAll)+`
 		ORDER BY job.id ASC
-	`, args...)
+	`)
 	if err != nil {
 		return nil, err
 	}
@@ -154,18 +183,16 @@ type idleRun struct {
 
 func settleIdleRuns(ctx context.Context, tx *sql.Tx, sweep OrphanSweep) (int64, int64, error) {
 	cutoff := time.Now().UTC().Add(-sweep.IdleRunGrace).Format("2006-01-02 15:04:05")
-	conditions, args := appendRunVisibility([]string{
-		"run.status IN ('queued', 'running')",
-		"NOT EXISTS (SELECT 1 FROM workflow_job AS active WHERE active.workflow_run_id = run.id AND active.status = 'running')",
-		"COALESCE((SELECT MAX(changed.updated_at) FROM workflow_job AS changed WHERE changed.workflow_run_id = run.id), run.created_at) <= ?",
-	}, []any{cutoff}, sweep.ViewerUserID, sweep.CanViewAll)
 	rows, err := tx.QueryContext(ctx, `
 		SELECT run.id, run.status,
 			(SELECT COUNT(*) FROM workflow_job AS queued WHERE queued.workflow_run_id = run.id AND queued.status = 'queued')
 		FROM workflow_run AS run
-		WHERE `+strings.Join(conditions, " AND ")+`
+		WHERE run.status IN ('queued', 'running')
+			AND NOT EXISTS (SELECT 1 FROM workflow_job AS active WHERE active.workflow_run_id = run.id AND active.status = 'running')
+			AND COALESCE((SELECT MAX(changed.updated_at) FROM workflow_job AS changed WHERE changed.workflow_run_id = run.id), run.created_at) <= ?
+			AND `+visibleRunSQL("run", sweep.ViewerUserID, sweep.CanViewAll)+`
 		ORDER BY run.id ASC
-	`, args...)
+	`, cutoff)
 	if err != nil {
 		return 0, 0, err
 	}
@@ -234,12 +261,15 @@ func failIdleRun(ctx context.Context, tx *sql.Tx, run idleRun, reason string) er
 		args  []any
 	}{
 		{`UPDATE workflow_node_run SET status = 'failed', error_message = CASE WHEN error_message <> '' THEN error_message ELSE ? END, finished_at = CURRENT_TIMESTAMP WHERE workflow_run_id = ? AND status IN ('queued', 'running')`, []any{reason, run.id}},
-		{`UPDATE workflow_run SET status = 'failed', summary_json = ?, finished_at = CURRENT_TIMESTAMP WHERE id = ? AND status IN ('queued', 'running')`, []any{summary, run.id}},
+		{`UPDATE workflow_run SET status = 'failed', failure_code = ?, summary_json = ?, finished_at = CURRENT_TIMESTAMP WHERE id = ? AND status IN ('queued', 'running')`, []any{string(FailureInterrupted), summary, run.id}},
 	}
 	for _, item := range queries {
 		if _, err := tx.ExecContext(ctx, item.query, item.args...); err != nil {
 			return err
 		}
+	}
+	if err := settleRunNotificationsTx(ctx, tx, run.id, "failed"); err != nil {
+		return err
 	}
 	return InsertEvent(ctx, tx, run.id, EventSpec{
 		Level: "warn", Type: "run.recovered_stale", Message: "Run with no remaining job was marked failed",
@@ -327,6 +357,13 @@ func failLeaseRun(ctx context.Context, tx *sql.Tx, lease JobLease, settlement le
 	`, settlement.reason, lease.RunID); err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, `UPDATE workflow_run SET status = 'failed', summary_json = ?, finished_at = CURRENT_TIMESTAMP WHERE id = ? AND status IN ('queued', 'running')`, summaryJSON, lease.RunID)
-	return err
+	ended, err := tx.ExecContext(ctx, `UPDATE workflow_run SET status = 'failed', failure_code = ?, summary_json = ?, finished_at = CURRENT_TIMESTAMP WHERE id = ? AND status IN ('queued', 'running')`,
+		string(FailureInterrupted), summaryJSON, lease.RunID)
+	if err != nil {
+		return err
+	}
+	if affected, err := ended.RowsAffected(); err != nil || affected == 0 {
+		return err
+	}
+	return settleRunNotificationsTx(ctx, tx, lease.RunID, "failed")
 }

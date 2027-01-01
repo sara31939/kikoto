@@ -18,6 +18,7 @@ import (
 )
 
 func TestVoiceCatalogDiscoversEveryPageAndConfirmedAliasWithoutCreatingWorks(t *testing.T) {
+	t.Parallel()
 	var mu sync.Mutex
 	requests := []string{}
 	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
@@ -31,12 +32,13 @@ func TestVoiceCatalogDiscoversEveryPageAndConfirmedAliasWithoutCreatingWorks(t *
 		switch keyword {
 		case "$va:Example Voice$":
 			result.Pagination.TotalCount = 3
-			if page == 1 {
+			switch page {
+			case 1:
 				result.Works = []kikoeru.Work{
 					{ID: 1, SourceID: "RJ00000001", Title: "Example Work 1"},
 					{ID: 2, SourceID: "RJ00000002", Title: "Example Work 2"},
 				}
-			} else if page == 2 {
+			case 2:
 				result.Works = []kikoeru.Work{{ID: 3, SourceID: "RJ00000003", Title: "Example Work 3"}}
 			}
 		case "$va:Confirmed Alias$":
@@ -118,6 +120,7 @@ func TestVoiceCatalogDiscoversEveryPageAndConfirmedAliasWithoutCreatingWorks(t *
 }
 
 func TestVoiceCatalogFailedSourcePreservesRowsAndCompleteSourceMarksMissing(t *testing.T) {
+	t.Parallel()
 	db := openMigratedTestDB(t)
 	for _, statement := range []string{
 		"INSERT INTO person (id, display_name) VALUES (1, 'Example Voice')",
@@ -174,6 +177,7 @@ func TestVoiceCatalogFailedSourcePreservesRowsAndCompleteSourceMarksMissing(t *t
 }
 
 func TestVoiceCatalogRemoteSourceSetIncludesRefreshError(t *testing.T) {
+	t.Parallel()
 	db := openMigratedTestDB(t)
 	if _, err := db.Exec(`
 		INSERT INTO person (id, display_name) VALUES (1, 'Example Voice');
@@ -200,6 +204,7 @@ func TestVoiceCatalogRemoteSourceSetIncludesRefreshError(t *testing.T) {
 }
 
 func TestVoiceCatalogCanonicalizesMetadataOnlyWorkAlias(t *testing.T) {
+	t.Parallel()
 	db := openMigratedTestDB(t)
 	if _, err := db.Exec(`
 		INSERT INTO person (id, display_name) VALUES (1, 'Example Voice');
@@ -270,6 +275,7 @@ func postVoiceCatalogRefresh(server *Server, body string) *httptest.ResponseReco
 }
 
 func TestVoiceCatalogReadIsSideEffectFreeAndRefreshQueuesOneFollowRun(t *testing.T) {
+	t.Parallel()
 	db := openMigratedTestDB(t)
 	for _, statement := range []string{
 		"INSERT INTO person (id, display_name) VALUES (1, 'Example Voice')",
@@ -346,6 +352,7 @@ func TestVoiceCatalogReadIsSideEffectFreeAndRefreshQueuesOneFollowRun(t *testing
 }
 
 func TestVoiceFollowContinuesOnTheStoredCatalogWhenEverySourceFails(t *testing.T) {
+	t.Parallel()
 	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		http.Error(w, "temporary failure", http.StatusServiceUnavailable)
 	}))
@@ -373,15 +380,15 @@ func TestVoiceFollowContinuesOnTheStoredCatalogWhenEverySourceFails(t *testing.T
 	if err := server.runNextQueuedWorkflowJob(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	var runStatus, catalogStatus string
-	if err := db.QueryRow("SELECT status FROM workflow_run WHERE id = ?", runID).Scan(&runStatus); err != nil {
+	var runStatus, failure, catalogStatus string
+	if err := db.QueryRow("SELECT status, failure_code FROM workflow_run WHERE id = ?", runID).Scan(&runStatus, &failure); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.QueryRow("SELECT last_status FROM voice_catalog_refresh_state WHERE person_id = 1").Scan(&catalogStatus); err != nil {
 		t.Fatal(err)
 	}
-	if runStatus != "partial" || catalogStatus != "failed" {
-		t.Fatalf("run status = %q, catalog status = %q; want a partial run that records the failed catalog pass", runStatus, catalogStatus)
+	if runStatus != "partial" || failure != "source_error" || catalogStatus != "failed" {
+		t.Fatalf("run status = %q because of %q, catalog status = %q; want a partial run that records the failed catalog pass", runStatus, failure, catalogStatus)
 	}
 	var metadataStatus string
 	if err := db.QueryRow("SELECT status FROM workflow_node_run WHERE workflow_run_id = ? AND node_id = 'metadata'", runID).Scan(&metadataStatus); err != nil {
@@ -393,6 +400,7 @@ func TestVoiceFollowContinuesOnTheStoredCatalogWhenEverySourceFails(t *testing.T
 }
 
 func TestVoiceFollowWorkerDoesNotRestartACancelledRun(t *testing.T) {
+	t.Parallel()
 	db := openMigratedTestDB(t)
 	for _, statement := range []string{
 		"INSERT INTO person (id, display_name) VALUES (1, 'Example Voice')",
@@ -433,6 +441,7 @@ func TestVoiceFollowWorkerDoesNotRestartACancelledRun(t *testing.T) {
 }
 
 func TestVoiceCatalogRefreshUsesOnlyRequestedSources(t *testing.T) {
+	t.Parallel()
 	var mu sync.Mutex
 	selectedCalls := 0
 	unselectedCalls := 0
@@ -494,6 +503,7 @@ func TestVoiceCatalogRefreshUsesOnlyRequestedSources(t *testing.T) {
 }
 
 func TestVoiceCatalogIncrementalRefreshStopsAtRecentAddedFrontier(t *testing.T) {
+	t.Parallel()
 	var mu sync.Mutex
 	phase := 0
 	orders := []string{}
@@ -573,6 +583,7 @@ func TestVoiceCatalogIncrementalRefreshStopsAtRecentAddedFrontier(t *testing.T) 
 }
 
 func TestVoiceCatalogIncrementalRefreshFallsBackToFullWhenSortIsUnavailable(t *testing.T) {
+	t.Parallel()
 	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 		if request.URL.Path == "/api/works" && request.URL.Query().Get("order") == "" {
 			_ = json.NewEncoder(w).Encode(kikoeru.WorksPage{
@@ -615,6 +626,7 @@ func TestVoiceCatalogIncrementalRefreshFallsBackToFullWhenSortIsUnavailable(t *t
 }
 
 func TestVoiceCatalogMetadataRefreshStaysInOneWorkflowRun(t *testing.T) {
+	t.Parallel()
 	db := openMigratedTestDB(t)
 	if _, err := db.Exec(`
 		INSERT INTO person (id, display_name) VALUES (1, 'Example Voice');
@@ -675,7 +687,7 @@ func TestVoiceCatalogMetadataRefreshStaysInOneWorkflowRun(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	nodeStatuses := map[string]string{}
 	for rows.Next() {
 		var nodeID, nodeStatus string
@@ -696,6 +708,7 @@ func TestVoiceCatalogMetadataRefreshStaysInOneWorkflowRun(t *testing.T) {
 }
 
 func TestVoiceCatalogMetadataModesRespectSnapshotsAndCatalogBoundary(t *testing.T) {
+	t.Parallel()
 	db := openMigratedTestDB(t)
 	if _, err := db.Exec(`
 		INSERT INTO person (id, display_name) VALUES (1, 'Example Voice');
@@ -730,6 +743,7 @@ func TestVoiceCatalogMetadataModesRespectSnapshotsAndCatalogBoundary(t *testing.
 }
 
 func TestVoiceCatalogContributesToSummaryAndLatestWorkWithoutCredit(t *testing.T) {
+	t.Parallel()
 	db := openMigratedTestDB(t)
 	for _, statement := range []string{
 		"INSERT INTO person (id, display_name) VALUES (1, 'Example Voice')",
@@ -766,6 +780,7 @@ func TestVoiceCatalogContributesToSummaryAndLatestWorkWithoutCredit(t *testing.T
 }
 
 func TestVoiceMergeAndUndoPreserveCatalogOwnership(t *testing.T) {
+	t.Parallel()
 	db := openMigratedTestDB(t)
 	for _, statement := range []string{
 		"INSERT INTO person (id, display_name) VALUES (1, 'Target Voice'), (2, 'Source Voice')",
@@ -840,12 +855,14 @@ func TestVoiceMergeAndUndoPreserveCatalogOwnership(t *testing.T) {
 }
 
 func TestVoiceCatalogSearchKeywordRemovesQuerySyntax(t *testing.T) {
+	t.Parallel()
 	if keyword := voiceCatalogSearchKeyword(" Example$ Voice\n$tag:private$ "); keyword != "$va:Example Voice tag:private$" {
 		t.Fatalf("keyword = %q, want sanitized voice-only query", keyword)
 	}
 }
 
 func TestVoiceCatalogDiscoveryHonorsCancellation(t *testing.T) {
+	t.Parallel()
 	started := make(chan struct{})
 	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 		close(started)
@@ -878,7 +895,7 @@ func TestVoiceCatalogDiscoveryHonorsCancellation(t *testing.T) {
 	select {
 	case <-started:
 		cancel()
-	case <-time.After(2 * time.Second):
+	case <-time.After(testHangTimeout):
 		t.Fatal("remote catalog request did not start")
 	}
 	select {
@@ -886,7 +903,32 @@ func TestVoiceCatalogDiscoveryHonorsCancellation(t *testing.T) {
 		if discovery.Complete || discovery.Status.Status != "error" {
 			t.Fatalf("cancelled discovery = %+v, want incomplete error status", discovery)
 		}
-	case <-time.After(2 * time.Second):
+	case <-time.After(testHangTimeout):
 		t.Fatal("remote catalog discovery did not stop after cancellation")
+	}
+}
+
+func TestVoiceRemoteSourceErrorStatusNamesWhatWentWrong(t *testing.T) {
+	t.Parallel()
+	answer := func(status int, body string) string {
+		remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(status)
+			_, _ = w.Write([]byte(body))
+		}))
+		t.Cleanup(remote.Close)
+		return remote.URL
+	}
+	stopped := httptest.NewServer(http.NotFoundHandler())
+	stopped.Close()
+	for _, test := range []struct{ name, url, want string }{
+		{"no address", "", "misconfigured"},
+		{"HTTP 503", answer(http.StatusServiceUnavailable, ""), "unavailable"},
+		{"nothing listens", stopped.URL, "unavailable"},
+		{"not JSON", answer(http.StatusOK, "<html>"), "invalid_response"},
+	} {
+		_, _, err := kikoeru.NewClient(test.url, http.DefaultClient).WorkInfo(t.Context(), "RJ00000000")
+		if status, _ := voiceRemoteSourceErrorStatus(err, nil); status != test.want {
+			t.Errorf("%s: status = %q for %v, want %q", test.name, status, err, test.want)
+		}
 	}
 }

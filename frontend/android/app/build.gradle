@@ -1,5 +1,15 @@
 apply plugin: 'com.android.application'
 
+def androidxAppCompatVersion = rootProject.ext.androidxAppCompatVersion
+def androidxCoordinatorLayoutVersion = rootProject.ext.androidxCoordinatorLayoutVersion
+def coreSplashScreenVersion = rootProject.ext.coreSplashScreenVersion
+def androidxMediaVersion = rootProject.ext.androidxMediaVersion
+def androidxWorkVersion = rootProject.ext.androidxWorkVersion
+def junitVersion = rootProject.ext.junitVersion
+def orgJsonVersion = rootProject.ext.orgJsonVersion
+def androidxJunitVersion = rootProject.ext.androidxJunitVersion
+def androidxEspressoCoreVersion = rootProject.ext.androidxEspressoCoreVersion
+
 def versionFile = new File(rootProject.projectDir, "../../VERSION")
 if (!versionFile.isFile()) {
     throw new GradleException("Missing root VERSION file: ${versionFile}")
@@ -63,7 +73,7 @@ android {
                 signingConfig signingConfigs.release
             }
             minifyEnabled false
-            proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
         }
     }
 }
@@ -73,11 +83,20 @@ dependencies {
     implementation "androidx.coordinatorlayout:coordinatorlayout:$androidxCoordinatorLayoutVersion"
     implementation "androidx.core:core-splashscreen:$coreSplashScreenVersion"
     implementation "androidx.media:media:$androidxMediaVersion"
+    implementation "androidx.work:work-runtime:$androidxWorkVersion"
     implementation project(':capacitor-android')
     testImplementation "junit:junit:$junitVersion"
+    // JVM tests run without Android's org.json, which the offline manifests use.
+    testImplementation "org.json:json:$orgJsonVersion"
     androidTestImplementation "androidx.test.ext:junit:$androidxJunitVersion"
     androidTestImplementation "androidx.test.espresso:espresso-core:$androidxEspressoCoreVersion"
-    implementation project(':capacitor-cordova-android-plugins')
+}
+
+def contractDirectory = new File(rootProject.projectDir, "../../contract")
+tasks.withType(Test).configureEach {
+    // The JVM tests read the shared contract, so a change to it runs them again.
+    inputs.dir(contractDirectory).withPathSensitivity(PathSensitivity.RELATIVE)
+    systemProperty "kikoto.contract", contractDirectory.canonicalPath
 }
 
 apply from: 'capacitor.build.gradle'

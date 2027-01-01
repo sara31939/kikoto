@@ -7,6 +7,8 @@ import {
   putJSONBody,
   sharedGetJSON,
 } from "@/lib/apiTransport";
+import type { DLTreeSyncState } from "@/lib/dltreeApi";
+import type { OpenListIndexSummary } from "@/lib/openListIndexApi";
 import type { RecommendationConfig } from "@/lib/libraryApi";
 import type { SourcePresenceCheckOptions } from "@/lib/workflowApi";
 
@@ -25,6 +27,7 @@ export type DatabaseCleanupTaskKey =
   | "empty_media_items"
   | "missing_presence"
   | "orphan_snapshots"
+  | "code_cards"
   | "unused_tags"
   | "expired_sessions"
   | "dismissed_notifications"
@@ -202,6 +205,22 @@ export type FileSource = {
     requestLanguage?: string;
     /** Declared capabilities; absent keeps the source type's default. */
     capabilities?: string[];
+    /** Server folder an OpenList source searches for work folders, below which scanDepth applies. */
+    rootPath?: string;
+    /** User-Agent sent with every request to a remote source; absent keeps Kikoto's own. */
+    userAgent?: string;
+    /** Whether a DLTree source syncs its mirror on its own: once when saved usable, then every interval. */
+    autoSync?: boolean;
+    /** Hours between a DLTree source's automatic mirror syncs. */
+    syncIntervalHours?: number;
+    /**
+     * Whether an OpenList source fills, after each index run, the cards of the
+     * codes it found new, and a DLTree source, after each sync, the cards of
+     * the codes the sync newly listed.
+     */
+    autoFillCards?: boolean;
+    /** Whether an OpenList or DLTree source's automatic card fill also caches covers. */
+    autoFillCovers?: boolean;
   };
   endpoint: {
     baseUrl: string;
@@ -215,6 +234,17 @@ export type FileSource = {
   lastCheckedAt: string | null;
   /** Listed for a remote source that answers work checks. */
   presenceCheck?: FileSourcePresenceCheck;
+  /** Whether the source's type describes works: covers, tags, circles, rankings. */
+  catalog?: boolean;
+  /**
+   * The sign-in of a source that signs in. The server never returns the
+   * password; a draft sets `password` only to replace or clear it.
+   */
+  credential?: { username: string; hasPassword: boolean; password?: string };
+  /** A DLTree source's last mirror sync. */
+  sync?: DLTreeSyncState;
+  /** An OpenList source's directory index. */
+  openListIndex?: OpenListIndexSummary;
 };
 
 /**
@@ -229,6 +259,8 @@ export type FileSourcePresenceCheck = {
     at: string;
     checkedWorks: number;
     availableWorks: number;
+    /** Works an incomplete source index could answer neither way. */
+    indexIncompleteWorks: number;
   } | null;
   nextRunAt: string | null;
   options: SourcePresenceCheckOptions;

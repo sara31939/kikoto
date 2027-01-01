@@ -2,7 +2,6 @@ package httpapi
 
 import (
 	"context"
-	"sort"
 	"strconv"
 	"strings"
 
@@ -38,10 +37,6 @@ func (s *Server) remoteCatalogProjector(ctx context.Context) remoteCatalogProjec
 	return newRemoteCatalogProjectorWithLanguages(s.instanceMetadataLanguages(ctx))
 }
 
-func newRemoteCatalogProjector(language string) remoteCatalogProjector {
-	return newRemoteCatalogProjectorWithLanguages([]string{language})
-}
-
 func newRemoteCatalogProjectorWithLanguages(languages []string) remoteCatalogProjector {
 	ordered := make([]string, 0, len(languages))
 	seen := map[string]bool{}
@@ -62,8 +57,10 @@ func newRemoteCatalogProjectorWithLanguages(languages []string) remoteCatalogPro
 	return remoteCatalogProjector{languages: ordered}
 }
 
+// remoteWorkMetadataPresentation presents a remote work in its default
+// language alone. A source gives one title for every language, and tag names
+// follow the viewer's languages, so another language would show nothing else.
 func remoteWorkMetadataPresentation(work kikoeru.Work, languages []string) workMetadataPresentation {
-	result := workMetadataPresentation{Variants: []workMetadataVariant{}}
 	originLanguage := remoteWorkOriginLanguage(work)
 	described := map[string]bool{}
 	if originLanguage != "" {
@@ -91,51 +88,26 @@ func remoteWorkMetadataPresentation(work kikoeru.Work, languages []string) workM
 	if requested == "" || requested == "origin" {
 		requested = normalizeRemotePresentationLanguage(defaultRemoteRequestLanguage)
 	}
-	available := map[string]bool{requested: true}
-	for language := range described {
-		available[language] = true
+	title := firstNonBlankTrimmed(strings.TrimSpace(work.Title), strings.TrimSpace(work.Name), normalizedRemoteWorkCode(work))
+	return workMetadataPresentation{
+		DefaultVariantKey: requested,
+		Variants: []workMetadataVariant{{
+			Key: requested, Language: requested, Title: title, Tags: cleanProjectedTags(remoteTagNames(work.Tags, languages)),
+			Origin: requested == originLanguage,
+		}},
 	}
-	ordered := make([]string, 0, len(available)+1)
-	if originLanguage != "" {
-		ordered = append(ordered, originLanguage)
-	}
-	if requested != originLanguage {
-		ordered = append(ordered, requested)
-	}
-	delete(available, requested)
-	delete(available, originLanguage)
-	for _, language := range dlsite.SupportedMetadataLanguages {
-		if available[language] {
-			ordered = append(ordered, language)
-			delete(available, language)
+}
+
+// remoteTagNames names a remote work's tags in the first of languages each tag
+// describes, otherwise by its own name.
+func remoteTagNames(tags []kikoeru.Tag, languages []string) []string {
+	names := make([]string, 0, len(tags))
+	for _, tag := range tags {
+		if name := remoteTagNameForLanguages(tag, languages); name != "" {
+			names = append(names, name)
 		}
 	}
-	extra := make([]string, 0, len(available))
-	for language := range available {
-		extra = append(extra, language)
-	}
-	sort.Strings(extra)
-	ordered = append(ordered, extra...)
-	if len(ordered) > 16 {
-		ordered = ordered[:16]
-	}
-	title := firstNonEmpty(strings.TrimSpace(work.Title), strings.TrimSpace(work.Name), normalizedRemoteWorkCode(work))
-	for _, language := range ordered {
-		tags := make([]string, 0, len(work.Tags))
-		tagLanguages := append([]string{language}, languages...)
-		for _, tag := range work.Tags {
-			if name := remoteTagNameForLanguages(tag, tagLanguages); name != "" {
-				tags = append(tags, name)
-			}
-		}
-		result.Variants = append(result.Variants, workMetadataVariant{
-			Key: language, Language: language, Title: title, Tags: cleanProjectedTags(tags),
-			Origin: originLanguage != "" && normalizeRemotePresentationLanguage(language) == originLanguage,
-		})
-	}
-	orderWorkMetadataVariants(result.Variants, languages)
-	result.DefaultVariantKey = requested
-	return result
+	return names
 }
 
 func remoteTagNameForLanguages(tag kikoeru.Tag, languages []string) string {
@@ -174,13 +146,6 @@ func normalizeRemotePresentationLanguage(value string) string {
 }
 
 func (projector remoteCatalogProjector) project(sourceID int64, work kikoeru.Work) remoteCatalogWorkProjection {
-	tags := make([]string, 0, len(work.Tags))
-	for _, tag := range work.Tags {
-		if name := remoteTagNameForLanguages(tag, projector.languages); name != "" {
-			tags = append(tags, name)
-		}
-	}
-
 	voiceActors := make([]string, 0, len(work.VAs))
 	voiceRefs := make([]remoteEntityRef, 0, len(work.VAs))
 	for _, voiceActor := range work.VAs {
@@ -214,9 +179,9 @@ func (projector remoteCatalogProjector) project(sourceID int64, work kikoeru.Wor
 	return remoteCatalogWorkProjection{
 		RemoteID:        strconv.FormatInt(work.ID, 10),
 		RemoteCode:      normalizedRemoteWorkCode(work),
-		Title:           firstNonEmpty(work.Title, work.Name),
+		Title:           firstNonBlankTrimmed(work.Title, work.Name),
 		ReleaseDate:     work.Release,
-		CoverURL:        firstNonEmpty(work.MainCoverURL, work.SamCoverURL, work.ThumbnailCoverURL),
+		CoverURL:        firstNonBlankTrimmed(work.MainCoverURL, work.SamCoverURL, work.ThumbnailCoverURL),
 		SourceURL:       strings.TrimSpace(work.SourceURL),
 		Circle:          circle,
 		CircleRef:       circleRef,
@@ -225,7 +190,7 @@ func (projector remoteCatalogProjector) project(sourceID int64, work kikoeru.Wor
 		RatingCount:     work.ReviewCount,
 		Sales:           work.DLCount,
 		Price:           work.Price,
-		Tags:            tags,
+		Tags:            remoteTagNames(work.Tags, projector.languages),
 		VoiceActors:     voiceActors,
 		VoiceRefs:       voiceRefs,
 		DurationSeconds: duration,

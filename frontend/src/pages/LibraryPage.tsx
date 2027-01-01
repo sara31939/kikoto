@@ -1,9 +1,9 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
-import { NotFoundPage } from "@/app/NotFoundPage";
-import { PageActiveProvider } from "@/app/pageHeader";
-import { openWorkDetail, workDetailCodeFromLocation } from "@/app/workDetailNavigation";
+import { NotFoundPage } from "@/components/NotFoundPage";
+import { PageActiveProvider } from "@/components/pageHeader";
+import { openWorkDetail, workDetailCodeFromLocation } from "@/lib/workDetailNavigation";
 import { useAuth } from "@/auth/AuthProvider";
 import { REMOTE_TRACK_PERMISSIONS, usePermissionGate } from "@/auth/usePermissionGate";
 import { BrowseLoadingIndicator } from "@/components/collection/BrowseLoadingIndicator";
@@ -15,6 +15,7 @@ import {
   workCardLayout,
   type WorkCollectionDisplayOptionsProps,
 } from "@/components/work-collection/WorkCollectionLayout";
+import { WorkCollectionViewMenu } from "@/components/work-collection/WorkCollectionViewMenu";
 import { preloadWorkDetail } from "@/features/work-detail/lazyWorkDetail";
 import type { DetailSourceIntent } from "@/features/work-detail/source/sourceContextModel";
 import { openWorkCodeRoute, sourcePresenceActionCode } from "@/features/work-detail/workDetailShared";
@@ -23,6 +24,7 @@ import {
   preloadRemoteFetchWorkspaceDialog,
 } from "@/features/work-detail/workflows/LazyRemoteFetchWorkspaceDialog";
 import { useRemoteFetchWorkspace } from "@/features/work-detail/workflows/useRemoteFetchWorkspace";
+import { useIdlePreload } from "@/hooks/useIdlePreload";
 import { useMobileNavigationLayout } from "@/hooks/useMobileNavigationLayout";
 import { useStableCallback } from "@/hooks/useStableCallback";
 import i18n from "@/i18n";
@@ -75,14 +77,13 @@ import {
   readLibraryHistoryBrowseState,
   remoteLibrarySort,
   type RemoteSourceViewState,
-  remoteSortValues,
+  remoteSourceSortOptions,
   writeLibraryHistoryBrowseState,
 } from "@/pages/library/libraryBrowseModel";
 import { LibraryDesktopToolbar } from "@/pages/library/LibraryDesktopToolbar";
 import { LibraryPrimaryTabs } from "@/pages/library/LibraryPrimaryTabs";
 import { LibraryMarkFilter } from "@/pages/library/LibraryMarkFilter";
 import { LibrarySortButton } from "@/pages/library/LibrarySortButton";
-import { LibraryViewMenu } from "@/pages/library/LibraryViewMenu";
 import { RecentlyPlayedPicker } from "@/pages/library/RecentlyPlayedPicker";
 import {
   knownLibraryRoute,
@@ -126,19 +127,11 @@ if (workDetailCodeFromLocation(window.location.pathname, window.location.search)
 // An idle Library warms the surfaces it opens on demand.
 function preloadLibraryDeferredSurfaces() {
   preloadWorkDetail();
-  void preloadRemoteFetchWorkspaceDialog().catch(() => {});
+  preloadRemoteFetchWorkspaceDialog();
 }
 
 export function LibraryPage({ active = true }: { active?: boolean }) {
-  useEffect(() => {
-    if (!active) return;
-    if (typeof window.requestIdleCallback === "function") {
-      const handle = window.requestIdleCallback(preloadLibraryDeferredSurfaces, { timeout: 4000 });
-      return () => window.cancelIdleCallback(handle);
-    }
-    const timer = window.setTimeout(preloadLibraryDeferredSurfaces, 1500);
-    return () => window.clearTimeout(timer);
-  }, [active]);
+  useIdlePreload(active, preloadLibraryDeferredSurfaces);
   const toast = useToast();
   const auth = useAuth();
   const { t } = useTranslation();
@@ -200,7 +193,7 @@ export function LibraryPage({ active = true }: { active?: boolean }) {
     useLibrarySearchQuery({
       initialQuery: initialBrowseState.query,
       activeTab,
-      queueResultsScroll,
+      queueSearchScroll: resultsScroll.queueSearch,
       setWorkPage,
       setRemoteSourceStates,
     });
@@ -503,7 +496,7 @@ export function LibraryPage({ active = true }: { active?: boolean }) {
         recordWorkRecommendationEvent(work, status === "paused" ? "paused_mark" : "positive_mark");
       }
     } catch (error) {
-      toast.notify(toastFromError(error, t("errors.unavailable")));
+      toast.notify(toastFromError(error, t("failure.markSave")));
     }
   };
 
@@ -512,7 +505,7 @@ export function LibraryPage({ active = true }: { active?: boolean }) {
       const result = await api.updateWorkUserState(workID, { userRating: rating });
       localWorks.patchWork(workID, { userRating: result.userRating });
     } catch (error) {
-      toast.notify(toastFromError(error, t("errors.unavailable")));
+      toast.notify(toastFromError(error, t("failure.ratingSave")));
     }
   };
 
@@ -531,7 +524,7 @@ export function LibraryPage({ active = true }: { active?: boolean }) {
       );
       await refreshCurrentWorksPage();
     } catch (error) {
-      toast.notify(toastFromError(error, t("errors.unavailable")));
+      toast.notify(toastFromError(error, t("failure.untrack")));
     } finally {
       setIsUntracking(false);
     }
@@ -598,7 +591,7 @@ export function LibraryPage({ active = true }: { active?: boolean }) {
     const nextLibraryQuery = compileLibrarySearchQuery(nextClauses);
     const nextRemoteQuery = formatRemoteSearchQuery(nextClauses);
     settleSearchQuery(nextQuery);
-    queueResultsScroll();
+    resultsScroll.queueSearch();
     if (activeTab.kind === "source") {
       remoteWorks.skipNextLoad();
       updateRemoteSourceState(activeTab.source.id, { page: 1 });
@@ -701,10 +694,7 @@ export function LibraryPage({ active = true }: { active?: boolean }) {
     onSourceChange: (source: LibrarySource) => changeTab({ kind: "source", source }),
   };
   const sort = {
-    options:
-      activeTab.kind === "source"
-        ? librarySortOptions.filter((option) => remoteSortValues.includes(option.value))
-        : librarySortOptions,
+    options: activeTab.kind === "source" ? remoteSourceSortOptions(activeTab.source) : librarySortOptions,
     value: librarySort,
     direction: sortDirection,
     onChange: changeLibrarySort,
@@ -737,14 +727,14 @@ export function LibraryPage({ active = true }: { active?: boolean }) {
   };
   const phone = mobileNavigationLayout;
   const controlSize = phone ? "sm" : "md";
-  const sortControl = <LibrarySortButton {...sort} size={controlSize} phone={phone} />;
+  const sortControl = <LibrarySortButton {...sort} size={controlSize} phone={phone} quiet={phone} />;
   // Remote sources cannot filter by the viewer's quick marks.
   const markFilter = remoteSelected ? null : (
     <LibraryMarkFilter value={statusFilter} onChange={changeStatusFilter} size={controlSize} phone={phone} />
   );
   const recentlyPlayed = <RecentlyPlayedPicker phone={phone} size={controlSize} onOpen={openRecentWork} />;
   const viewMenu = (
-    <LibraryViewMenu
+    <WorkCollectionViewMenu
       phone={phone}
       display={displayOptions}
       // The recommended order scores every work, so it has no score switch.
@@ -780,29 +770,14 @@ export function LibraryPage({ active = true }: { active?: boolean }) {
           onAddClause={clauseEditor.openAdd}
           addClauseOpen={clauseEditor.editor?.mode === "add"}
           resultCount={activeTab.kind === "source" ? (remoteWorks.result?.total ?? null) : localWorks.total}
-          resultPage={
-            activeTab.kind === "source"
-              ? {
-                  page: activeRemoteSourceState.page,
-                  totalPages: Math.max(
-                    1,
-                    Math.ceil((remoteWorks.result?.total ?? 0) / activeRemoteSourceState.pageSize),
-                  ),
-                }
-              : { page: currentWorkPage, totalPages: totalWorkPages }
-          }
           resultControls={
             <>
               {sortControl}
               {markFilter}
             </>
           }
-          viewControls={
-            <>
-              {recentlyPlayed}
-              {viewMenu}
-            </>
-          }
+          recentlyPlayed={recentlyPlayed}
+          viewMenu={viewMenu}
         />
       ) : (
         <LibraryDesktopToolbar
@@ -828,7 +803,8 @@ export function LibraryPage({ active = true }: { active?: boolean }) {
         onRemove={clauseEditor.remove}
       />
       <SearchClausePopover open={active && showBrowse} control={clauseEditor} />
-      <div ref={resultsScroll.anchorRef} className="scroll-mt-24" />
+      {/* The phone toolbar's controls carry their own padding, so the results follow it closely. */}
+      <div ref={resultsScroll.anchorRef} className={phone ? "mb-1 scroll-mt-24" : "scroll-mt-24"} />
 
       {activeTab.kind === "source" ? (
         <div className="space-y-3">
@@ -836,8 +812,7 @@ export function LibraryPage({ active = true }: { active?: boolean }) {
             source={activeTab.source}
             recommendationsEnabled={active && showBrowse && recommendBadgesEnabled}
             recommendationSessionId={recommendationSession.id}
-            result={remoteWorks.result}
-            loading={remoteWorks.isLoading}
+            remoteWorks={remoteWorks}
             viewState={activeRemoteSourceState}
             selectionMode={remoteSelectionMode}
             onSelectionModeChange={setRemoteSelectionMode}

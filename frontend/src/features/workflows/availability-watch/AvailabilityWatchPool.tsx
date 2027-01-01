@@ -14,14 +14,17 @@ import {
 } from "@/components/work-collection/WorkCollectionLayout";
 import { WorkSelectionAction, WorkSelectionBar } from "@/components/work-collection/WorkSelectionBar";
 import { WorkSectionHeading } from "@/components/work-collection/WorkSectionHeading";
+import { failureReason } from "@/lib/failure";
 import { intlLocaleFor } from "@/i18n";
 import { useLocale } from "@/i18n/LocaleProvider";
 import { formatRelativeTime, parseWorkflowTimestamp } from "@/features/workflows/runPresentation";
-import { useNow } from "@/features/workflows/useRunClock";
+import { useNow } from "@/hooks/useNow";
 import { workflowCopy } from "@/features/workflows/workflowPageModel";
 import { useArmedConfirm } from "@/hooks/useArmedConfirm";
 import { api, type AvailabilityWatch, type AvailabilityWatchTarget } from "@/lib/api";
+import { deviceKey, localStore } from "@/lib/clientStorage";
 import { cn } from "@/lib/tailwindClassNames";
+import { useMobileNavigationLayout } from "@/hooks/useMobileNavigationLayout";
 
 import { AvailabilityWatchFamilyDialog } from "./AvailabilityWatchFamilyDialog";
 import { AvailabilityWatchLoadState } from "./AvailabilityWatchPanel";
@@ -43,14 +46,10 @@ import {
 import type { AvailabilityWatchState } from "./useAvailabilityWatch";
 import type { WatchTargetActions } from "./useWatchTargetActions";
 
-const SORT_STORE = "kikoto:watch-sort";
+const SORT_STORE = deviceKey("kikoto:watch-sort");
 
 function readSort(): WatchSort {
-  try {
-    return localStorage.getItem(SORT_STORE) === "release" ? "release" : "added";
-  } catch {
-    return "added";
-  }
+  return localStore.read(SORT_STORE) === "release" ? "release" : "added";
 }
 
 /** Groups that fold to whole rows; the works to act on stay open. */
@@ -75,6 +74,7 @@ export function WatchPoolActionMenu({
   permissions: WatchCardPermissions | null;
   actions: WatchTargetActions;
 }) {
+  const sheet = useMobileNavigationLayout();
   const targets = watch?.targets ?? [];
   const fetchable = targets.filter((target) => watchTargetAllows(target, "fetch"));
   const { inLibrary, done } = cleanableWatchTargets(targets);
@@ -121,6 +121,7 @@ export function WatchPoolActionMenu({
     : [];
   return (
     <ActionMenu
+      sheet={sheet}
       label={workflowCopy("watchView.actions")}
       buttonLabel={workflowCopy("watchView.actionsButton")}
       keepWhenEmpty
@@ -264,7 +265,7 @@ export function AvailabilityWatchPool({
       toast.success(workflowCopy("addedToWatch", { count: parsed.codes.length }));
       setDraft(parsed.invalid.join(" "));
     } catch (error) {
-      setAddError(error instanceof Error ? error.message : workflowCopy("monitoringPoolSaveFailed"));
+      setAddError(`${workflowCopy("monitoringPoolSaveFailed")} ${failureReason(error)}`);
     } finally {
       setAdding(false);
     }
@@ -273,11 +274,8 @@ export function AvailabilityWatchPool({
   const changeSort = (next: string) => {
     const value: WatchSort = next === "release" ? "release" : "added";
     setSort(value);
-    try {
-      localStorage.setItem(SORT_STORE, value);
-    } catch {
-      // The order lasts for this visit when local storage is unavailable.
-    }
+    // The order lasts for this visit when local storage is unavailable.
+    localStore.write(SORT_STORE, value);
   };
 
   const withTarget = (target: AvailabilityWatchTarget, run: () => void) => {
@@ -366,7 +364,6 @@ export function AvailabilityWatchPool({
           {permissions?.manage && (
             <form className="flex w-full min-w-0 gap-2 sm:w-[28rem]" onSubmit={(event) => void add(event)}>
               <Input
-                fieldSize="sm"
                 className="min-w-0 flex-1 font-mono"
                 value={draft}
                 onChange={(event) => {
@@ -380,12 +377,7 @@ export function AvailabilityWatchPool({
                 autoComplete="off"
                 spellCheck={false}
               />
-              <Button
-                type="submit"
-                size="sm"
-                variant="outline"
-                disabled={adding || !parsed || parsed.codes.length === 0}
-              >
+              <Button type="submit" variant="outline" disabled={adding || !parsed || parsed.codes.length === 0}>
                 {adding ? <Loader2 className="h-4 w-4 animate-spin" /> : <Plus className="h-4 w-4" />}
                 {parsed && parsed.codes.length > 0
                   ? workflowCopy("watchView.addCount", { count: parsed.codes.length })
@@ -405,9 +397,8 @@ export function AvailabilityWatchPool({
             aria-hidden="true"
           />
           <Input
-            fieldSize="sm"
             type="search"
-            className="pl-8"
+            className="w-full pl-8"
             value={query}
             onChange={(event) => setQuery(event.target.value)}
             placeholder={workflowCopy("watchView.searchPlaceholder")}
@@ -426,7 +417,6 @@ export function AvailabilityWatchPool({
         />
         {permissions && (
           <Button
-            size="sm"
             variant={selectionMode ? "secondary" : "outline"}
             aria-pressed={selectionMode}
             onClick={() => setSelectionMode(!selectionMode)}

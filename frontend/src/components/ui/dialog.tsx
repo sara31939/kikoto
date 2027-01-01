@@ -93,6 +93,25 @@ function trappedTabTarget(panel: HTMLElement, backwards: boolean): HTMLElement |
   return active === last || active.compareDocumentPosition(last) & Node.DOCUMENT_POSITION_PRECEDING ? first : null;
 }
 
+const reducedMotionQuery = "(prefers-reduced-motion: reduce)";
+
+/** Shows that the dialog stays open: the panel grows by at most 10px and settles, or its outline lights up under reduced motion. */
+function pulseHeldDialog(panel: HTMLElement | null) {
+  // Script animations outlast the stylesheet's reduced-motion rule and do not restart the panel's own entrance.
+  if (!panel || typeof panel.animate !== "function") return;
+  if (window.matchMedia(reducedMotionQuery).matches) {
+    const lit = "2px solid hsl(var(--ring))";
+    panel.animate([{ outline: lit }, { outline: lit, offset: 0.6 }, { outline: "2px solid transparent" }], 600);
+    return;
+  }
+  const growth = 1 + Math.min(0.02, 10 / Math.max(1, panel.offsetWidth, panel.offsetHeight));
+  const motionScale = Number.parseFloat(getComputedStyle(panel).getPropertyValue("--motion-scale")) || 1;
+  panel.animate(
+    [{ transform: "scale(1)" }, { transform: `scale(${growth})`, offset: 0.4 }, { transform: "scale(1)" }],
+    { duration: 180 * motionScale, easing: "ease-in-out" },
+  );
+}
+
 type DialogLabelContextValue = { titleId: string; descriptionId: string; setHasDescription: (value: boolean) => void };
 
 const DialogLabelContext = React.createContext<DialogLabelContextValue | undefined>(undefined);
@@ -102,8 +121,12 @@ export interface DialogProps {
   children: React.ReactNode;
   layer?: DialogLayer;
   size?: DialogSize;
-  /** Close when the backdrop is pressed. Disable while a destructive command is in flight. */
+  /**
+   * Close when the backdrop or Escape is pressed. Disable while a command is in
+   * flight or unsaved input would be lost; the panel then pulses instead.
+   */
   dismissible?: boolean;
+  /** Disable while a layer inside the dialog handles Escape itself. */
   closeOnEscape?: boolean;
   role?: "dialog" | "alertdialog";
   ariaLabel?: string;
@@ -132,10 +155,12 @@ export function Dialog({
   const labelContext = React.useMemo(() => ({ titleId, descriptionId, setHasDescription }), [titleId, descriptionId]);
   const panelRef = React.useRef<HTMLDivElement | null>(null);
   const onCloseRef = React.useRef(onClose);
-  const escapeEnabledRef = React.useRef(dismissible && closeOnEscape);
+  const dismissibleRef = React.useRef(dismissible);
+  const closeOnEscapeRef = React.useRef(closeOnEscape);
   React.useLayoutEffect(() => {
     onCloseRef.current = onClose;
-    escapeEnabledRef.current = dismissible && closeOnEscape;
+    dismissibleRef.current = dismissible;
+    closeOnEscapeRef.current = closeOnEscape;
   });
 
   React.useEffect(() => {
@@ -151,7 +176,11 @@ export function Dialog({
         target.focus();
         return;
       }
-      if (event.key !== "Escape" || !escapeEnabledRef.current) return;
+      if (event.key !== "Escape" || !closeOnEscapeRef.current) return;
+      if (!dismissibleRef.current) {
+        if (!event.repeat) pulseHeldDialog(panelRef.current);
+        return;
+      }
       event.preventDefault();
       onCloseRef.current();
     };
@@ -182,7 +211,14 @@ export function Dialog({
         overlayClassName,
       )}
       onMouseDown={(event) => {
-        if (dismissible && event.target === event.currentTarget) onClose();
+        if (event.target !== event.currentTarget) return;
+        if (dismissible) {
+          onClose();
+          return;
+        }
+        // Keep the focused field focused: the press changes nothing.
+        event.preventDefault();
+        if (event.button === 0) pulseHeldDialog(panelRef.current);
       }}
     >
       <DialogLabelContext.Provider value={labelContext}>
@@ -212,6 +248,7 @@ export function DialogHeader({
   title,
   description,
   icon,
+  actions,
   onClose,
   closeLabel,
   className,
@@ -220,6 +257,8 @@ export function DialogHeader({
   title: React.ReactNode;
   description?: React.ReactNode;
   icon?: React.ReactNode;
+  /** Shown before the close button, such as an overflow menu for the whole dialog. */
+  actions?: React.ReactNode;
   onClose?: () => void;
   closeLabel?: string;
   className?: string;
@@ -233,11 +272,24 @@ export function DialogHeader({
     setHasDescription(hasDescription);
     return () => setHasDescription(false);
   }, [hasDescription, setHasDescription]);
+  // A title alone sits level with its icon, so the header leaves no room for a missing second line.
+  const titleOnly = Boolean(icon) && !hasDescription && !children;
   return (
-    <div className={cn("flex shrink-0 items-start justify-between gap-3 border-b px-5 py-4", className)}>
-      <div className="flex min-w-0 items-start gap-3">
+    <div
+      className={cn(
+        "flex shrink-0 justify-between gap-3 border-b px-5",
+        titleOnly ? "items-center py-3" : "items-start py-4",
+        className,
+      )}
+    >
+      <div className={cn("flex min-w-0 gap-3", titleOnly ? "items-center" : "items-start")}>
         {icon ? (
-          <div className="mt-0.5 grid h-9 w-9 shrink-0 place-items-center rounded-full bg-muted text-muted-foreground">
+          <div
+            className={cn(
+              "grid shrink-0 place-items-center rounded-full bg-muted text-muted-foreground",
+              titleOnly ? "h-8 w-8" : "mt-0.5 h-9 w-9",
+            )}
+          >
             {icon}
           </div>
         ) : null}
@@ -253,10 +305,14 @@ export function DialogHeader({
           {children}
         </div>
       </div>
+      {actions ? <div className="ml-auto flex shrink-0 items-center gap-1">{actions}</div> : null}
       {onClose ? (
         <button
           type="button"
-          className="-mr-1.5 -mt-1 inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+          className={cn(
+            "-mr-1.5 inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground",
+            !titleOnly && "-mt-1",
+          )}
           title={closeLabel}
           aria-label={closeLabel}
           onClick={onClose}

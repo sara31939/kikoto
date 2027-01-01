@@ -11,9 +11,11 @@ import (
 	"testing"
 
 	"github.com/yexca/kikoto/backend/internal/config"
+	"github.com/yexca/kikoto/backend/internal/personal"
 )
 
 func TestListFavoriteWorksFiltersByAnySelectedFileSourceAcrossLogicalFamily(t *testing.T) {
+	t.Parallel()
 	db := openMigratedTestDB(t)
 	if _, err := db.Exec(`
 		INSERT INTO user_account (id, username, display_name, role) VALUES
@@ -75,6 +77,7 @@ func TestListFavoriteWorksFiltersByAnySelectedFileSourceAcrossLogicalFamily(t *t
 }
 
 func TestListFavoriteWorksFiltersAvailabilityByTheCardBadges(t *testing.T) {
+	t.Parallel()
 	db := openMigratedTestDB(t)
 	if _, err := db.Exec(`
 		INSERT INTO user_account (id, username, display_name, role) VALUES
@@ -171,6 +174,7 @@ func TestListFavoriteWorksFiltersAvailabilityByTheCardBadges(t *testing.T) {
 }
 
 func TestListFavoriteWorksSeparatesMarkedFromUserListsAndPlaybackHistory(t *testing.T) {
+	t.Parallel()
 	db := openMigratedTestDB(t)
 	if _, err := db.Exec(`
 		INSERT INTO user_account (id, username, display_name, role) VALUES
@@ -233,6 +237,7 @@ func TestListFavoriteWorksSeparatesMarkedFromUserListsAndPlaybackHistory(t *test
 }
 
 func TestFavoriteAddedSortUsesCurrentMembershipTimes(t *testing.T) {
+	t.Parallel()
 	db := openMigratedTestDB(t)
 	if _, err := db.Exec(`
 		INSERT INTO user_account (id, username, display_name, role) VALUES (1, 'synthetic-user', 'Synthetic User', 'user');
@@ -269,6 +274,7 @@ func TestFavoriteAddedSortUsesCurrentMembershipTimes(t *testing.T) {
 }
 
 func TestSetWorkFavoriteListsPreservesExistingMembershipTime(t *testing.T) {
+	t.Parallel()
 	db := openMigratedTestDB(t)
 	if _, err := db.Exec(`
 		INSERT INTO user_account (id, username, display_name, role) VALUES (1, 'synthetic-user', 'Synthetic User', 'user');
@@ -298,6 +304,7 @@ func TestSetWorkFavoriteListsPreservesExistingMembershipTime(t *testing.T) {
 }
 
 func TestFavoriteListEndpointsProtectMarkedAndPreserveListSummaries(t *testing.T) {
+	t.Parallel()
 	db := openMigratedTestDB(t)
 	if _, err := db.Exec(`
 		INSERT INTO user_account (id, username, display_name, role) VALUES
@@ -353,7 +360,7 @@ func TestFavoriteListEndpointsProtectMarkedAndPreserveListSummaries(t *testing.T
 	if listResponse.Code != http.StatusOK {
 		t.Fatalf("get work lists status = %d, body = %s", listResponse.Code, listResponse.Body.String())
 	}
-	var lists []favoriteListResponse
+	var lists []personal.FavoriteList
 	if err := json.Unmarshal(listResponse.Body.Bytes(), &lists); err != nil {
 		t.Fatal(err)
 	}
@@ -370,6 +377,7 @@ func TestFavoriteListEndpointsProtectMarkedAndPreserveListSummaries(t *testing.T
 }
 
 func TestWorkUserStateRatingIsKeptUntilClearedAndValidated(t *testing.T) {
+	t.Parallel()
 	db := openMigratedTestDB(t)
 	if _, err := db.Exec(`
 		INSERT INTO user_account (id, username, display_name, role) VALUES
@@ -418,6 +426,7 @@ func TestWorkUserStateRatingIsKeptUntilClearedAndValidated(t *testing.T) {
 }
 
 func TestListFavoriteWorksRejectsInvalidSourceID(t *testing.T) {
+	t.Parallel()
 	server := NewServer(openMigratedTestDB(t), config.Config{})
 	request := favoriteWorksRequest("/api/favorite-works?sourceId=invalid")
 	response := httptest.NewRecorder()
@@ -491,6 +500,7 @@ func favoriteStateRequest(method string, target string, body string, user curren
 }
 
 func TestFavoriteListIconsAreValidatedStoredAndNeverShownOnMarked(t *testing.T) {
+	t.Parallel()
 	db := openMigratedTestDB(t)
 	if _, err := db.Exec(`
 		INSERT INTO user_account (id, username, display_name, role) VALUES
@@ -502,9 +512,9 @@ func TestFavoriteListIconsAreValidatedStoredAndNeverShownOnMarked(t *testing.T) 
 	}
 	server := NewServer(db, config.Config{})
 	user := currentUser{ID: 1, Permissions: []string{"library:read", "favorites:write"}}
-	decode := func(response *httptest.ResponseRecorder) favoriteListResponse {
+	decode := func(response *httptest.ResponseRecorder) personal.FavoriteList {
 		t.Helper()
-		var list favoriteListResponse
+		var list personal.FavoriteList
 		if err := json.Unmarshal(response.Body.Bytes(), &list); err != nil {
 			t.Fatal(err)
 		}
@@ -545,7 +555,7 @@ func TestFavoriteListIconsAreValidatedStoredAndNeverShownOnMarked(t *testing.T) 
 
 	listed := httptest.NewRecorder()
 	server.listFavoriteLists(listed, favoriteStateRequest(http.MethodGet, "/api/favorite-lists", "", user))
-	var lists []favoriteListResponse
+	var lists []personal.FavoriteList
 	if err := json.Unmarshal(listed.Body.Bytes(), &lists); err != nil {
 		t.Fatal(err)
 	}

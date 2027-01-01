@@ -74,6 +74,7 @@ func (s recordTestServer) recordPlaybackInfo(t *testing.T, name string, query st
 }
 
 func TestRecordPlaybackUsesTheLibraryPlaybackPipeline(t *testing.T) {
+	t.Parallel()
 	server := newRecordTestServer(t)
 	server.addRecordPlaybackFiles(t, map[string]playbackProbe{
 		"live/Stream.ts":  h264AACProbe("mpegts"),
@@ -103,8 +104,10 @@ func TestRecordPlaybackUsesTheLibraryPlaybackPipeline(t *testing.T) {
 		t.Fatalf("mp4 playback = %+v", direct)
 	}
 
-	// The audio of a video always plays as an audio encode.
-	audioOfVideo := server.recordPlaybackInfo(t, "Stream.mp4", capabilities+"&profile=audio")
+	// The audio of a video always plays as an audio encode, even where the
+	// client decodes its audio stream: a file with a picture stops when the
+	// screen turns off.
+	audioOfVideo := server.recordPlaybackInfo(t, "Stream.mp4", capabilities+",audio-mp4-aac&profile=audio")
 	if audioOfVideo.Delivery != "hls" || !strings.Contains(audioOfVideo.URL, "/hls/index.m3u8?") || !strings.Contains(audioOfVideo.URL, "profile=audio") {
 		t.Fatalf("audio of video playback = %+v", audioOfVideo)
 	}
@@ -137,6 +140,7 @@ func TestRecordPlaybackUsesTheLibraryPlaybackPipeline(t *testing.T) {
 }
 
 func TestRecordTreeClassifiesAudioAndOffersDownloads(t *testing.T) {
+	t.Parallel()
 	server := newRecordTestServer(t)
 	server.addRecordPlaybackFiles(t, map[string]playbackProbe{"trip/Narration.flac": {}})
 	asset := func(name string) record.Asset {

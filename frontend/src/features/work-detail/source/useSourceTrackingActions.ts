@@ -9,7 +9,7 @@ import {
   isMatchingRemoteTrack,
   REMOTE_TRACK_TERMINAL_EVENT,
   type RemoteTrackTerminalDetail,
-} from "@/app/remoteTrackWorkflows";
+} from "@/lib/remoteTrackWorkflows";
 import { toastFromError, useToast } from "@/components/ui/toast";
 import { persistedTrackingActionState } from "@/features/work-detail/persistedWorkDetailModel";
 import {
@@ -18,6 +18,7 @@ import {
   type RemoteSourceAvailability,
   remoteSourceTabKey,
 } from "@/features/work-detail/source/sourceContextModel";
+import type { WorkListings } from "@/features/work-detail/source/useWorkListings";
 import type { useWorkSourceContext } from "@/features/work-detail/source/useWorkSourceContext";
 import { remoteDetailActionCode, trackedPresenceForRemoteSource } from "@/features/work-detail/workDetailHelpers";
 
@@ -39,18 +40,20 @@ async function resolveTrackedPresence({
 
 /**
  * Track, Fork, untrack, and the on-demand source check for a persisted work.
- * Each changes shared Library state or asks every remote source, so all of
- * them need remote:track. A finished Track run reloads the detail it changed.
+ * Each changes shared Library state or asks every remote and DLTree source, so
+ * all of them need remote:track. A finished Track run reloads the detail it changed.
  */
 export function useSourceTrackingActions({
   work,
   sourceContext,
+  listings,
   onWorkReload,
   onWorksChanged,
   onUntrackStart,
 }: {
   work: WorkDetail | null;
   sourceContext: ReturnType<typeof useWorkSourceContext>;
+  listings: WorkListings;
   onWorkReload: (workID: number, includeMedia?: boolean) => Promise<void>;
   onWorksChanged: () => Promise<void>;
   onUntrackStart: () => void;
@@ -68,6 +71,7 @@ export function useSourceTrackingActions({
     selectedTrackedForked,
     selectedTrackedRemoteSource,
     selectedRemoteWorkCode,
+    isCheckingSources,
     refreshAvailability,
   } = sourceContext;
   const [isBusy, setIsBusy] = useState(false);
@@ -153,7 +157,7 @@ export function useSourceTrackingActions({
         // The work detail reload is authoritative; availability can be checked again from Source.
       }
     } catch (error) {
-      toast.notify(toastFromError(error, t("errors.unavailable")));
+      toast.notify(toastFromError(error, t("failure.untrack")));
     } finally {
       setIsBusy(false);
     }
@@ -203,8 +207,9 @@ export function useSourceTrackingActions({
     }
     if (!requireTrack()) return;
     try {
-      const result = await refreshAvailability();
-      if (!result) return;
+      const [result, listingsAnswered] = await Promise.all([refreshAvailability(), listings.check()]);
+      // An unanswered DLTree source has said so in its own message.
+      if (!result || !listingsAnswered) return;
       toast.success(t("libraryDetail.sourceAvailabilityUpdated"));
     } catch (error) {
       toast.notify(toastFromError(error, t("libraryDetail.sourceCheckFailed")));
@@ -216,6 +221,7 @@ export function useSourceTrackingActions({
     /** Checked at the first untrack click. */
     requireTrack,
     canCheckSources,
+    checkingSources: isCheckingSources || listings.checking,
     currentForkSource,
     selectedRemoteHasTracked,
     hasTrackedSource,

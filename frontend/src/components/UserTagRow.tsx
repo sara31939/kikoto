@@ -2,6 +2,7 @@ import { Bookmark, Check, Loader2, Plus, X } from "lucide-react";
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 
+import { FailureNotice } from "@/components/failure/FailureNotice";
 import { Badge } from "@/components/ui/badge";
 import { AnchoredPopover } from "@/components/ui/anchored-popover";
 import { Button } from "@/components/ui/button";
@@ -20,6 +21,7 @@ import {
 import { useMobileNavigationLayout } from "@/hooks/useMobileNavigationLayout";
 import { api, type UserTagScope, type UserTagSuggestion } from "@/lib/api";
 import { startLoad } from "@/lib/effectScope";
+import { isImeKey } from "@/lib/keyboard";
 import { cn } from "@/lib/tailwindClassNames";
 import { USER_TAGS_CHANGED_EVENT, type UserTagsChangedDetail } from "@/lib/userTagEvents";
 
@@ -124,10 +126,15 @@ export function UserTagRow({
     void flush();
   };
 
-  const toggle = (name: string) => apply(toggleUserTag(optimisticRef.current ?? savedNames, name));
+  // An edit builds on the newest queued set, else on the set this render shows.
+  // Between a save settling and the next render that is still the optimistic
+  // set, while `savedNames` predates the save and would drop its tags.
+  const currentNames = () => optimisticRef.current ?? selected;
+
+  const toggle = (name: string) => apply(toggleUserTag(currentNames(), name));
 
   const add = (names: string[]) => {
-    const current = optimisticRef.current ?? savedNames;
+    const current = currentNames();
     const next = addUserTags(current, names);
     if (next !== current) apply(next);
   };
@@ -280,7 +287,7 @@ function UserTagEditor({
   // Tags the entity had on open, then tags created here, keep their rows in place.
   const [pinned, setPinned] = useState(() => selected);
   const [suggestions, setSuggestions] = useState<UserTagSuggestion[] | null>(() => suggestionCache.get(scope) ?? null);
-  const [suggestionsFailed, setSuggestionsFailed] = useState(false);
+  const [suggestionsError, setSuggestionsError] = useState<unknown>(null);
 
   // The popover stays invisible until it is positioned, which defeats autoFocus.
   useEffect(() => {
@@ -295,7 +302,7 @@ function UserTagEditor({
           suggestionCache.set(scope, result.tags);
           setSuggestions(result.tags);
         },
-        onError: () => setSuggestionsFailed(true),
+        onError: setSuggestionsError,
       }),
     [scope],
   );
@@ -332,7 +339,7 @@ function UserTagEditor({
 
   const handleKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     // Enter confirms an IME candidate before it ever means "choose this tag".
-    if (event.nativeEvent.isComposing) return;
+    if (isImeKey(event)) return;
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
       if (options.length === 0) return;
@@ -349,7 +356,7 @@ function UserTagEditor({
   };
 
   const optionId = (index: number) => `${listId}-option-${index}`;
-  const loading = suggestions === null && !suggestionsFailed;
+  const loading = suggestions === null && suggestionsError === null;
 
   return (
     <div className="flex min-h-0 flex-col" onClick={(event) => event.stopPropagation()}>
@@ -441,8 +448,10 @@ function UserTagEditor({
             <p className="px-2 py-4 text-center text-xs text-muted-foreground">{t("tags.empty")}</p>
           ))}
       </div>
-      {suggestionsFailed && (
-        <p className="border-t px-3 py-2 text-xs text-muted-foreground">{t("tags.suggestionsFailed")}</p>
+      {suggestionsError !== null && (
+        <div className="border-t p-2">
+          <FailureNotice size="line" title={t("tags.suggestionsFailed")} error={suggestionsError} />
+        </div>
       )}
     </div>
   );

@@ -1,16 +1,26 @@
-import { Loader2, RotateCcw, Save } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
+import { useTranslation } from "react-i18next";
 
-import { Button } from "@/components/ui/button";
+import { FailureNotice } from "@/components/failure/FailureNotice";
+import {
+  ScheduleCard,
+  scheduleHourOptions,
+  ScheduleIntervalRows,
+  ScheduleNextRun,
+  ScheduleRow,
+  ScheduleRunButton,
+} from "@/components/settings/ScheduleCard";
 import { Card, CardContent } from "@/components/ui/card";
-import { useToast } from "@/components/ui/toast";
+import { FloatingSelect } from "@/components/ui/floating-select";
+import { Skeleton } from "@/components/ui/skeleton";
+import { toastFromError, useToast } from "@/components/ui/toast";
 import type { AvailabilityWatchState } from "@/features/workflows/availability-watch/useAvailabilityWatch";
+import { useWatchTargetActions } from "@/features/workflows/availability-watch/useWatchTargetActions";
 import { LatestRunStatus } from "@/features/workflows/LatestRunStatus";
-import { OptionField, SegmentedControl } from "@/features/workflows/RunOptionControls";
+import { isActiveRunStatus } from "@/features/workflows/runPresentation";
 import { useLatestRun } from "@/features/workflows/useLatestRun";
 import { workflowCopy } from "@/features/workflows/workflowPageModel";
-import { ErrorPanel, SkeletonLine, WorkflowMetadataErrorState } from "@/features/workflows/WorkflowPanelParts";
-import { api, type AvailabilityWatch, type LibrarySource } from "@/lib/api";
+import { api, type AvailabilityWatch, type AvailabilityWatchSource } from "@/lib/api";
 
 const AVAILABILITY_WATCH_CODE = "availability_watch";
 
@@ -18,28 +28,27 @@ const AVAILABILITY_WATCH_CODE = "availability_watch";
 export function AvailabilityWatchLoadState({ state }: { state: AvailabilityWatchState }) {
   if (state.loading) {
     return (
-      <Card>
+      <Card className="skeleton-reveal">
         <CardContent className="space-y-3 p-5">
-          <SkeletonLine className="h-6 w-48" />
-          <SkeletonLine className="h-32 w-full" />
+          <Skeleton reveal className="h-6 w-48" />
+          <Skeleton reveal className="h-32 w-full" />
         </CardContent>
       </Card>
     );
   }
   return (
-    <WorkflowMetadataErrorState
-      message={state.loadError || workflowCopy("availabilityWatchLoadFailed")}
+    <FailureNotice
+      title={workflowCopy("availabilityWatchLoadFailed")}
+      error={state.loadError ?? undefined}
       onRetry={state.retry}
     />
   );
 }
 
 /**
- * The watch's one setting, in the page's settings: which remote source it
- * checks, and the latest check. The watch only monitors; checking, Track, and
- * Fetch are on the Watch view, which shares this watch state and its poll. It
- * has no schedule: it runs after each subscription refresh that includes it,
- * and when someone checks, so its latest run may be either's.
+ * How the shared watch checks: its schedule, the source it looks in, and Check
+ * now, in the form of the other settings tabs. The watch only monitors; Track
+ * and Fetch are on the Watch view, which shares this watch state and its poll.
  */
 export function AvailabilityWatchSettings({
   state,
@@ -52,18 +61,12 @@ export function AvailabilityWatchSettings({
   onOpenRun: (runId: number) => void;
 }) {
   const { watch } = state;
-  const latestRun = useLatestRun({ code: AVAILABILITY_WATCH_CODE, enabled: true });
   if (!watch) return <AvailabilityWatchLoadState state={state} />;
-  return (
-    <div className="grid min-w-0 gap-4">
-      <LatestRunStatus label={workflowCopy("watchView.latestRun")} run={latestRun} onOpen={onOpenRun} />
-      <AvailabilityWatchSourceForm watch={watch} sources={state.sources} readOnly={readOnly} onSaved={state.setWatch} />
-    </div>
-  );
+  return <AvailabilityWatchSchedule state={state} watch={watch} readOnly={readOnly} onOpenRun={onOpenRun} />;
 }
 
 /** Any healthy source, then each enabled compatible source; a saved source that is no longer listed stays selectable. */
-function availabilityWatchSourceOptions(sources: LibrarySource[], selectedId: number) {
+function availabilityWatchSourceOptions(sources: AvailabilityWatchSource[], selectedId: number) {
   const options = [
     { value: "0", label: workflowCopy("anyHealthySource") },
     ...sources.map((source) => ({ value: String(source.id), label: source.displayName })),
@@ -74,73 +77,90 @@ function availabilityWatchSourceOptions(sources: LibrarySource[], selectedId: nu
   return options;
 }
 
-/** The saved source is edited in place; Save stores it. */
-function AvailabilityWatchSourceForm({
+function AvailabilityWatchSchedule({
+  state,
   watch,
-  sources,
   readOnly,
-  onSaved,
+  onOpenRun,
 }: {
+  state: AvailabilityWatchState;
   watch: AvailabilityWatch;
-  sources: LibrarySource[];
   readOnly: boolean;
-  onSaved: (watch: AvailabilityWatch) => void;
+  onOpenRun: (runId: number) => void;
 }) {
+  const { t } = useTranslation();
   const toast = useToast();
-  const [sourceId, setSourceId] = useState(watch.sourceId ?? 0);
   const [saving, setSaving] = useState(false);
-  const [error, setError] = useState("");
-  const dirty = sourceId !== (watch.sourceId ?? 0);
-
-  // A source saved elsewhere replaces the form only while it holds no edits.
-  const latest = useRef({ watch, dirty });
-  latest.current = { watch, dirty };
-  useEffect(() => {
-    if (!latest.current.dirty) setSourceId(latest.current.watch.sourceId ?? 0);
-  }, [watch.revision]);
-
-  const save = async () => {
+  const { schedule } = watch;
+  const latestRun = useLatestRun({ code: AVAILABILITY_WATCH_CODE, enabled: true, known: schedule?.latestRun });
+  const actions = useWatchTargetActions({
+    onChanged: () => void state.refresh().catch(() => undefined),
+    onOpenRun,
+  });
+  const save = async (action: () => Promise<AvailabilityWatch>) => {
     setSaving(true);
-    setError("");
     try {
-      const saved = await api.updateAvailabilityWatch({ sourceId: sourceId || null });
-      setSourceId(saved.sourceId ?? 0);
-      onSaved(saved);
-      toast.success(workflowCopy("availabilityWatchSaved"));
+      state.setWatch(await action());
     } catch (saveError) {
-      setError(saveError instanceof Error ? saveError.message : workflowCopy("availabilityWatchSaveFailed"));
+      toast.notify(toastFromError(saveError, t("subscriptions.schedule.saveFailed")));
     } finally {
       setSaving(false);
     }
   };
-
+  const sourceId = watch.sourceId ?? 0;
+  const disabled = readOnly || saving;
   return (
-    <div className="grid min-w-0 gap-4">
-      <OptionField label={workflowCopy("remoteSource")} stacked hint={workflowCopy("watchView.sourceHint")}>
-        <SegmentedControl
-          label={workflowCopy("remoteSource")}
-          value={String(sourceId)}
-          onChange={(value) => setSourceId(Number(value))}
-          disabled={readOnly || saving}
-          options={availabilityWatchSourceOptions(sources, sourceId)}
-        />
-      </OptionField>
-      <p className="text-xs text-muted-foreground">{workflowCopy("watchView.settingsNote")}</p>
-      {error && <ErrorPanel error={error} />}
-      {!readOnly && (
-        <div className="flex flex-wrap justify-end gap-2">
-          {dirty && !saving && (
-            <Button size="sm" variant="ghost" onClick={() => setSourceId(watch.sourceId ?? 0)}>
-              <RotateCcw className="h-4 w-4" />
-              {workflowCopy("discardChanges")}
-            </Button>
+    <ScheduleCard
+      title={t("subscriptions.schedule.check.title")}
+      description={t("subscriptions.schedule.check.description")}
+      action={
+        !readOnly && (
+          <ScheduleRunButton
+            label={workflowCopy("watchView.checkNow")}
+            busy={actions.busy === "check"}
+            disabled={watch.targets.length === 0 || Boolean(latestRun && isActiveRunStatus(latestRun.status))}
+            onClick={() => actions.check()}
+          />
+        )
+      }
+      status={
+        <>
+          {schedule && (
+            <ScheduleNextRun
+              label={t("subscriptions.schedule.check.next")}
+              at={schedule.enabled ? schedule.nextRunAt : null}
+            />
           )}
-          <Button size="sm" variant="outline" onClick={() => void save()} disabled={saving || !dirty}>
-            {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
-            {workflowCopy("save")}
-          </Button>
-        </div>
+          <LatestRunStatus label={t("subscriptions.schedule.check.latest")} run={latestRun} onOpen={onOpenRun} />
+          {schedule?.lastError && latestRun?.status !== "failed" && (
+            <p className="text-xs text-warning-foreground">{t("subscriptions.schedule.needsAttention")}</p>
+          )}
+        </>
+      }
+    >
+      {schedule && (
+        <ScheduleIntervalRows
+          automatic={schedule.enabled}
+          interval={schedule.intervalHours}
+          options={scheduleHourOptions(schedule.intervalHours, t)}
+          disabled={disabled}
+          onAutomaticChange={(enabled) => void save(() => api.updateAvailabilityWatchSchedule({ enabled }))}
+          onIntervalChange={(intervalHours) => void save(() => api.updateAvailabilityWatchSchedule({ intervalHours }))}
+        />
       )}
-    </div>
+      <ScheduleRow
+        label={workflowCopy("remoteSource")}
+        hint={(watch.indexSources ?? []).length > 0 && workflowCopy("watchView.sourceHint")}
+      >
+        <FloatingSelect
+          value={String(sourceId)}
+          options={availabilityWatchSourceOptions(state.sources, sourceId)}
+          ariaLabel={workflowCopy("remoteSource")}
+          disabled={disabled}
+          onValueChange={(value) => void save(() => api.updateAvailabilityWatch({ sourceId: Number(value) || null }))}
+          className="w-44 sm:w-52"
+        />
+      </ScheduleRow>
+    </ScheduleCard>
   );
 }

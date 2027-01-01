@@ -51,7 +51,7 @@ describe("translation resources", () => {
   });
 
   it("keeps the language picker labels in each language's own script", () => {
-    const expected = ["Auto", "English", "简体中文", "正體中文", "日本語", "한국어"];
+    const expected = ["English", "简体中文", "正體中文", "日本語", "한국어"];
     for (const resource of Object.values(resources)) {
       expect(Object.values(resource.translation.languageOptions)).toEqual(expected);
     }
@@ -67,6 +67,7 @@ describe("translation resources", () => {
       "./surfaces/adminTools.ts",
       "./surfaces/personal/en.ts",
       "./surfaces/subscriptions/en.ts",
+      "./surfaces/runs/en.ts",
     ]) {
       const source = readFileSync(new URL(module, import.meta.url), "utf8").replace(nativeLabels, "");
       expect(
@@ -107,11 +108,19 @@ describe("translation resources", () => {
     // These locale sections start from `...english` so a missing translation
     // still passes key parity while silently rendering English. Values that are
     // intentionally identical in every locale must be listed here.
-    const inheritedSections = ["library", "collection", "workCard", "maintenance", "workflowPage"] as const;
+    const inheritedSections = [
+      "library",
+      "collection",
+      "workCard",
+      "maintenance",
+      "workflowPage",
+      "metadataEditor",
+    ] as const;
     const intentionallyEnglish = new Set([
       // Interpolation-only format.
       "collection.filterValue",
       "workCard.moreLists",
+      "workCard.sourceStatusLine",
       "maintenance.library.apiUrl",
       "workflowPage.runSubjectTitle",
       // Product name.
@@ -119,6 +128,7 @@ describe("translation resources", () => {
       "maintenance.cache.videoHardwareVaapi",
       "maintenance.cache.videoHardwareQsv",
       "workflowPage.metadataSyncScope.dlsite",
+      "metadataEditor.previewSourceDLsite",
       // Synthetic identifier examples.
       "workflowPage.presetTargetPlaceholders.circleId",
       "workflowPage.presetTargetPlaceholders.seriesId",

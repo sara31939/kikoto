@@ -43,7 +43,7 @@ export function RankingToolbar({
   banner: ReactNode;
 }) {
   return (
-    <div className="sticky top-[calc(var(--header-height)+var(--safe-area-top))] z-20 -mx-1 space-y-2 border-b bg-background/95 px-1 pb-2 pt-1 backdrop-blur lg:top-[var(--header-height)]">
+    <div className="sticky top-[calc(var(--header-height)+var(--safe-area-top)+var(--status-bar-height,0px))] z-20 -mx-1 space-y-2 border-b bg-background/95 px-1 pb-2 pt-1 backdrop-blur lg:top-[calc(var(--header-height)+var(--status-bar-height,0px))]">
       <div className="flex items-center gap-2">
         {chooser}
         <div className="flex shrink-0 items-center gap-0.5">{tools}</div>
@@ -235,10 +235,10 @@ export function RankingHistoryBanner({ label, onLatest }: { label: string; onLat
   const { t } = useTranslation();
   return (
     <div
-      className="flex items-center gap-2 rounded-md border border-info-border bg-info-surface px-3 py-1.5 text-xs text-info-foreground"
+      className="flex items-center gap-2 rounded-md border bg-muted/50 px-3 py-1.5 text-xs text-foreground"
       role="status"
     >
-      <History className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+      <History className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
       <span className="min-w-0 flex-1 truncate">{label}</span>
       <button
         type="button"

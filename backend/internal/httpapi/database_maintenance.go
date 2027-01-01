@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/yexca/kikoto/backend/internal/codecard"
 	"github.com/yexca/kikoto/backend/internal/storagepool"
 )
 
@@ -25,6 +26,7 @@ const (
 	databaseCleanupTaskEmptyMediaItems  = "empty_media_items"
 	databaseCleanupTaskMissingPresence  = "missing_presence"
 	databaseCleanupTaskOrphanSnapshots  = "orphan_snapshots"
+	databaseCleanupTaskCodeCards        = "code_cards"
 	databaseCleanupTaskUnusedTags       = "unused_tags"
 	databaseCleanupTaskExpiredSessions  = "expired_sessions"
 	databaseCleanupTaskNotifications    = "dismissed_notifications"
@@ -43,6 +45,7 @@ var databaseCleanupTaskOrder = []string{
 	databaseCleanupTaskEmptyMediaItems,
 	databaseCleanupTaskMissingPresence,
 	databaseCleanupTaskOrphanSnapshots,
+	databaseCleanupTaskCodeCards,
 	databaseCleanupTaskUnusedTags,
 	databaseCleanupTaskExpiredSessions,
 	databaseCleanupTaskNotifications,
@@ -257,7 +260,9 @@ func (s *Server) countDatabaseCleanupTask(ctx context.Context, key string) (int,
 		records, err := s.staleMissingFileLocations(ctx)
 		return len(records), err
 	case databaseCleanupTaskOldRankings:
-		return s.countOldRankingSnapshots(ctx, time.Now())
+		return s.rankings.CountOldSnapshots(ctx, s.rankingRetention(ctx), time.Now())
+	case databaseCleanupTaskCodeCards:
+		return codecard.Count(ctx, s.db)
 	}
 	query, ok := databaseCleanupCountQueries[key]
 	if !ok {
@@ -289,7 +294,14 @@ func (s *Server) runDatabaseCleanupTask(ctx context.Context, key string) (int, e
 	case databaseCleanupTaskEmptyMediaItems:
 		return s.deleteEmptyMediaItems(ctx)
 	case databaseCleanupTaskOldRankings:
-		return s.cleanupOldRankingSnapshots(ctx, time.Now())
+		return s.rankings.RemoveOldSnapshots(ctx, s.rankingRetention(ctx), time.Now())
+	case databaseCleanupTaskCodeCards:
+		removed, err := s.clearCodeCards(ctx)
+		// The card counts a running fill keeps would outlast the cards.
+		s.openListCoverages.drop()
+		s.dltreeDiscovery.coverages.drop()
+		s.dltreeDiscovery.circles.drop()
+		return removed, err
 	}
 	query, ok := databaseCleanupDeleteQueries[key]
 	if !ok {

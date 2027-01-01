@@ -13,7 +13,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/yexca/kikoto/backend/internal/config"
 	"github.com/yexca/kikoto/backend/internal/kikoeru"
@@ -23,6 +22,7 @@ import (
 )
 
 func TestLegacyNumber178SourceTypeCannotBeCreated(t *testing.T) {
+	t.Parallel()
 	request := httptest.NewRequest(http.MethodPost, "/api/file-sources", strings.NewReader(`{
 		"displayName":"Legacy source",
 		"sourceType":"kikoeru_compatible_number178",
@@ -38,6 +38,7 @@ func TestLegacyNumber178SourceTypeCannotBeCreated(t *testing.T) {
 }
 
 func TestFileSourcePayloadEnforcesOutboundURLContract(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name       string
 		apiURL     string
@@ -71,6 +72,7 @@ func TestFileSourcePayloadEnforcesOutboundURLContract(t *testing.T) {
 }
 
 func TestFileSourcePayloadNormalizesOutboundHostPatterns(t *testing.T) {
+	t.Parallel()
 	request := httptest.NewRequest(http.MethodPost, "/api/file-sources", strings.NewReader(`{
 		"displayName":"Example Remote",
 		"sourceType":"kikoeru_compatible",
@@ -95,6 +97,7 @@ func TestFileSourcePayloadNormalizesOutboundHostPatterns(t *testing.T) {
 }
 
 func TestFileSourcePayloadRejectsInvalidOutboundHostPattern(t *testing.T) {
+	t.Parallel()
 	request := httptest.NewRequest(http.MethodPost, "/api/file-sources", strings.NewReader(`{
 		"displayName":"Example Remote",
 		"sourceType":"kikoeru_compatible",
@@ -114,6 +117,7 @@ func TestFileSourcePayloadRejectsInvalidOutboundHostPattern(t *testing.T) {
 }
 
 func TestCreateFileSourcePersistsOutboundPolicy(t *testing.T) {
+	t.Parallel()
 	db := openMigratedTestDB(t)
 	server := NewServer(db, config.Config{})
 	request := httptest.NewRequest(http.MethodPost, "/api/file-sources", strings.NewReader(`{
@@ -150,6 +154,7 @@ func TestCreateFileSourcePersistsOutboundPolicy(t *testing.T) {
 }
 
 func TestCreateFileSourcePersistsConfiguredRequestLanguage(t *testing.T) {
+	t.Parallel()
 	db := openMigratedTestDB(t)
 	server := NewServer(db, config.Config{})
 	request := httptest.NewRequest(http.MethodPost, "/api/file-sources", strings.NewReader(`{
@@ -174,6 +179,7 @@ func TestCreateFileSourcePersistsConfiguredRequestLanguage(t *testing.T) {
 }
 
 func TestRuntimeSettingsExposeDeploymentMode(t *testing.T) {
+	t.Parallel()
 	db := openMigratedTestDB(t)
 	server := NewServer(db, config.Config{Mode: config.ModeDemo})
 	request := httptest.NewRequest(http.MethodGet, "/api/runtime-settings", nil)
@@ -196,11 +202,12 @@ func TestRuntimeSettingsExposeDeploymentMode(t *testing.T) {
 }
 
 func TestLoadAppSettingsIsReadOnly(t *testing.T) {
+	t.Parallel()
 	db := openMigratedTestDB(t)
 	db.SetMaxOpenConns(1)
 	db.SetMaxIdleConns(1)
 	server := NewServer(db, config.Config{DataRoot: t.TempDir(), LocalScanDepth: 3})
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), testHangTimeout)
 	defer cancel()
 	if err := server.EnsureLocalSource(ctx); err != nil {
 		t.Fatalf("EnsureLocalSource() error = %v", err)
@@ -238,6 +245,7 @@ func TestLoadAppSettingsIsReadOnly(t *testing.T) {
 }
 
 func TestUpdateSettingsRecommendationConfigPreservesOrExplicitlySetsExplorationAmplitude(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		name                 string
 		includeExploration   bool
@@ -295,6 +303,7 @@ func TestUpdateSettingsRecommendationConfigPreservesOrExplicitlySetsExplorationA
 }
 
 func TestSettingsNoLongerExposeOrStoreInstanceMetadataLanguage(t *testing.T) {
+	t.Parallel()
 	db := openMigratedTestDB(t)
 	server := NewServer(db, config.Config{})
 	request := httptest.NewRequest(http.MethodPatch, "/api/settings", strings.NewReader(`{"dlsiteMetadataLanguages":["zh-cn","origin"],"dlsiteMetadataLanguage":"zh-cn"}`))
@@ -326,6 +335,7 @@ func TestSettingsNoLongerExposeOrStoreInstanceMetadataLanguage(t *testing.T) {
 }
 
 func TestDLsiteLanguageFallbacksAreIndependentOfDisplayPriority(t *testing.T) {
+	t.Parallel()
 	first := dlsiteLanguageFallbacksForLanguages([]string{"zh-cn", "en-us"})
 	second := dlsiteLanguageFallbacksForLanguages([]string{"ko-kr", "ja-jp"})
 	if !reflect.DeepEqual(first, second) {
@@ -338,6 +348,7 @@ func TestDLsiteLanguageFallbacksAreIndependentOfDisplayPriority(t *testing.T) {
 }
 
 func TestUpdateSettingsValidatesAndPersistsFetchTransferLimits(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		name       string
 		body       string
@@ -372,6 +383,7 @@ func TestUpdateSettingsValidatesAndPersistsFetchTransferLimits(t *testing.T) {
 }
 
 func TestUpdateSettingsValidatesAndPersistsTranscodeCacheLimit(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		name       string
 		body       string
@@ -410,6 +422,7 @@ func TestUpdateSettingsValidatesAndPersistsTranscodeCacheLimit(t *testing.T) {
 }
 
 func TestTranscodeSlotsAreAServerWideSetting(t *testing.T) {
+	t.Parallel()
 	db := openMigratedTestDB(t)
 	server := NewServer(db, config.Config{CacheRoot: t.TempDir()})
 	update := func(body string) *httptest.ResponseRecorder {
@@ -461,6 +474,7 @@ func TestTranscodeSlotsAreAServerWideSetting(t *testing.T) {
 }
 
 func TestUpdateSettingsValidatesAndPersistsCatalogFreshnessDays(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		name       string
 		body       string
@@ -495,6 +509,7 @@ func TestUpdateSettingsValidatesAndPersistsCatalogFreshnessDays(t *testing.T) {
 }
 
 func TestDirectoryRoutingRulesPreserveExplicitEmptySetting(t *testing.T) {
+	t.Parallel()
 	db := openMigratedTestDB(t)
 	if _, err := db.Exec(`INSERT INTO app_setting (key, value_json) VALUES ('directory_routing_rules', '[]')`); err != nil {
 		t.Fatal(err)
@@ -508,6 +523,7 @@ func TestDirectoryRoutingRulesPreserveExplicitEmptySetting(t *testing.T) {
 }
 
 func TestLegacyNumber178SourceTypesCannotBeSeededFromConfig(t *testing.T) {
+	t.Parallel()
 	for _, sourceType := range []string{"kikoeru_compatible_number178", "kikoeru_compilable_number178"} {
 		t.Run(sourceType, func(t *testing.T) {
 			db := openMigratedTestDB(t)
@@ -524,6 +540,7 @@ func TestLegacyNumber178SourceTypesCannotBeSeededFromConfig(t *testing.T) {
 }
 
 func TestRemoteSourceSeedRejectsUnsafeEndpoint(t *testing.T) {
+	t.Parallel()
 	db := openMigratedTestDB(t)
 	server := NewServer(db, config.Config{RemoteSourceSeeds: []config.RemoteSourceSeed{{
 		DisplayName: "Example Remote",
@@ -543,6 +560,7 @@ func TestRemoteSourceSeedRejectsUnsafeEndpoint(t *testing.T) {
 }
 
 func TestPublicRemoteWorkURL(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name     string
 		endpoint fileSourceEndpoint
@@ -596,6 +614,7 @@ func TestPublicRemoteWorkURL(t *testing.T) {
 }
 
 func TestListRemoteSourceWorksReturnsDisabledStatusWithEndpointURL(t *testing.T) {
+	t.Parallel()
 	db := openMigratedTestDB(t)
 	if _, err := db.Exec(`INSERT INTO file_source (id, code, display_name, source_type, enabled) VALUES (1, 'remote', 'Example Remote', 'kikoeru_compatible', 0)`); err != nil {
 		t.Fatal(err)
@@ -629,6 +648,7 @@ func TestListRemoteSourceWorksReturnsDisabledStatusWithEndpointURL(t *testing.T)
 }
 
 func TestListRemoteSourceWorksReturnsUnavailableStatusWithoutUpstreamBody(t *testing.T) {
+	t.Parallel()
 	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		http.Error(w, "synthetic upstream body must not be returned", http.StatusBadGateway)
 	}))
@@ -664,6 +684,7 @@ func TestListRemoteSourceWorksReturnsUnavailableStatusWithoutUpstreamBody(t *tes
 }
 
 func TestPublicRemoteSourceURLRemovesQueryAndCredentials(t *testing.T) {
+	t.Parallel()
 	if got := publicRemoteSourceURL(fileSourceEndpoint{APIURL: "https://remote.example/api?token=synthetic-token"}); got != "https://remote.example/api" {
 		t.Fatalf("publicRemoteSourceURL() = %q", got)
 	}
@@ -673,6 +694,7 @@ func TestPublicRemoteSourceURLRemovesQueryAndCredentials(t *testing.T) {
 }
 
 func TestRemoteSourceDiagnosticURLRequiresSourceAdministration(t *testing.T) {
+	t.Parallel()
 	endpoint := fileSourceEndpoint{APIURL: "https://remote.example/api?token=synthetic-token"}
 	tests := []struct {
 		name        string
@@ -698,6 +720,7 @@ func TestRemoteSourceDiagnosticURLRequiresSourceAdministration(t *testing.T) {
 }
 
 func TestUpdateSourceHealthOnlyWritesSameStatusAfterThrottleWindow(t *testing.T) {
+	t.Parallel()
 	db := openMigratedTestDB(t)
 	if _, err := db.Exec(`INSERT INTO file_source (id, code, display_name, source_type) VALUES (1, 'remote', 'Remote', 'kikoeru_compatible')`); err != nil {
 		t.Fatalf("insert source: %v", err)
@@ -746,6 +769,7 @@ func TestUpdateSourceHealthOnlyWritesSameStatusAfterThrottleWindow(t *testing.T)
 }
 
 func TestManualFileSourceHealthCheckRefreshesStatus(t *testing.T) {
+	t.Parallel()
 	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/api/health" {
 			http.NotFound(w, r)
@@ -786,6 +810,7 @@ func TestManualFileSourceHealthCheckRefreshesStatus(t *testing.T) {
 }
 
 func TestRemoteWorkSyncForksTrackTree(t *testing.T) {
+	t.Parallel()
 	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/workInfo/RJ00000008":
@@ -836,6 +861,7 @@ func TestRemoteWorkSyncForksTrackTree(t *testing.T) {
 }
 
 func TestRemoteWorkMaterializeSyncKeepsSourceWithoutTracking(t *testing.T) {
+	t.Parallel()
 	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/workInfo/RJ00000009":
@@ -888,6 +914,7 @@ func TestRemoteWorkMaterializeSyncKeepsSourceWithoutTracking(t *testing.T) {
 }
 
 func TestRemoteWorkMaterializeSyncSetsTheMarkInTheSameTransaction(t *testing.T) {
+	t.Parallel()
 	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/workInfo/RJ00000009":
@@ -961,6 +988,7 @@ func TestRemoteWorkMaterializeSyncSetsTheMarkInTheSameTransaction(t *testing.T) 
 }
 
 func TestRemoteFetchEnqueueDoesNotReenterConnectionPoolInsideTransaction(t *testing.T) {
+	t.Parallel()
 	const code = "TEST-WORK-001"
 	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -986,7 +1014,7 @@ func TestRemoteFetchEnqueueDoesNotReenterConnectionPoolInsideTransaction(t *test
 	server := NewServer(db, config.Config{DataRoot: t.TempDir(), CacheRoot: t.TempDir(), LocalScanDepth: 2})
 	db.SetMaxOpenConns(1)
 	db.SetMaxIdleConns(1)
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), testHangTimeout)
 	defer cancel()
 
 	result, err := server.enqueueRemoteWorkSave(ctx, 1, code, nil, nil, "", "", nil, 0, 0, workflow.JobPriorityUserInitiated, nil)
@@ -999,6 +1027,7 @@ func TestRemoteFetchEnqueueDoesNotReenterConnectionPoolInsideTransaction(t *test
 }
 
 func TestRemoteWorkTrackQueuesDeduplicatesForksAndNotifiesSubscribers(t *testing.T) {
+	t.Parallel()
 	requests := 0
 	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests++
@@ -1036,7 +1065,7 @@ func TestRemoteWorkTrackQueuesDeduplicatesForksAndNotifiesSubscribers(t *testing
 	}
 
 	server := NewServer(db, config.Config{CacheRoot: t.TempDir()})
-	queued, err := server.enqueueRemoteWorkTrack(context.Background(), ownerID, 1, "RJ00000006", "manual_track")
+	queued, err := server.enqueueRemoteWorkTrack(workflow.WithRequester(context.Background(), ownerID), ownerID, 1, "RJ00000006", "manual_track")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1046,7 +1075,7 @@ func TestRemoteWorkTrackQueuesDeduplicatesForksAndNotifiesSubscribers(t *testing
 	if requests != 0 {
 		t.Fatalf("enqueue performed %d upstream requests, want 0", requests)
 	}
-	reused, err := server.enqueueRemoteWorkTrack(context.Background(), subscriberID, 1, "rj00000006", "manual_track")
+	reused, err := server.enqueueRemoteWorkTrack(workflow.WithRequester(context.Background(), subscriberID), subscriberID, 1, "rj00000006", "manual_track")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1100,6 +1129,7 @@ func trackTestInt64Pointer(value int64) *int64 {
 }
 
 func TestRemoteFetchDeduplicatesActiveWorkBeforeLoadingSource(t *testing.T) {
+	t.Parallel()
 	db := openMigratedTestDB(t)
 	result, err := db.Exec(`
 		INSERT INTO workflow_run (workflow_code, display_name, status, trigger_type, input_json)
@@ -1136,6 +1166,7 @@ func TestRemoteFetchDeduplicatesActiveWorkBeforeLoadingSource(t *testing.T) {
 }
 
 func TestRemoteFetchDeduplicatesOriginReviewBeforeLoadingSource(t *testing.T) {
+	t.Parallel()
 	db := openMigratedTestDB(t)
 	result, err := db.Exec(`
 		INSERT INTO workflow_run (workflow_code, display_name, status, trigger_type, input_json)
@@ -1171,6 +1202,7 @@ func TestRemoteFetchDeduplicatesOriginReviewBeforeLoadingSource(t *testing.T) {
 }
 
 func TestSelectedRemotePathMatches(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name     string
 		selected []string
@@ -1221,6 +1253,7 @@ func TestSelectedRemotePathMatches(t *testing.T) {
 }
 
 func TestRemoteSourceSortMapping(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		input string
 		name  string
@@ -1242,6 +1275,7 @@ func TestRemoteSourceSortMapping(t *testing.T) {
 }
 
 func TestRemotePostFilterUsesExactRemoteCodeAndPersonalTags(t *testing.T) {
+	t.Parallel()
 	work := remoteWorkSummary{
 		PrimaryCode:    "RJ00000002",
 		RemoteCode:     "RJ00000003",
@@ -1263,6 +1297,7 @@ func TestRemotePostFilterUsesExactRemoteCodeAndPersonalTags(t *testing.T) {
 }
 
 func TestRemotePostFilteredPageCollectsMatchesAcrossUpstreamPages(t *testing.T) {
+	t.Parallel()
 	upstream := make([]kikoeru.Work, 0, 102)
 	for index := 1; index <= 102; index++ {
 		tags := []kikoeru.Tag{{Name: "Other"}}
@@ -1332,6 +1367,7 @@ func TestRemotePostFilteredPageCollectsMatchesAcrossUpstreamPages(t *testing.T) 
 }
 
 func TestRemoteFetchRequestIDValidation(t *testing.T) {
+	t.Parallel()
 	if !validRemoteFetchRequestID("fetch:12345678") {
 		t.Fatal("valid request id was rejected")
 	}
@@ -1343,6 +1379,7 @@ func TestRemoteFetchRequestIDValidation(t *testing.T) {
 }
 
 func TestRemoteFetchRequestResultReturnsExistingRun(t *testing.T) {
+	t.Parallel()
 	db := openMigratedTestDB(t)
 	if _, err := db.Exec(`INSERT INTO file_source (id, code, display_name, source_type) VALUES (1, 'remote', 'Remote', 'kikoeru_compatible')`); err != nil {
 		t.Fatalf("insert source: %v", err)
@@ -1381,6 +1418,7 @@ func TestRemoteFetchRequestResultReturnsExistingRun(t *testing.T) {
 }
 
 func TestNormalizedRemoteLanguageEditions(t *testing.T) {
+	t.Parallel()
 	editions := normalizedRemoteLanguageEditions(kikoeru.Work{
 		SourceID: "RJ00000005",
 		Title:    "Chinese title",
@@ -1403,6 +1441,7 @@ func TestNormalizedRemoteLanguageEditions(t *testing.T) {
 }
 
 func TestNormalizedRemoteLanguageEditionsDoesNotTreatDeclaredFamilyAsAvailable(t *testing.T) {
+	t.Parallel()
 	editions := normalizedRemoteLanguageEditions(kikoeru.Work{
 		SourceID: "RJ00000000",
 		LanguageEditions: []kikoeru.LanguageEdition{

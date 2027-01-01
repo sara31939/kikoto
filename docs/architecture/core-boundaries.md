@@ -27,6 +27,13 @@ Examples:
 Metadata belongs in work, metadata snapshot, tag, party, person, credit, and
 edition tables.
 
+A code card describes a catalog code on a card where no work does, such as an
+OpenList work folder. It is never a work's metadata and never creates a work;
+its fields serve only the matching and ordering of the source tab that lists
+the code, and never enter tags, people, recommendations, or library search.
+A code a Library work describes uses the work's metadata there, as on its
+card; see [File Availability](data-model/file-availability.md).
+
 ## File Sources
 
 File sources answer:
@@ -38,7 +45,14 @@ Where can this work be played, cached, or fetched?
 Examples:
 
 - Local folders.
-- Kikoeru-compatible remote sources.
+- Kikoeru-compatible remote sources, which also describe works through
+  their catalog.
+- OpenList remote sources, which list the work folders below a configured
+  root and describe nothing beyond their files. Their folder index never
+  creates a work and never records presence; only a work check does.
+- DLTree index sources, which only list which work codes their server has.
+  Their mirrors never create a work and never record presence, because the
+  source cannot provide the work.
 - Cache files.
 
 File availability belongs in source presence and media file location tables.

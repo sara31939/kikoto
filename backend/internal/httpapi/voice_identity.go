@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+
+	"github.com/yexca/kikoto/backend/internal/searchtext"
 )
 
 type voiceCreditSnapshotRow struct {
@@ -571,7 +573,7 @@ func (s *Server) loadVoiceAliases(ctx context.Context, personID int64) ([]voiceA
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	aliases := []voiceAlias{}
 	for rows.Next() {
 		var item voiceAlias
@@ -584,16 +586,16 @@ func (s *Server) loadVoiceAliases(ctx context.Context, personID int64) ([]voiceA
 }
 
 func (s *Server) loadVoiceAliasCandidates(ctx context.Context, personID int64, query string) ([]voiceAliasCandidate, error) {
-	pattern := "%" + strings.ToLower(query) + "%"
+	pattern := "%" + searchtext.Fold(query) + "%"
 	args := []any{personID}
 	filter := ""
 	if query != "" {
 		filter = `AND (
-			LOWER(person.display_name) LIKE ?
+			` + searchtext.SQLFoldFunction + `(person.display_name) LIKE ?
 			OR EXISTS (
 				SELECT 1 FROM person_alias AS candidate_alias
 				WHERE candidate_alias.person_id = person.id
-					AND LOWER(candidate_alias.alias) LIKE ?
+					AND ` + searchtext.SQLFoldFunction + `(candidate_alias.alias) LIKE ?
 			)
 		)`
 		args = append(args, pattern, pattern)
@@ -627,7 +629,7 @@ func (s *Server) loadVoiceAliasCandidates(ctx context.Context, personID int64, q
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	candidates := []voiceAliasCandidate{}
 	personIDs := []int64{}
 	for rows.Next() {
@@ -703,7 +705,7 @@ func (s *Server) loadVoiceMergeReviews(ctx context.Context, personID int64) ([]v
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	items := []voiceMergeReview{}
 	for rows.Next() {
 		var item voiceMergeReview

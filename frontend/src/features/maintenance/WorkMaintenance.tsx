@@ -11,19 +11,22 @@ import {
   SearchCheck,
   Trash2,
 } from "lucide-react";
-import { useEffect, useId, useMemo, useState, type MouseEvent, type MouseEventHandler } from "react";
+import { useEffect, useId, useMemo, useState, type MouseEvent } from "react";
 import { useTranslation } from "react-i18next";
 
+import { FailureNotice } from "@/components/failure/FailureNotice";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { toastFromError, useToast } from "@/components/ui/toast";
 import { Dialog, DialogBody, DialogFooter, DialogHeader } from "@/components/ui/dialog";
+import { Skeleton } from "@/components/ui/skeleton";
 import { WorkCollectionPagination } from "@/components/work-collection/WorkCollectionPagination";
 import { WorkSelectionAction, WorkSelectionBar } from "@/components/work-collection/WorkSelectionBar";
 import { useMediaQuery } from "@/hooks/useMediaQuery";
 import { useMetadataSyncSources } from "@/hooks/useMetadataSyncSources";
 import { api, assetURL, type MaintenanceWork, type MaintenanceWorkPage, type Work } from "@/lib/api";
 import { startLoad } from "@/lib/effectScope";
+import { followLinkInPlace } from "@/lib/linkNavigation";
 import { librarySourceProvidesMetadata } from "@/lib/remoteSourceCapabilities";
 import { cn } from "@/lib/tailwindClassNames";
 import { currentPageSelection, pageAfterUnlinkedDelete, setCurrentPageSelected } from "./unlinkedWorksModel";
@@ -114,7 +117,7 @@ export function WorkMaintenance({
   const [result, setResult] = useState<MaintenanceWorkPage>({ works: [], page: 1, pageSize: 25, total: 0 });
   const [loading, setLoading] = useState(true);
   const [hasLoaded, setHasLoaded] = useState(false);
-  const [loadError, setLoadError] = useState("");
+  const [loadError, setLoadError] = useState<unknown>(null);
   const [refreshKey, setRefreshKey] = useState(0);
   const [selectedWorkIds, setSelectedWorkIds] = useState<Set<number>>(() => new Set());
   const [inspectedWorkId, setInspectedWorkId] = useState<number | null>(null);
@@ -160,16 +163,16 @@ export function WorkMaintenance({
         }
         setResult(next);
         setHasLoaded(true);
-        setLoadError("");
+        setLoadError(null);
         const present = new Set(
           next.works.filter((work) => canManageSources || canRetryMetadata(work)).map((work) => work.id),
         );
         setSelectedWorkIds((current) => new Set([...current].filter((id) => present.has(id))));
       },
-      onError: () => setLoadError(t("errors.unavailable")),
+      onError: setLoadError,
       onSettled: () => setLoading(false),
     });
-  }, [page, pageSize, query, reason, runId, refreshKey, preferenceRevision, listRevision, canManageSources, t]);
+  }, [page, pageSize, query, reason, runId, refreshKey, preferenceRevision, listRevision, canManageSources]);
 
   const pageWorkIds = useMemo(
     () => result.works.filter((work) => canManageSources || canRetryMetadata(work)).map((work) => work.id),
@@ -193,6 +196,7 @@ export function WorkMaintenance({
     setRefreshKey((current) => current + 1);
     onChanged?.();
   };
+  const controlsDisabled = readOnly || loadError !== null || loading;
   const retryMetadata = async (ids: number[], sourceId?: number) => {
     if (!canSyncMetadata || readOnly || retrying || loading || ids.length === 0) return;
     setRetrying(true);
@@ -202,8 +206,8 @@ export function WorkMaintenance({
       setNotice(t("metadataIssues.retryResult", response));
       setSelectedWorkIds(new Set());
       reload();
-    } catch {
-      setNotice(t("metadataIssues.retryFailed"));
+    } catch (error) {
+      toast.notify(toastFromError(error, t("failure.retryQueue")));
     } finally {
       setRetrying(false);
     }
@@ -217,8 +221,8 @@ export function WorkMaintenance({
       setNotice(t("metadataIssues.dismissResult", response));
       setSelectedWorkIds(new Set());
       reload();
-    } catch {
-      setNotice(t("metadataIssues.dismissFailed"));
+    } catch (error) {
+      toast.notify(toastFromError(error, t("failure.dismissIssues")));
     } finally {
       setDismissing(false);
     }
@@ -232,12 +236,6 @@ export function WorkMaintenance({
           window.dispatchEvent(new Event(NAVIGATION_EVENT));
         }
       : undefined;
-  const navigateWork: MouseEventHandler<HTMLAnchorElement> = (event) => {
-    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-    event.preventDefault();
-    window.history.pushState({}, "", event.currentTarget.getAttribute("href"));
-    window.dispatchEvent(new Event(NAVIGATION_EVENT));
-  };
   const totalPages = Math.max(1, Math.ceil(result.total / pageSize));
   const checking = checkingWorkIds.size > 0;
   const initialLoading = loading && !hasLoaded;
@@ -253,7 +251,7 @@ export function WorkMaintenance({
   };
 
   const checkSources = async (workIds: number[]) => {
-    if (workIds.length === 0 || !canManageSources || readOnly || !!loadError || loading || checking || deleting) return;
+    if (workIds.length === 0 || !canManageSources || controlsDisabled || checking || deleting) return;
     setCheckingWorkIds(new Set(workIds));
     try {
       const response = await api.checkUnlinkedWorkSources(workIds);
@@ -263,15 +261,13 @@ export function WorkMaintenance({
         return next;
       });
       if (response.queued > 0) {
-        toast.success(
-          `Source check #${response.runId} queued for ${response.queued} ${response.queued === 1 ? "work" : "works"}.`,
-        );
+        toast.success(t("failure.sourceCheckQueued", { run: response.runId, works: response.queued }));
       } else {
-        toast.warning(t("errors.unavailable"));
+        toast.warning(t("failure.sourceCheckNone"));
         reload();
       }
     } catch (error) {
-      toast.notify(toastFromError(error, t("errors.unavailable")));
+      toast.notify(toastFromError(error, t("failure.sourceCheckStart")));
     } finally {
       setCheckingWorkIds(new Set());
     }
@@ -293,28 +289,20 @@ export function WorkMaintenance({
       const nextPage = pageAfterUnlinkedDelete(page, result.total, pageSize, response.deletedFamilyCount);
       setPendingDelete(null);
       setSelectedWorkIds(new Set());
-      if (response.deletedFamilyCount > 0) {
-        toast.success(
-          `Deleted local information for ${response.deletedFamilyCount} ${response.deletedFamilyCount === 1 ? "work family" : "work families"}.`,
-        );
-      }
       if (response.skipped.length > 0) {
-        toast.warning(
-          `${response.skipped.length} ${response.skipped.length === 1 ? "work was" : "works were"} skipped because source state changed.`,
-        );
+        toast.warning(t("failure.deleteInfoSkipped", { works: response.skipped.length }));
       }
       if (nextPage !== page) {
         setPage(nextPage);
         onChanged?.();
       } else reload();
     } catch (error) {
-      toast.notify(toastFromError(error, t("errors.unavailable")));
+      toast.notify(toastFromError(error, t("failure.deleteInfo")));
     } finally {
       setDeleting(false);
     }
   };
 
-  const controlsDisabled = readOnly || !!loadError || loading;
   const paginationProps = {
     page,
     pageSize,
@@ -341,7 +329,7 @@ export function WorkMaintenance({
       onOpenProxySettings={onOpenProxySettings}
       dismissing={dismissing}
       onCheckSources={!customView && inspectedWork.noSource ? () => void checkSources([inspectedWork.id]) : undefined}
-      onOpenWork={navigateWork}
+      onOpenWork={followLinkInPlace}
       onClose={() => setInspectedWorkId(null)}
     />
   );
@@ -432,12 +420,12 @@ export function WorkMaintenance({
             </WorkSelectionBar>
           ) : (
             // A single page needs no pager; the filter and tab already count the works.
-            (hasLoaded || !loadError) &&
+            (hasLoaded || loadError === null) &&
             totalPages > 1 && <WorkCollectionPagination {...paginationProps} placement="top" compactMobile compactTop />
           )}
           <section id="metadata-records" aria-label={t("workMaintenance.title")} className="min-w-0 border-b">
             {runId && (
-              <div className="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-md border border-info-border bg-info-surface px-4 py-1.5 text-sm text-info-foreground">
+              <div className="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-md border bg-muted/50 px-4 py-1.5 text-sm text-foreground">
                 <span>{t("metadataIssues.runFilter", { id: runId })}</span>
                 <Button size="sm" variant="ghost" onClick={() => onFilterChange("all")}>
                   {t("metadataIssues.showAll")}
@@ -449,18 +437,14 @@ export function WorkMaintenance({
                 {notice}
               </p>
             )}
-            {loadError && hasLoaded && (
-              <div
-                className="mb-2 flex min-h-12 flex-wrap items-center justify-between gap-3 rounded-md border border-error-border bg-error-surface px-4 py-2"
-                role="alert"
-              >
-                <span className="text-sm text-error-foreground">
-                  {loadError} {t("unlinked.existingResultsShown")}
-                </span>
-                <Button size="sm" variant="outline" onClick={reload}>
-                  {t("common.retry")}
-                </Button>
-              </div>
+            {loadError !== null && hasLoaded && (
+              <FailureNotice
+                className="mb-2"
+                size="line"
+                title={t("failure.works")}
+                error={loadError}
+                onRetry={reload}
+              />
             )}
             <div className="min-h-72">
               <table
@@ -491,18 +475,16 @@ export function WorkMaintenance({
                     </th>
                   </tr>
                 </thead>
-                {!hasLoaded && loadError ? (
+                {!hasLoaded && loadError !== null ? (
                   <tbody>
                     <tr>
                       <td colSpan={columnCount}>
-                        <div className="grid min-h-48 place-items-center px-4 py-10 text-center" role="alert">
-                          <div>
-                            <p className="text-sm text-error-foreground">{loadError}</p>
-                            <Button className="mt-4" size="sm" variant="outline" onClick={reload}>
-                              {t("common.retry")}
-                            </Button>
-                          </div>
-                        </div>
+                        <FailureNotice
+                          className="border-0"
+                          title={t("failure.works")}
+                          error={loadError}
+                          onRetry={reload}
+                        />
                       </td>
                     </tr>
                   </tbody>
@@ -600,7 +582,7 @@ export function WorkMaintenance({
                               </div>
                               <div className="min-w-0 flex-1">
                                 <a
-                                  onClick={navigateWork}
+                                  onClick={followLinkInPlace}
                                   href={href}
                                   className="block truncate font-medium leading-snug transition-colors hover:text-primary"
                                   title={work.title}
@@ -657,7 +639,7 @@ export function WorkMaintenance({
                                   className="text-muted-foreground max-sm:hidden"
                                   onClick={() => void checkSources([work.id])}
                                   disabled={controlsDisabled || checking || deleting}
-                                  aria-label={`Check sources for ${work.primaryCode}`}
+                                  aria-label={t("unlinked.checkSourcesFor", { code: work.primaryCode })}
                                   title={t("unlinked.checkSources")}
                                 >
                                   <SearchCheck className={`h-4 w-4 ${rowChecking ? "animate-pulse" : ""}`} />
@@ -756,7 +738,9 @@ function UnlinkedWorkDeleteDialog({
             </div>
           ))}
           {pending.labels.length > 12 && (
-            <div className="py-1 text-muted-foreground">+{pending.labels.length - 12} more</div>
+            <div className="py-1 text-muted-foreground">
+              {t("unlinked.moreWorks", { count: pending.labels.length - 12 })}
+            </div>
           )}
         </div>
       </DialogBody>
@@ -775,23 +759,23 @@ function UnlinkedWorkDeleteDialog({
 
 function WorkTableSkeletonRows() {
   return (
-    <tbody className="divide-y" aria-hidden="true">
+    <tbody className="skeleton-reveal divide-y" aria-hidden="true">
       {Array.from({ length: 3 }, (_, index) => (
         <tr key={index}>
           <td className="py-2.5 pl-4 align-top max-sm:pl-1.5">
-            <div className="mx-auto h-5 w-5 animate-pulse rounded bg-muted sm:mx-0 sm:mt-3" />
+            <Skeleton className="mx-auto h-5 w-5 sm:mx-0 sm:mt-3" />
           </td>
           <td className="py-2.5 pl-2 sm:pl-3">
             <div className="flex gap-3">
-              <div className="h-12 w-12 shrink-0 animate-pulse rounded-md bg-muted" />
+              <Skeleton className="h-12 w-12 shrink-0 rounded-md" />
               <div className="min-w-0 flex-1 space-y-2 pt-1.5">
-                <div className="h-3 w-3/4 animate-pulse rounded bg-muted" />
-                <div className="h-2.5 w-1/3 animate-pulse rounded bg-muted" />
+                <Skeleton className="h-3 w-3/4" />
+                <Skeleton className="h-2.5 w-1/3" />
               </div>
             </div>
           </td>
           <td className="py-2.5 pr-3">
-            <div className="ml-auto mt-1.5 h-8 w-8 animate-pulse rounded-md bg-muted" />
+            <Skeleton className="ml-auto mt-1.5 h-8 w-8 rounded-md" />
           </td>
         </tr>
       ))}

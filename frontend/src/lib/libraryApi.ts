@@ -306,6 +306,8 @@ export type LibrarySource = {
   enabled: boolean;
   /** Absent from servers that predate this field; compatible remote types then keep their default capability. */
   metadataCapable?: boolean;
+  /** Whether the source's type describes works; absent means it does. */
+  catalog?: boolean;
 };
 
 export type MaintenanceWork = Work & {
@@ -362,7 +364,7 @@ export const libraryApi = {
     query = "",
     scope = "all",
     status = "all",
-    sort: LibrarySort = "recommend",
+    sort: LibrarySort = "recent",
     direction: SortDirection = "desc",
     seed = 1,
     recommendBadges = false,

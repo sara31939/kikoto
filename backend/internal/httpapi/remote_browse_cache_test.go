@@ -18,6 +18,7 @@ import (
 )
 
 func TestRemoteBrowseCacheBoundsExpiryCancellationAndIsolation(t *testing.T) {
+	t.Parallel()
 	cache := &remoteBrowsePageCache{}
 	calls := 0
 	load := func() (kikoeru.WorksPage, error) {
@@ -106,6 +107,7 @@ func TestRemoteBrowseCacheBoundsExpiryCancellationAndIsolation(t *testing.T) {
 }
 
 func TestRemoteFilteredPaginationReusesPagesButReadsCurrentPersonalTags(t *testing.T) {
+	t.Parallel()
 	requests := 0
 	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests++
@@ -173,7 +175,7 @@ func TestRemoteFilteredPaginationReusesPagesButReadsCurrentPersonalTags(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	load := s.remoteBrowsePageLoader(context.Background(), 1, source, remoteSourceWorksRequest{}, s.kikoeruClientForSource(context.Background(), source))
+	load := s.remoteBrowsePageLoader(context.Background(), 1, source, remoteSourceWorksRequest{}, s.remoteClientForSource(context.Background(), source))
 	if _, err := load(1); err == nil {
 		t.Fatal("disabled source returned a cached page")
 	}

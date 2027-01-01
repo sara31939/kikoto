@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"sync"
 
+	"github.com/yexca/kikoto/backend/internal/panicguard"
 	"github.com/yexca/kikoto/backend/internal/record"
 )
 
@@ -39,10 +40,12 @@ func (s *Server) queueRecordMediaDetails(assets []record.Asset) int {
 		details.queued = map[int64]bool{}
 	}
 	waiting := 0
+	seen := map[int64]bool{}
 	for _, asset := range assets {
-		if !asset.ProbePending || asset.Availability != "available" {
+		if !asset.ProbePending || asset.Availability != "available" || seen[asset.ID] {
 			continue
 		}
+		seen[asset.ID] = true
 		if !details.queued[asset.ID] {
 			if len(details.queue) >= recordMediaDetailsQueueSize {
 				continue
@@ -78,7 +81,7 @@ func (s *Server) runRecordMediaDetails(lifetime context.Context) {
 		details.queue = details.queue[len(batch):]
 		details.mu.Unlock()
 
-		_, err := s.recordStore.ProbeAssets(lifetime, batch, record.ProbeOptions{})
+		err := s.probeRecordMediaDetails(lifetime, batch)
 		details.mu.Lock()
 		for _, id := range batch {
 			delete(details.queued, id)
@@ -93,4 +96,12 @@ func (s *Server) runRecordMediaDetails(lifetime context.Context) {
 			slog.Warn("read record media details", "files", len(batch), "error", err)
 		}
 	}
+}
+
+// probeRecordMediaDetails reads one batch. A panic fails only the batch, so the
+// queue goes on.
+func (s *Server) probeRecordMediaDetails(ctx context.Context, batch []int64) (err error) {
+	defer panicguard.Recover("record media details", &err)
+	_, err = s.recordStore.ProbeAssets(ctx, batch, record.ProbeOptions{})
+	return err
 }

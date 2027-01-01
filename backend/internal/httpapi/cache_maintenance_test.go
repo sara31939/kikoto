@@ -15,6 +15,7 @@ import (
 )
 
 func TestCacheMaintenanceScansAndExecutesRecoverableCleanup(t *testing.T) {
+	t.Parallel()
 	cacheRoot := t.TempDir()
 	db := openMigratedTestDB(t)
 	server := NewServer(db, config.Config{CacheRoot: cacheRoot})
@@ -65,10 +66,7 @@ func TestCacheMaintenanceScansAndExecutesRecoverableCleanup(t *testing.T) {
 	if queued.Status != "queued" || queued.Queued != 2 {
 		t.Fatalf("cleanup result = %+v, want one file and one empty directory", queued)
 	}
-	job := loadCacheMaintenanceJob(t, server, queued.JobID)
-	if _, err := db.Exec("UPDATE workflow_job SET status = 'running' WHERE id = ?", job.ID); err != nil {
-		t.Fatal(err)
-	}
+	job := claimTestJob(t, server, queued.JobID)
 	if err := server.executeCacheOrphanCleanupJob(context.Background(), job); err != nil {
 		t.Fatal(err)
 	}
@@ -97,6 +95,7 @@ func TestCacheMaintenanceScansAndExecutesRecoverableCleanup(t *testing.T) {
 }
 
 func TestCacheCleanupRechecksDatabaseReferenceBeforeDelete(t *testing.T) {
+	t.Parallel()
 	cacheRoot := t.TempDir()
 	db := openMigratedTestDB(t)
 	server := NewServer(db, config.Config{CacheRoot: cacheRoot})
@@ -129,6 +128,7 @@ func TestCacheCleanupRechecksDatabaseReferenceBeforeDelete(t *testing.T) {
 }
 
 func TestCacheMaintenanceQueuesOnlySelectedOrphanGroup(t *testing.T) {
+	t.Parallel()
 	cacheRoot := t.TempDir()
 	db := openMigratedTestDB(t)
 	server := NewServer(db, config.Config{CacheRoot: cacheRoot})
@@ -155,6 +155,7 @@ func TestCacheMaintenanceQueuesOnlySelectedOrphanGroup(t *testing.T) {
 }
 
 func TestCacheMaintenanceQueuesOnlySelectedWorkCache(t *testing.T) {
+	t.Parallel()
 	cacheRoot := t.TempDir()
 	db := openMigratedTestDB(t)
 	server := NewServer(db, config.Config{CacheRoot: cacheRoot})
@@ -189,6 +190,7 @@ func TestCacheMaintenanceQueuesOnlySelectedWorkCache(t *testing.T) {
 }
 
 func TestCacheLimitProtectsActiveRemoteFetchInputs(t *testing.T) {
+	t.Parallel()
 	cacheRoot := t.TempDir()
 	db := openMigratedTestDB(t)
 	server := NewServer(db, config.Config{CacheRoot: cacheRoot})
@@ -247,6 +249,7 @@ func TestCacheLimitProtectsActiveRemoteFetchInputs(t *testing.T) {
 }
 
 func TestCacheMaintenanceRejectsInvalidCleanupRequest(t *testing.T) {
+	t.Parallel()
 	db := openMigratedTestDB(t)
 	server := NewServer(db, config.Config{CacheRoot: t.TempDir()})
 	for _, body := range []string{`{"mode":"unknown"}`, `{invalid`} {
@@ -261,6 +264,7 @@ func TestCacheMaintenanceRejectsInvalidCleanupRequest(t *testing.T) {
 }
 
 func TestCacheMaintenanceRequiresDownloadsManage(t *testing.T) {
+	t.Parallel()
 	server := NewServer(nil, config.Config{})
 	for _, request := range []*http.Request{
 		httptest.NewRequest(http.MethodGet, "/api/cache/overview", nil),
@@ -269,11 +273,12 @@ func TestCacheMaintenanceRequiresDownloadsManage(t *testing.T) {
 	} {
 		request = request.WithContext(context.WithValue(request.Context(), currentUserKey, currentUser{ID: 1, Permissions: []string{"library:read"}}))
 		response := httptest.NewRecorder()
-		if request.Method == http.MethodGet {
+		switch request.Method {
+		case http.MethodGet:
 			server.getCacheOverview(response, request)
-		} else if request.Method == http.MethodDelete {
+		case http.MethodDelete:
 			server.clearTranscodeCache(response, request)
-		} else {
+		default:
 			server.cleanupOrphanCache(response, request)
 		}
 		if response.Code != http.StatusForbidden {
@@ -283,6 +288,7 @@ func TestCacheMaintenanceRequiresDownloadsManage(t *testing.T) {
 }
 
 func TestCacheMaintenanceReportsAndClearsTranscodes(t *testing.T) {
+	t.Parallel()
 	cacheRoot := t.TempDir()
 	db := openMigratedTestDB(t)
 	server := NewServer(db, config.Config{CacheRoot: cacheRoot})

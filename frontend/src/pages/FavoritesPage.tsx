@@ -1,20 +1,21 @@
 import { BookmarkCheck, Heart, Pencil } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-
 import { useAuth } from "@/auth/AuthProvider";
 import { DemoContentNotice } from "@/components/DemoReadOnlyNotice";
 import { BrowseLoadingIndicator } from "@/components/collection/BrowseLoadingIndicator";
 import { useCollectionResultsScroll } from "@/components/collection/useCollectionResultsScroll";
+import { FailureNotice } from "@/components/failure/FailureNotice";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { toastFromError, useToast } from "@/components/ui/toast";
 import {
-  WorkCollectionDisplayPicker,
+  type WorkCollectionDisplayOptionsProps,
   useWorkCollectionLayout,
 } from "@/components/work-collection/WorkCollectionLayout";
 import { WorkCollectionLoadingState } from "@/components/work-collection/WorkCollectionLoadingState";
 import { WorkCollectionPagination } from "@/components/work-collection/WorkCollectionPagination";
+import { WorkCollectionViewMenu } from "@/components/work-collection/WorkCollectionViewMenu";
 import { numberFormat } from "@/i18n/format";
 import { useLocale } from "@/i18n/LocaleProvider";
 import { favoriteListIcon } from "@/components/favorite-list/favoriteListIcons";
@@ -26,10 +27,9 @@ import { FavoriteShelfHeader } from "@/features/favorites/FavoriteShelfHeader";
 import {
   FavoriteShelfListToggle,
   FavoriteShelfSidebar,
-  FavoriteShelfStrip,
   type FavoriteShelfNavigation,
 } from "@/features/favorites/FavoriteShelfNavigator";
-import { EmptyFavorites, FavoriteLoadError } from "@/features/favorites/FavoriteStates";
+import { EmptyFavorites } from "@/features/favorites/FavoriteStates";
 import { FavoriteWorkGrid } from "@/features/favorites/FavoriteWorkGrid";
 import { SmartListPanel } from "@/features/favorites/SmartListPanel";
 import {
@@ -40,7 +40,6 @@ import {
 import {
   FavoriteFilterMenu,
   FavoriteSearchInput,
-  FavoriteSelectionToggle,
   FavoriteSortControls,
 } from "@/features/favorites/FavoriteWorksControls";
 import { favoriteShelfKind, favoriteStatusFilterOptions } from "@/features/favorites/favoriteShelfModel";
@@ -54,7 +53,6 @@ import {
   favoritePageSizeOptions,
   favoritesBrowseSearch,
   favoritesBrowseStateFromSearch,
-  favoritesBrowseStateFromValue,
   favoritesLocation,
   personalTagSearch,
   readFavoritesBrowseState,
@@ -71,19 +69,13 @@ import { api, type FavoriteSort, type ListeningStatus, type SortDirection, type 
 import { NAVIGATION_EVENT, historyStateWithReturn } from "@/lib/browserHistory";
 import { currentClientStorageScope } from "@/lib/clientStorageScope";
 import { defaultLibraryBrowseState, libraryLocation } from "@/lib/libraryBrowseState";
+import { readFavoritesEntryState } from "@/features/favorites/favoritesEntryState";
 
 function createFavoriteRandomSeed() {
   return (window.crypto.getRandomValues(new Uint32Array(1))[0] % 2147483646) + 1;
 }
 
 type AvailabilityFilter = FavoriteAvailability;
-
-type FavoritesEntryState = {
-  favoritesBrowseScope?: unknown;
-  favoritesBrowseState?: FavoritesBrowseState;
-  favoritesSelection?: { active: boolean; workIDs: number[] };
-  favoritesAnchor?: { workID: number; viewportOffset: number };
-};
 
 export function FavoritesPage({ active = true }: { active?: boolean }) {
   const { t } = useTranslation();
@@ -92,12 +84,6 @@ export function FavoritesPage({ active = true }: { active?: boolean }) {
   const auth = useAuth();
   const principalID = auth.user?.id ?? null;
   const favoritesStorageScope = currentClientStorageScope(principalID);
-  // Load failures report through a stable callback, so a language change does
-  // not refetch every favorites panel.
-  const notifyUnavailable = useStableCallback((error: unknown, setLoadError?: (message: string) => void) => {
-    setLoadError?.(t("errors.unavailable"));
-    toast.notify(toastFromError(error, t("errors.unavailable")));
-  });
   const initialEntryState = useRef(readFavoritesEntryState(favoritesStorageScope)).current;
   const initialBrowseState = useRef(
     favoritesBrowseStateFromSearch(
@@ -109,9 +95,11 @@ export function FavoritesPage({ active = true }: { active?: boolean }) {
   const {
     setFavoriteLists,
     isLoading: areFavoriteListsLoading,
+    loadError: listsLoadError,
+    reload: reloadLists,
     markedList,
     userLists,
-  } = useFavoriteLists({ active, user: auth.user, notifyUnavailable });
+  } = useFavoriteLists({ active, user: auth.user });
   const [query, setQuery] = useState(initialBrowseState.query);
   const [statusFilter, setStatusFilter] = useState<FavoriteStatusFilter>(initialBrowseState.status);
   const [availabilityFilter, setAvailabilityFilter] = useState<AvailabilityFilter>(initialBrowseState.availability);
@@ -184,7 +172,6 @@ export function FavoritesPage({ active = true }: { active?: boolean }) {
     browse: browseState,
     newOnly,
     hasPendingRestoration,
-    notifyUnavailable,
   });
   const {
     works,
@@ -281,8 +268,13 @@ export function FavoritesPage({ active = true }: { active?: boolean }) {
   useEffect(() => {
     if (!active || isLoading) return;
     if (worksAreCurrent) completeResultsScroll();
-    else if (worksLoadError) cancelResultsScroll();
+    else if (worksLoadError !== null) cancelResultsScroll();
   }, [active, cancelResultsScroll, completeResultsScroll, isLoading, worksAreCurrent, worksLoadError]);
+
+  const reloadFailed = () => {
+    if (worksLoadError !== null) reloadWorks();
+    if (listsLoadError !== null) reloadLists();
+  };
 
   const changePage = (value: number) => {
     resultsScroll.queue();
@@ -316,7 +308,7 @@ export function FavoritesPage({ active = true }: { active?: boolean }) {
       returnTo,
     );
     window.history.pushState(
-      historyStateWithReturn(returnTo, "Back to favorites", { workPreview: work }),
+      historyStateWithReturn(returnTo, t("returnTo.favorites"), { workPreview: work }),
       "",
       `/${work.primaryCode}`,
     );
@@ -324,13 +316,13 @@ export function FavoritesPage({ active = true }: { active?: boolean }) {
   };
 
   const updateWorkStatus = async (workID: number, status: ListeningStatus) => {
-    const result = await api.updateWorkUserState(workID, { listeningStatus: status });
-    setWorks((items) =>
-      items.map((item) =>
-        item.id === workID ? { ...item, listeningStatus: result.listeningStatus, favorite: result.favorite } : item,
-      ),
-    );
-    reloadWorks();
+    try {
+      const { listeningStatus, favorite } = await api.updateWorkUserState(workID, { listeningStatus: status });
+      setWorks((items) => items.map((item) => (item.id === workID ? { ...item, listeningStatus, favorite } : item)));
+      reloadWorks();
+    } catch (error) {
+      toast.notify(toastFromError(error, t("failure.markSave")));
+    }
   };
 
   const updateWorkRating = async (workID: number, rating: number | null) => {
@@ -340,7 +332,7 @@ export function FavoritesPage({ active = true }: { active?: boolean }) {
         items.map((item) => (item.id === workID ? { ...item, userRating: result.userRating } : item)),
       );
     } catch (error) {
-      toast.notify(toastFromError(error, t("errors.unavailable")));
+      toast.notify(toastFromError(error, t("failure.ratingSave")));
     }
   };
 
@@ -483,7 +475,7 @@ export function FavoritesPage({ active = true }: { active?: boolean }) {
       setSelectionMode(false);
       toast.success(t("favorites.membershipUpdated", { count: targetWorks.length }));
     } catch (error) {
-      toast.notify(toastFromError(error, t("errors.unavailable")));
+      toast.notify(toastFromError(error, t("favorites.membershipSaveFailed")));
     } finally {
       setIsBulkUpdating(false);
     }
@@ -524,6 +516,7 @@ export function FavoritesPage({ active = true }: { active?: boolean }) {
     newCounts,
     worksCountsKnown: hasWorksSnapshot,
     listsLoading: areFavoriteListsLoading,
+    listsFailed: listsLoadError !== null,
     onWorksShelf: openWorksShelf,
     onEditLists: () => listEditing.openManager(),
     onAddList: () => listEditing.openManager("new"),
@@ -580,7 +573,7 @@ export function FavoritesPage({ active = true }: { active?: boolean }) {
       status={statusFilter}
       statusOptions={statusOptions}
       availability={availabilityFilter}
-      compact={mobileNavigationLayout}
+      phone={mobileNavigationLayout}
       onStatusChange={changeStatusFilter}
       onAvailabilityChange={changeAvailabilityFilter}
       onClear={clearWorkFilters}
@@ -591,25 +584,31 @@ export function FavoritesPage({ active = true }: { active?: boolean }) {
       value={sort}
       direction={sortDirection}
       disabled={isLoading}
+      phone={mobileNavigationLayout}
       onChange={changeFavoriteSort}
       onDirectionChange={changeFavoriteSortDirection}
       onReshuffle={reshuffleFavorites}
     />
   );
-  const displayPicker = (
-    <WorkCollectionDisplayPicker
-      mobileColumns={mobileColumns}
-      desktopColumns={desktopColumns}
-      onMobileColumnsChange={setMobileColumns}
-      onDesktopColumnsChange={setDesktopColumns}
-      showColumns={viewMode === "grid"}
-      view={{ mode: viewMode, onChange: setViewMode }}
-      pageSize={pageSize}
-      pageSizeOptions={favoritePageSizeOptions}
-      onPageSizeChange={(value) => changePageSize(value as FavoritePageSize)}
+  const displayOptions: WorkCollectionDisplayOptionsProps = {
+    mobileColumns,
+    desktopColumns,
+    onMobileColumnsChange: setMobileColumns,
+    onDesktopColumnsChange: setDesktopColumns,
+    showColumns: viewMode === "grid",
+    view: { mode: viewMode, onChange: setViewMode },
+    pageSize,
+    pageSizeOptions: favoritePageSizeOptions,
+    onPageSizeChange: (value) => changePageSize(value as FavoritePageSize),
+  };
+  const viewMenu = (
+    <WorkCollectionViewMenu
+      phone={mobileNavigationLayout}
+      size="sm"
+      display={displayOptions}
+      selection={{ active: selectionMode, onToggle: toggleSelectionMode }}
     />
   );
-  const selectionToggle = <FavoriteSelectionToggle active={selectionMode} onToggle={toggleSelectionMode} />;
 
   return (
     <section className="relative">
@@ -624,28 +623,19 @@ export function FavoritesPage({ active = true }: { active?: boolean }) {
         )}
 
         <div ref={resultsScroll.anchorRef} className="@container min-w-0 flex-1 scroll-mt-24 space-y-5">
+          {/* The phone header names the open shelf, so a phone draws no header line. */}
+          {mobileNavigationLayout && <h2 className="sr-only">{shelfTitle}</h2>}
           {mobileNavigationLayout ? (
-            <div className="space-y-3">
-              <div data-toast-avoid>
-                <FavoriteShelfStrip navigation={navigation} />
-              </div>
-              {/* The shelf row above names the open shelf, so a phone draws no header line. */}
-              <h2 className="sr-only">{shelfTitle}</h2>
-              <FavoriteMobileControls
-                query={query}
-                placeholder={searchPlaceholder}
-                onQueryChange={changeFavoriteQuery}
-                sort={sortControls}
-                actions={
-                  <>
-                    {filterMenu}
-                    {displayPicker}
-                    {selectionToggle}
-                  </>
-                }
-                status={{ options: statusOptions, value: statusFilter, onChange: changeStatusFilter }}
-              />
-            </div>
+            <FavoriteMobileControls
+              navigation={navigation}
+              worksTotal={hasWorksSnapshot ? totalWorks : null}
+              query={query}
+              onQueryChange={changeFavoriteQuery}
+              sort={sortControls}
+              filter={filterMenu}
+              viewMenu={viewMenu}
+              joinsHeader={!auth.demoMode}
+            />
           ) : (
             // A wide shelf puts its one-line header and every control in one row, so works start right below.
             <div className="flex flex-col gap-3 @min-[60rem]:flex-row @min-[60rem]:items-center @min-[60rem]:gap-6">
@@ -664,10 +654,9 @@ export function FavoritesPage({ active = true }: { active?: boolean }) {
                   className="min-w-0 flex-1 @min-[60rem]:w-64 @min-[60rem]:flex-none @min-[80rem]:w-80"
                 />
                 <div className="flex shrink-0 items-center gap-1.5">
-                  {filterMenu}
                   {sortControls}
-                  {displayPicker}
-                  {selectionToggle}
+                  {filterMenu}
+                  {viewMenu}
                 </div>
               </div>
             </div>
@@ -706,12 +695,18 @@ export function FavoritesPage({ active = true }: { active?: boolean }) {
             />
           )}
 
-          {hasWorksSnapshot && worksLoadError && (
-            <FavoriteLoadError message={worksLoadError} compact onRetry={reloadWorks} />
+          {/* Lists and works usually fail for one reason, so one notice loads both again. */}
+          {hasWorksSnapshot && (worksLoadError !== null || listsLoadError !== null) && (
+            <FailureNotice
+              size="line"
+              title={worksLoadError === null ? t("workCard.favoriteListsLoadFailed") : t("failure.favorites")}
+              error={worksLoadError ?? listsLoadError}
+              onRetry={reloadFailed}
+            />
           )}
           {!hasWorksSnapshot ? (
-            worksLoadError ? (
-              <FavoriteLoadError message={worksLoadError} onRetry={reloadWorks} />
+            worksLoadError !== null ? (
+              <FailureNotice title={t("failure.favorites")} error={worksLoadError} onRetry={reloadFailed} />
             ) : viewMode === "list" ? (
               <FavoriteWorkListSkeleton label={t("favorites.loadingWorks")} />
             ) : (
@@ -783,28 +778,4 @@ export function FavoritesPage({ active = true }: { active?: boolean }) {
       <BrowseLoadingIndicator refreshing={isLoading && hasWorksSnapshot} label={t("favorites.refreshing")} />
     </section>
   );
-}
-
-function readFavoritesEntryState(storageScope: string): FavoritesEntryState {
-  const value = window.history.state;
-  if (!value || typeof value !== "object") return {};
-  const state = value as FavoritesEntryState;
-  if (state.favoritesBrowseScope !== storageScope) return {};
-  const browseState = favoritesBrowseStateFromValue(state.favoritesBrowseState, defaultFavoritesBrowseState);
-  const selection = state.favoritesSelection;
-  const anchor = state.favoritesAnchor;
-  return {
-    favoritesBrowseState: state.favoritesBrowseState ? browseState : undefined,
-    favoritesSelection:
-      selection && Array.isArray(selection.workIDs)
-        ? {
-            active: Boolean(selection.active),
-            workIDs: selection.workIDs.filter((id) => Number.isInteger(id) && id > 0),
-          }
-        : undefined,
-    favoritesAnchor:
-      anchor && Number.isInteger(anchor.workID) && anchor.workID > 0 && Number.isFinite(anchor.viewportOffset)
-        ? { workID: anchor.workID, viewportOffset: anchor.viewportOffset }
-        : undefined,
-  };
 }

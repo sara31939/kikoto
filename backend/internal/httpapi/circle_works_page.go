@@ -8,7 +8,9 @@ import (
 	"strings"
 
 	"github.com/yexca/kikoto/backend/internal/contentpolicy"
+	"github.com/yexca/kikoto/backend/internal/dltree"
 	"github.com/yexca/kikoto/backend/internal/personal"
+	"github.com/yexca/kikoto/backend/internal/searchtext"
 	"github.com/yexca/kikoto/backend/internal/sqlutil"
 )
 
@@ -28,13 +30,17 @@ func (s *Server) circleCatalogLogicalPage(ctx context.Context, partyID int64, wo
 	if s.cfg.IsDemo() {
 		demoCatalogWhere = " AND " + contentpolicy.DemoEligibleWorkSQL("catalog_work")
 	}
+	searchText := `''`
+	if worksQuery.Query != "" {
+		searchText = searchtext.SQLFoldFunction + `(COALESCE(catalog.primary_code, '') || ' ' || COALESCE(catalog.title, '') || ' ' ||
+				COALESCE(catalog.release_date, '') || ' ' || COALESCE(catalog.catalog_status, '') || ' ' ||
+				COALESCE(catalog_work.title, '') || ' ' || COALESCE(canonical_work.title, ''))`
+	}
 	query := `WITH projected_codes AS (
 		SELECT DISTINCT
 			UPPER(COALESCE(catalog_logical.canonical_code, catalog.primary_code)) AS logical_code,
 			COALESCE(catalog.release_date, '') AS release_date,
-			LOWER(COALESCE(catalog.primary_code, '') || ' ' || COALESCE(catalog.title, '') || ' ' ||
-				COALESCE(catalog.release_date, '') || ' ' || COALESCE(catalog.catalog_status, '') || ' ' ||
-				COALESCE(catalog_work.title, '') || ' ' || COALESCE(canonical_work.title, '')) AS search_text,
+			` + searchText + ` AS search_text,
 			COALESCE(canonical_work.title, catalog_work.title, catalog.title, '') AS sort_title,
 			COALESCE(canonical_work.rating_average, catalog_work.rating_average) AS rating,
 			COALESCE(canonical_work.sales_count, catalog_work.sales_count) AS sales
@@ -111,7 +117,7 @@ func (s *Server) circleCatalogLogicalPage(ctx context.Context, partyID int64, wo
 	where := []string{}
 	if worksQuery.Query != "" {
 		where = append(where, "candidates.search_text LIKE ? ESCAPE '\\'")
-		needle := strings.NewReplacer("\\", "\\\\", "%", "\\%", "_", "\\_").Replace(strings.ToLower(worksQuery.Query))
+		needle := strings.NewReplacer("\\", "\\\\", "%", "\\%", "_", "\\_").Replace(searchtext.Fold(worksQuery.Query))
 		args = append(args, "%"+needle+"%")
 	}
 	if worksQuery.Series != "" {
@@ -136,6 +142,9 @@ func (s *Server) circleCatalogLogicalPage(ctx context.Context, partyID int64, wo
 		where = append(where, "COALESCE(availability.local_available, 0) = 1")
 	case "remote":
 		where = append(where, "COALESCE(availability.remote_available, 0) = 1")
+	case circleWorksListed:
+		where = append(where, "COALESCE(availability.local_available, 0) = 0 AND COALESCE(availability.remote_available, 0) = 0",
+			dltree.ListedCondition("candidates.logical_code"))
 	}
 	if len(where) > 0 {
 		query += " WHERE " + strings.Join(where, " AND ")
@@ -367,7 +376,7 @@ func (s *Server) buildCircleCatalogWork(ctx context.Context, row circleCatalogWo
 		}
 	}
 	item.CoverURL = s.coverURL(item.PrimaryCode)
-	item.DLsiteURL = firstNonEmpty(s.dlsiteURL(item.PrimaryCode), item.DLsiteURL)
+	item.DLsiteURL = firstNonBlankTrimmed(s.dlsiteURL(item.PrimaryCode), item.DLsiteURL)
 	item.Circle, item.CircleExternalID = metadata.Circle, metadata.CircleExternalID
 	if err := s.populateCircleCatalogWorkRelations(ctx, &item, userID, partyID); err != nil {
 		return item, false, err
@@ -569,7 +578,9 @@ func circleCatalogSourceFlags(tags []circleSourceStat) (bool, bool) {
 		if tag.Key == "local" {
 			local = true
 		}
-		if tag.Key == "remote" || strings.HasPrefix(tag.Key, "source:") {
+		// A source tag can carry a not_found or failed answer, which is no
+		// remote copy of the work.
+		if tag.Key == "remote" || strings.HasPrefix(tag.Key, "source:") && (tag.Status == "available" || tag.Count > 0) {
 			remote = true
 		}
 	}

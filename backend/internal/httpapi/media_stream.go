@@ -22,7 +22,7 @@ func (s *Server) streamMedia(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, http.StatusBadRequest, "invalid_request", "invalid media location id", false)
 		return
 	}
-	target, cached, err := s.loadMediaStreamTarget(r.Context(), id)
+	target, err := s.loadMediaStreamTarget(r.Context(), id)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			writeAPIError(w, http.StatusNotFound, "not_found", "media location not found", false)
@@ -33,7 +33,7 @@ func (s *Server) streamMedia(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if target.LocationType == "remote_stream" {
-		remoteURL := firstNonEmpty(target.StreamURL, target.DownloadURL)
+		remoteURL := firstNonBlankTrimmed(target.StreamURL, target.DownloadURL)
 		if (target.Availability != "available" && target.Availability != "remote") ||
 			target.FileSourceID <= 0 || strings.TrimSpace(remoteURL) == "" {
 			writeAPIError(w, http.StatusNotFound, "not_found", "remote media location is not available", false)
@@ -68,7 +68,7 @@ func (s *Server) streamMedia(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, http.StatusBadRequest, "invalid_request", "invalid media path", false)
 		return
 	}
-	if !s.cfg.IsDemo() && target.LocationType == "cache" && !cached {
+	if !s.cfg.IsDemo() && target.LocationType == "cache" && target.CheckDue {
 		if _, statErr := os.Stat(path); statErr == nil {
 			s.execBestEffort(r.Context(), "touch cache location check time", `UPDATE media_file_location SET last_checked_at = CURRENT_TIMESTAMP WHERE id = ? AND (last_checked_at IS NULL OR last_checked_at < datetime('now', '-10 minutes'))`, id)
 		}
@@ -112,12 +112,11 @@ func serveRevalidatedFile(w http.ResponseWriter, r *http.Request, filePath strin
 		http.NotFound(w, r)
 		return
 	}
-	contentType := http.DetectContentType(prefix[:n])
+	contentType := sniffMediaContentType(prefix[:n])
 	setUntrustedFileHeaders(w)
-	switch contentType {
-	case "image/jpeg", "image/png", "image/gif", "image/webp", "image/bmp", "image/x-icon":
+	if isInlineRasterType(contentType) {
 		w.Header().Set("Content-Type", contentType)
-	default:
+	} else {
 		setAttachmentHeaders(w, identity)
 	}
 	setAssetRevisionHeaders(w, info, identity)
@@ -139,7 +138,17 @@ func setAttachmentHeaders(w http.ResponseWriter, identity string) {
 }
 
 func setAssetRevisionHeaders(w http.ResponseWriter, info os.FileInfo, identity string) {
-	revision := sha256.Sum256([]byte(fmt.Sprintf("%s\x00%d\x00%d", filepath.ToSlash(identity), info.Size(), info.ModTime().UnixNano())))
+	setRevisionHeaders(w, info, identity, "")
+}
+
+// setRevisionHeaders sets a strong ETag of a file's identity, size, and
+// modification time, and of stamp when it is not empty.
+func setRevisionHeaders(w http.ResponseWriter, info os.FileInfo, identity string, stamp string) {
+	key := fmt.Sprintf("%s\x00%d\x00%d", filepath.ToSlash(identity), info.Size(), info.ModTime().UnixNano())
+	if stamp != "" {
+		key += "\x00" + stamp
+	}
+	revision := sha256.Sum256([]byte(key))
 	w.Header().Set("Cache-Control", "private, no-cache")
 	w.Header().Set("ETag", fmt.Sprintf("\"%x\"", revision[:16]))
 }
@@ -159,7 +168,7 @@ func (s *Server) serveMediaText(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, http.StatusNotFound, "not_found", "media file was not found", false)
 		return
 	}
-	target, _, err := s.loadMediaStreamTarget(r.Context(), id)
+	target, err := s.loadMediaStreamTarget(r.Context(), id)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			writeAPIError(w, http.StatusNotFound, "not_found", "media file was not found", false)
@@ -223,7 +232,7 @@ func (s *Server) readMediaLocationText(r *http.Request, target mediaStreamTarget
 		raw, err := os.ReadFile(path)
 		return raw, "", err
 	case "remote_stream":
-		remoteURL := firstNonEmpty(target.StreamURL, target.DownloadURL)
+		remoteURL := firstNonBlankTrimmed(target.StreamURL, target.DownloadURL)
 		if (target.Availability != "available" && target.Availability != "remote") ||
 			target.FileSourceID <= 0 || strings.TrimSpace(remoteURL) == "" {
 			return nil, "", notFound
@@ -255,9 +264,29 @@ func (s *Server) downloadMedia(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	serveDownloadFile(w, r, path, relPath)
+}
+
+// serveDownloadFile sends a stored file as an attachment with a strong ETag
+// of its identity, size, modification time, and fileRevisionStamp, so a
+// client resuming with If-Range gets the whole file again once the file
+// changed, even to one of the same length and modification time.
+func serveDownloadFile(w http.ResponseWriter, r *http.Request, filePath string, identity string) {
+	file, err := os.Open(filePath)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	defer func() { _ = file.Close() }()
+	info, err := file.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		http.NotFound(w, r)
+		return
+	}
 	setUntrustedFileHeaders(w)
-	setAttachmentHeaders(w, relPath)
-	http.ServeFile(w, r, path)
+	setAttachmentHeaders(w, identity)
+	setRevisionHeaders(w, info, identity, fileRevisionStamp(file, info))
+	http.ServeContent(w, r, info.Name(), info.ModTime(), file)
 }
 
 // storedMediaPath resolves a location whose bytes this server holds: a local

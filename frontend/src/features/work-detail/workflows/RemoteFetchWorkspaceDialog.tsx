@@ -12,6 +12,7 @@ import {
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 
+import { FailureNotice } from "@/components/failure/FailureNotice";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -42,7 +43,7 @@ import type { RemoteFetchWorkspace } from "@/features/work-detail/workflows/useR
 import { type RemoteFetchFileDecision, type RemoteFetchPreparation, type RemoteWorkSavePlan } from "@/lib/api";
 import { naturalNameCompare } from "@/lib/naturalNameOrder";
 import { cn } from "@/lib/tailwindClassNames";
-import { hasRemoteFetchConflicts } from "@/lib/remoteFetchPlan";
+import { fetchRootConflictText, hasRemoteFetchConflicts } from "@/lib/remoteFetchPlan";
 
 type RemoteFetchDecisions = Record<string, RemoteFetchFileDecision>;
 type FetchPane = "local" | "remote" | "result";
@@ -615,8 +616,8 @@ function RemoteFetchPlanSummary({
         <p className="text-xs text-muted-foreground">{t("remoteFetch.refreshComparison")}</p>
       )}
       {preparation && (metadataStatus !== "complete" || warning) && (
-        <div className="mt-4 flex gap-2 rounded-md border border-info-border bg-info-surface px-2.5 py-2 text-xs text-info-foreground">
-          <Info className="mt-px h-3.5 w-3.5 shrink-0" />
+        <div className="mt-4 flex gap-2 rounded-md border bg-muted/50 px-2.5 py-2 text-xs text-foreground">
+          <Info className="mt-px h-3.5 w-3.5 shrink-0 text-muted-foreground" />
           <div className="min-w-0">
             <div className="font-medium">{t(`remoteFetch.metadataState.${metadataStatus}`)}</div>
             {warning && <div className="mt-0.5 opacity-80">{warning}</div>}
@@ -886,15 +887,7 @@ function RemoteFetchResultPane({
         )}
         <RemoteFetchRootConflictAlert plan={plan} className="hidden lg:flex" />
         <RemoteFetchArchiveRoots plan={plan} />
-        {message && (
-          <div
-            role="alert"
-            className="flex gap-2 rounded-md border border-error-border bg-error-surface px-2.5 py-2 text-xs text-error-foreground"
-          >
-            <AlertTriangle className="mt-px h-3.5 w-3.5 shrink-0" />
-            <div className="min-w-0 break-words">{message}</div>
-          </div>
-        )}
+        {message && <FailureNotice size="line" title={message} kind="failed" />}
       </div>
       <div className="app-scroll min-h-0 flex-1 overflow-auto overscroll-contain px-2 py-2">
         {plan ? (
@@ -986,7 +979,7 @@ function RemoteFetchRootConflictAlert({ plan, className }: { plan?: RemoteWorkSa
       <div className="min-w-0">
         <div className="font-medium">{t("remoteFetch.fetchFolderReview")}</div>
         {plan.fetchRoot.rootPath && <div className="mt-0.5 break-all font-mono">{plan.fetchRoot.rootPath}</div>}
-        <div className="mt-1 text-warning-foreground/80">{plan.fetchRoot.message}</div>
+        <div className="mt-1 text-warning-foreground/80">{fetchRootConflictText(plan.fetchRoot)}</div>
       </div>
     </div>
   );

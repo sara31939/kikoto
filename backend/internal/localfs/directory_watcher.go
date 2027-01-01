@@ -11,6 +11,8 @@ import (
 	"sync"
 
 	"github.com/fsnotify/fsnotify"
+
+	"github.com/yexca/kikoto/backend/internal/panicguard"
 )
 
 const (
@@ -110,11 +112,15 @@ func (w *DirectoryWatcher) Close() error {
 	return closeErr
 }
 
+// run serves the watcher until it closes. A panic may leave the watched folders
+// wrong, so it ends the watcher: its owner sees the channels close and builds a
+// new one.
 func (w *DirectoryWatcher) run() {
 	defer close(w.done)
 	defer close(w.changes)
 	defer close(w.invalidated)
 	defer close(w.errors)
+	defer panicguard.Recover("directory watcher", nil)
 	for {
 		select {
 		case event, ok := <-w.watcher.Events:
@@ -323,7 +329,7 @@ func fetchRootMarkerExists(root string) bool {
 	if err != nil {
 		return false
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 	data, err := io.ReadAll(io.LimitReader(file, fetchRootMarkerMaxBytes+1))
 	if err != nil || len(data) > fetchRootMarkerMaxBytes {
 		return false

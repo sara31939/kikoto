@@ -1,9 +1,9 @@
 // Work previews, routes, and link helpers owned by work detail and shared with the Library list.
 
-import { ApiError, type ListeningStatus, type RemoteWork, type SourcePresenceItem, type Work } from "@/lib/api";
+import { type ListeningStatus, type RemoteWork, type SourcePresenceItem, type Work } from "@/lib/api";
 import { DLSITE_ENDPOINTS } from "@/lib/official-links";
 import type { DetailSourceIntent } from "@/features/work-detail/source/sourceContextModel";
-import { openWorkDetail } from "@/app/workDetailNavigation";
+import { openWorkDetail } from "@/lib/workDetailNavigation";
 import i18n from "@/i18n";
 
 export type WorkPreview = Pick<
@@ -56,13 +56,6 @@ export function openWorkCodeRoute(code: string, sourceIntent?: DetailSourceInten
       returnLabel: i18n.t("common.back"),
     },
   );
-}
-
-export function directoryLoadErrorMessage(error: unknown) {
-  if (error instanceof ApiError && error.code === "database_busy") {
-    return "The database is busy. The work details remain available; retry the directory shortly.";
-  }
-  return error instanceof Error && error.message ? error.message : i18n.t("libraryDetail.remoteDirectoryFailed");
 }
 
 export function safeExternalHTTPURL(value: string | null | undefined) {

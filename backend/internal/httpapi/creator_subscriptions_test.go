@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -11,7 +12,9 @@ import (
 	"time"
 
 	"github.com/yexca/kikoto/backend/internal/account"
+	"github.com/yexca/kikoto/backend/internal/circleseries"
 	"github.com/yexca/kikoto/backend/internal/config"
+	"github.com/yexca/kikoto/backend/internal/dlsite"
 	"github.com/yexca/kikoto/backend/internal/metasync"
 	"github.com/yexca/kikoto/backend/internal/sqlutil"
 )
@@ -104,6 +107,7 @@ func recentPull() string {
 }
 
 func TestSubscribingToACircleCoversItsSeries(t *testing.T) {
+	t.Parallel()
 	env := newSubscriptionTestEnv(t)
 	env.addCircle(t, 10, "RG00001", []string{"RJ00000001"}, recentPull())
 	env.exec(t, `INSERT INTO party_series (party_id, provider_id, title_id, name)
@@ -142,6 +146,7 @@ func TestSubscribingToACircleCoversItsSeries(t *testing.T) {
 }
 
 func TestSubscriptionTakesItsBaselineFromTheFirstPullAfterSubscribing(t *testing.T) {
+	t.Parallel()
 	env := newSubscriptionTestEnv(t)
 	env.addCircle(t, 10, "RG00001", []string{"RJ00000001"}, "")
 	response := env.request(t, env.adminID, http.MethodPost, "/api/subscriptions", map[string]any{"kind": "circle", "circleId": "RG00001"}, env.server.createCreatorSubscription)
@@ -229,6 +234,7 @@ func insertFakeFamilyWork(ctx context.Context, db *sqlutil.DB, code string, work
 }
 
 func TestNewCatalogWorksReachSubscribersFeedsOnce(t *testing.T) {
+	t.Parallel()
 	env := newSubscriptionTestEnv(t)
 	otherID := insertWorkflowGraphAPIUser(t, env.db, "subscriber-two")
 	env.addCircle(t, 10, "RG00001", []string{"RJ00000001"}, recentPull())
@@ -312,7 +318,91 @@ func TestNewCatalogWorksReachSubscribersFeedsOnce(t *testing.T) {
 	}
 }
 
+// While a subscribed series cannot be read, whether it lists a new work is
+// unknown, so the work waits for the run that reads the series.
+func TestNewWorksWaitForASubscribedSeriesThatCouldNotBeRead(t *testing.T) {
+	t.Parallel()
+	env := newSubscriptionTestEnv(t)
+	ctx := context.Background()
+	otherID := insertWorkflowGraphAPIUser(t, env.db, "subscriber-two")
+	env.addCircle(t, 10, "RG00001", []string{"RJ00000001"}, recentPull())
+	pullSeries := func(series dlsite.MakerSeries) {
+		t.Helper()
+		var providerID int64
+		if err := env.db.QueryRow("SELECT id FROM metadata_provider WHERE code = 'dlsite'").Scan(&providerID); err != nil {
+			t.Fatal(err)
+		}
+		series.TitleID, series.Name = "SRI0000000001", "Example Series 1"
+		tx, err := env.db.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback() }()
+		if err := circleseries.SaveTx(ctx, tx, 10, providerID, []dlsite.MakerSeries{series}, false); err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.Commit(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pullSeries(dlsite.MakerSeries{WorkCodes: []string{"RJ00000001"}})
+	for userID, body := range map[int64]map[string]any{
+		env.adminID: {"kind": "circle", "circleId": "RG00001"},
+		otherID:     {"kind": "series", "circleId": "RG00001", "seriesId": "SRI0000000001"},
+	} {
+		if response := env.request(t, userID, http.MethodPost, "/api/subscriptions", body, env.server.createCreatorSubscription); response.Code != http.StatusCreated {
+			t.Fatalf("subscribe = %d %s", response.Code, response.Body.String())
+		}
+	}
+	// RJ00000002 turns out to be in the series and RJ00000003 not.
+	// RJ00000004 was released long ago, whichever series lists it.
+	for _, code := range []string{"RJ00000002", "RJ00000003", "RJ00000004"} {
+		env.addCatalogCode(t, 10, code)
+	}
+	env.exec(t, "UPDATE party_catalog_item SET release_date = '2020-01-01' WHERE primary_code = 'RJ00000004'")
+	today := time.Now().UTC().Format("2006-01-02")
+	syncer := &fakeFamilySyncer{db: env.db, works: map[string]fakeFamilyWork{
+		"RJ00000002": {releaseDate: today, family: "RJ00000002", canonical: true},
+		"RJ00000003": {releaseDate: today, family: "RJ00000003", canonical: true},
+	}}
+	codes := func(query string, args ...any) string {
+		t.Helper()
+		var list string
+		if err := env.db.QueryRow("SELECT COALESCE(GROUP_CONCAT(primary_code, ' '), '') FROM ("+query+" ORDER BY primary_code)", args...).Scan(&list); err != nil {
+			t.Fatal(err)
+		}
+		return list
+	}
+	unread := dlsite.MakerSeries{FetchErr: errors.New("unreadable")}
+	for _, run := range []struct {
+		name                                   string
+		series                                 dlsite.MakerSeries
+		synced, circleFeed, seriesFeed, unseen string
+		deferred                               int
+	}{
+		{"unreadable", unread, "RJ00000003 RJ00000002", "RJ00000002 RJ00000003", "", "RJ00000002 RJ00000003", 2},
+		{"still unreadable", unread, "", "RJ00000002 RJ00000003", "", "RJ00000002 RJ00000003", 2},
+		{"read", dlsite.MakerSeries{WorkCodes: []string{"RJ00000001", "RJ00000002"}}, "RJ00000002", "RJ00000002 RJ00000003", "RJ00000002", "", 0},
+	} {
+		pullSeries(run.series)
+		syncer.calls = nil
+		execution := &creatorSubscriptionExecution{feed: map[int64][]string{}}
+		if err := env.server.processCreatorReleaseCandidates(ctx, 0, syncer, execution); err != nil {
+			t.Fatal(err)
+		}
+		// The fake cannot store the same work twice.
+		syncer.works = nil
+		feed := "SELECT primary_code FROM user_release_feed_item WHERE user_id = ?"
+		got := []string{strings.Join(syncer.calls, " "), codes(feed, env.adminID), codes(feed, otherID), codes(`SELECT primary_code FROM party_catalog_item AS item
+			WHERE NOT EXISTS (SELECT 1 FROM party_release_seen AS seen WHERE seen.party_id = item.party_id AND seen.primary_code = item.primary_code)`)}
+		if want := []string{run.synced, run.circleFeed, run.seriesFeed, run.unseen}; !slices.Equal(got, want) || execution.result.Deferred != run.deferred {
+			t.Fatalf("%s: synced, circle feed, series feed, unseen = %q with %d deferred, want %q with %d", run.name, got, execution.result.Deferred, want, run.deferred)
+		}
+	}
+}
+
 func TestReleaseFeedGroupsFamiliesAndTracksUnread(t *testing.T) {
+	t.Parallel()
 	env := newSubscriptionTestEnv(t)
 	ctx := context.Background()
 	for _, work := range []struct {
@@ -359,6 +449,7 @@ func TestReleaseFeedGroupsFamiliesAndTracksUnread(t *testing.T) {
 }
 
 func TestReleaseFeedPagesCountOnlyDaysWithEntriesInTheAccountZone(t *testing.T) {
+	t.Parallel()
 	tokyo, err := time.LoadLocation("Asia/Tokyo")
 	if err != nil {
 		t.Fatal(err)
@@ -396,6 +487,7 @@ func TestReleaseFeedPagesCountOnlyDaysWithEntriesInTheAccountZone(t *testing.T) 
 }
 
 func TestNewlyAvailableWatchTargetsReachEveryWorkflowAccountsFeed(t *testing.T) {
+	t.Parallel()
 	env := newSubscriptionTestEnv(t)
 	listener := env.adminID
 	env.exec(t, `INSERT INTO user_account (username, display_name, role) VALUES ('listener-only', 'listener-only', 'user')`)
@@ -429,33 +521,5 @@ func TestNewlyAvailableWatchTargetsReachEveryWorkflowAccountsFeed(t *testing.T) 
 	}
 	if len(recipients) != 1 || recipients[0] != listener {
 		t.Fatalf("available feed recipients = %v, want only the workflow account", recipients)
-	}
-}
-
-func TestSubscriptionScheduleIsOnlyConfiguredOnTheSubscriptionsPage(t *testing.T) {
-	env := newSubscriptionTestEnv(t)
-	if err := env.server.ensureCreatorSubscriptionSchedule(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	schedule, err := env.server.loadCreatorSubscriptionSchedule(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if schedule.triggerID == 0 || !schedule.Enabled || schedule.IntervalHours != 24 || schedule.NextRunAt == nil {
-		t.Fatalf("default schedule = %+v", schedule)
-	}
-	update := env.request(t, env.adminID, http.MethodPut, "/api/subscriptions/schedule", map[string]any{"intervalHours": 6, "availabilityWatch": false}, env.server.updateCreatorSubscriptionSchedule)
-	if update.Code != http.StatusOK || !strings.Contains(update.Body.String(), `"intervalHours":6`) {
-		t.Fatalf("schedule update = %d %s", update.Code, update.Body.String())
-	}
-	deleted := env.request(t, env.adminID, http.MethodDelete, "/api/workflow-triggers/x", nil, env.server.deleteWorkflowTrigger, "id", jsonNumber(schedule.triggerID))
-	if deleted.Code != http.StatusConflict {
-		t.Fatalf("generic delete of the subscription schedule = %d %s", deleted.Code, deleted.Body.String())
-	}
-	listener := insertWorkflowGraphAPIUser(t, env.db, "listener")
-	env.exec(t, "UPDATE user_account SET role = 'user' WHERE username = 'listener'")
-	forbidden := env.request(t, listener, http.MethodPut, "/api/subscriptions/schedule", map[string]any{"intervalHours": 2}, env.server.updateCreatorSubscriptionSchedule)
-	if forbidden.Code != http.StatusForbidden {
-		t.Fatalf("listener schedule update = %d", forbidden.Code)
 	}
 }

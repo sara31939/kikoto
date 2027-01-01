@@ -10,13 +10,14 @@ import (
 	"strings"
 	"time"
 
+	"github.com/yexca/kikoto/backend/internal/runfailure"
 	"github.com/yexca/kikoto/backend/internal/workflow"
 )
 
 // The subscription refresh is one system run for every subscription: it
 // refreshes each subscribed catalog once, synchronizes the metadata of codes
-// that appeared since the baseline, adds them to the subscribers' feeds, and
-// then checks Availability Watch.
+// that appeared since the baseline, and adds them to the subscribers' feeds
+// and, for subscriptions that ask for it, to Availability Watch.
 
 const (
 	creatorSubscriptionDisplayName = "Refresh subscriptions"
@@ -36,21 +37,19 @@ var errCreatorSubscriptionRunActive = errors.New("a subscription refresh is alre
 
 type creatorSubscriptionJobPayload struct {
 	RequestedByUserID int64 `json:"requestedByUserId,omitempty"`
-	AvailabilityWatch bool  `json:"availabilityWatch"`
 }
 
 type creatorSubscriptionRunResult struct {
-	RunID      int64    `json:"runId"`
-	JobID      int64    `json:"jobId"`
-	Status     string   `json:"status"`
-	Circles    int      `json:"circles"`
-	Voices     int      `json:"voices"`
-	Refreshed  int      `json:"refreshed"`
-	NewWorks   int      `json:"newWorks"`
-	FeedItems  int      `json:"feedItems"`
-	Deferred   int      `json:"deferred"`
-	WatchRunID int64    `json:"watchRunId,omitempty"`
-	Failures   []string `json:"failures"`
+	RunID     int64    `json:"runId"`
+	JobID     int64    `json:"jobId"`
+	Status    string   `json:"status"`
+	Circles   int      `json:"circles"`
+	Voices    int      `json:"voices"`
+	Refreshed int      `json:"refreshed"`
+	NewWorks  int      `json:"newWorks"`
+	FeedItems int      `json:"feedItems"`
+	Deferred  int      `json:"deferred"`
+	Failures  []string `json:"failures"`
 }
 
 func creatorSubscriptionNodes() []map[string]string {
@@ -58,11 +57,10 @@ func creatorSubscriptionNodes() []map[string]string {
 		{"id": "catalogs", "type": "creator_catalogs", "displayName": "Refresh subscribed catalogs"},
 		{"id": "metadata", "type": "sync_metadata", "displayName": "Sync new work metadata"},
 		{"id": "feed", "type": "release_feed", "displayName": "Add new works to feeds"},
-		{"id": "watch", "type": "dispatch_child_workflows", "displayName": "Check Availability Watch"},
 	}
 }
 
-func (s *Server) enqueueCreatorSubscriptionRefresh(ctx context.Context, trigger workflowRunTrigger, requestedBy int64, availabilityWatch bool) (creatorSubscriptionRunResult, error) {
+func (s *Server) enqueueCreatorSubscriptionRefresh(ctx context.Context, trigger workflowRunTrigger, requestedBy int64) (creatorSubscriptionRunResult, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return creatorSubscriptionRunResult{}, err
@@ -82,7 +80,7 @@ func (s *Server) enqueueCreatorSubscriptionRefresh(ctx context.Context, trigger 
 		return creatorSubscriptionRunResult{}, err
 	}
 	result := creatorSubscriptionRunResult{Status: "queued", Failures: []string{}}
-	input := map[string]any{"availability_watch": availabilityWatch}
+	input := map[string]any{}
 	if requestedBy > 0 {
 		input[workflowRunRequesterKey] = requestedBy
 	}
@@ -109,49 +107,31 @@ func (s *Server) enqueueCreatorSubscriptionRefresh(ctx context.Context, trigger 
 	}
 	jobID, err := workflow.InsertJob(ctx, tx, runID, workflow.JobSpec{
 		NodeRunID: catalogNodeID, WorkerType: creatorSubscriptionWorkerType, Status: "queued",
-		Priority: workflowJobPriorityForTrigger(trigger.Type), ResourceKey: "metadata:provider",
-		Payload:    creatorSubscriptionJobPayload{RequestedByUserID: requestedBy, AvailabilityWatch: availabilityWatch},
+		Priority: workflow.JobPriorityForTrigger(trigger.Type), ResourceKey: "metadata:provider",
+		Payload:    creatorSubscriptionJobPayload{RequestedByUserID: requestedBy},
 		Checkpoint: map[string]any{"phase": "queued"}, Recoverable: false, MaxRetries: 1,
 	})
 	if err != nil {
 		return creatorSubscriptionRunResult{}, err
 	}
-	if err := tx.Commit(); err != nil {
+	if err := s.workflowStore.CommitQueuedJob(tx); err != nil {
 		return creatorSubscriptionRunResult{}, err
 	}
 	result.RunID, result.JobID = runID, jobID
 	return result, nil
 }
 
-const creatorSubscriptionDescription = "Refresh subscribed circle and voice actor catalogs, sync the metadata of new works, add them to subscribers' feeds, and check Availability Watch."
-
-type creatorSubscriptionExecution struct {
-	result   creatorSubscriptionRunResult
-	catalogs []string
-	metadata []string
-	feed     map[int64][]string
-	watch    string
-	// failures holds each node's failures; the run lists all of them.
-	failures map[string][]string
-}
-
-func (execution *creatorSubscriptionExecution) fail(node, message string) {
-	if execution.failures == nil {
-		execution.failures = map[string][]string{}
-	}
-	execution.failures[node] = append(execution.failures[node], message)
-	execution.result.Failures = append(execution.result.Failures, message)
-}
+const creatorSubscriptionDescription = "Refresh subscribed circle and voice actor catalogs, sync the metadata of new works, and add them to subscribers' feeds and to Availability Watch."
 
 func (s *Server) executeCreatorSubscriptionRefreshJob(ctx context.Context, job workflowJobRecord) error {
 	var payload creatorSubscriptionJobPayload
 	if err := decodeWorkflowJobPayload(job.PayloadJSON, &payload); err != nil {
-		s.failJobOrLog(ctx, job, "Subscription refresh input is invalid")
+		s.failJobAsOrLog(ctx, job, err, "Subscription refresh input is invalid")
 		return err
 	}
-	nodeIDs, err := workflowNodeIDsByNodeID(ctx, s.db, job.RunID)
+	nodeIDs, err := workflow.NodeRunIDs(ctx, s.db, job.RunID)
 	if err != nil {
-		s.failJobOrLog(ctx, job, err.Error())
+		s.failJobOrLog(ctx, job, err)
 		return err
 	}
 	execution := &creatorSubscriptionExecution{
@@ -159,36 +139,31 @@ func (s *Server) executeCreatorSubscriptionRefreshJob(ctx context.Context, job w
 		feed:   map[int64][]string{},
 	}
 	if err := s.activateCreatorSubscriptions(ctx); err != nil {
-		s.failJobOrLog(ctx, job, "Subscriptions could not be loaded")
+		s.failJobAsOrLog(ctx, job, err, "Subscriptions could not be loaded")
 		return err
 	}
 	if err := s.refreshSubscribedCreatorCatalogs(ctx, job, execution); err != nil {
 		if ctx.Err() == nil {
-			s.failJobOrLog(ctx, job, "Subscribed catalogs could not be refreshed")
+			s.failJobAsOrLog(ctx, job, err, "Subscribed catalogs could not be refreshed")
 		}
 		return err
 	}
 	if err := s.activateCreatorSubscriptions(ctx); err != nil {
-		s.failJobOrLog(ctx, job, "Subscriptions could not be loaded")
+		s.failJobAsOrLog(ctx, job, err, "Subscriptions could not be loaded")
 		return err
 	}
 	s.checkpointJobOrLog(ctx, job, "new_works", execution.result, 0, 0)
 	if err := s.processCreatorReleaseCandidates(ctx, job.RunID, s.newDLsiteMetadataSyncer(ctx), execution); err != nil {
 		if ctx.Err() == nil {
-			s.failJobOrLog(ctx, job, "New works could not be added to feeds")
+			s.failJobAsOrLog(ctx, job, err, "New works could not be added to feeds")
 		}
 		return err
-	}
-	if payload.AvailabilityWatch {
-		s.dispatchSubscriptionAvailabilityWatch(ctx, job.RunID, execution)
-	} else {
-		execution.watch = "skipped"
 	}
 	if len(execution.result.Failures) > 0 {
 		execution.result.Status = "partial"
 	}
 	if err := s.finishCreatorSubscriptionJob(ctx, job, nodeIDs, execution); err != nil {
-		s.failJobOrLog(ctx, job, "Subscription refresh could not be finalized")
+		s.failJobAsOrLog(ctx, job, err, "Subscription refresh could not be finalized")
 		return err
 	}
 	return nil
@@ -225,22 +200,24 @@ func (s *Server) refreshSubscribedCreatorCatalogs(ctx context.Context, job workf
 			continue
 		}
 		if circle.circleID == "" {
-			execution.fail("catalogs", circle.name+": circle has no DLsite id")
+			execution.fail("catalogs", circle.name+": circle has no DLsite id", "")
 			continue
 		}
 		mode, err := s.creatorSubjectPullMode(ctx, circle.partyID, 0)
 		if err != nil {
 			return err
 		}
-		if _, err := s.runCircleCatalogRefresh(ctx, circle.partyID, circle.circleID, mode, client); err != nil {
+		pulled, err := s.runCircleCatalogRefresh(ctx, circle.partyID, circle.circleID, mode, client)
+		if err != nil {
 			if shutdownInterrupted(ctx) || ctx.Err() != nil {
 				return ctx.Err()
 			}
 			slog.Warn("subscription circle catalog refresh failed", "circle_id", circle.circleID, "error", err)
 			s.recordCircleCatalogRefreshFailure(context.WithoutCancel(ctx), circle.partyID, mode, job.RunID)
-			execution.fail("catalogs", circle.circleID+": catalog refresh failed")
+			execution.fail("catalogs", circle.circleID+": catalog refresh failed", runfailure.Classify(err))
 			continue
 		}
+		execution.failSeries(circle.circleID, pulled.FailedSeries())
 		result.Refreshed++
 		execution.catalogs = append(execution.catalogs, circle.circleID)
 		s.checkpointJobOrLog(ctx, job, "catalogs", result, index+1, total)
@@ -261,7 +238,7 @@ func (s *Server) refreshSubscribedCreatorCatalogs(ctx context.Context, job workf
 			label = name
 		}
 		if len(sourceIDs) == 0 {
-			execution.fail("catalogs", label+": no compatible remote source")
+			execution.fail("catalogs", label+": no compatible remote source", workflow.FailureSourceMisconfigured)
 			continue
 		}
 		mode, err := s.creatorSubjectPullMode(ctx, 0, personID)
@@ -274,11 +251,11 @@ func (s *Server) refreshSubscribedCreatorCatalogs(ctx context.Context, job workf
 				return ctx.Err()
 			}
 			slog.Warn("subscription voice catalog refresh failed", "person_id", personID, "error", err)
-			execution.fail("catalogs", label+": catalog refresh failed")
+			execution.fail("catalogs", label+": catalog refresh failed", runfailure.Classify(err))
 			continue
 		}
 		if outcome.status == "failed" || outcome.status == "partial" {
-			execution.fail("catalogs", label+": some sources failed")
+			execution.fail("catalogs", label+": some sources failed", outcome.failure)
 		}
 		result.Refreshed++
 		execution.catalogs = append(execution.catalogs, label)
@@ -344,336 +321,6 @@ func (s *Server) subscribedVoices(ctx context.Context) ([]int64, error) {
 	return ids, rows.Err()
 }
 
-// creatorReleaseCandidate is a code that appeared in an actively subscribed
-// catalog after its baseline.
-type creatorReleaseCandidate struct {
-	code        string
-	releaseDate string
-	partyIDs    []int64
-	personIDs   []int64
-}
-
-func (s *Server) creatorReleaseCandidates(ctx context.Context) ([]creatorReleaseCandidate, error) {
-	rows, err := s.db.QueryContext(ctx, `
-		SELECT 'circle', item.party_id, UPPER(item.primary_code), COALESCE(item.release_date, '')
-		FROM party_catalog_item AS item
-		INNER JOIN metadata_provider AS provider ON provider.id = item.provider_id AND provider.code = 'dlsite'
-		WHERE item.party_id IN (SELECT party_id FROM creator_subscription WHERE party_id IS NOT NULL AND activated_at IS NOT NULL)
-			AND NOT EXISTS (
-				SELECT 1 FROM party_release_seen AS seen
-				WHERE seen.party_id = item.party_id AND seen.primary_code = UPPER(item.primary_code)
-			)
-		UNION ALL
-		SELECT 'voice', item.person_id, UPPER(item.primary_code), COALESCE(item.release_date, '')
-		FROM voice_catalog_item AS item
-		WHERE item.person_id IN (SELECT person_id FROM creator_subscription WHERE person_id IS NOT NULL AND activated_at IS NOT NULL)
-			AND item.catalog_status <> 'not_found'
-			AND NOT EXISTS (
-				SELECT 1 FROM person_release_seen AS seen
-				WHERE seen.person_id = item.person_id AND seen.primary_code = UPPER(item.primary_code)
-			)
-	`)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = rows.Close() }()
-	byCode := map[string]*creatorReleaseCandidate{}
-	for rows.Next() {
-		var kind, code, releaseDate string
-		var subjectID int64
-		if err := rows.Scan(&kind, &subjectID, &code, &releaseDate); err != nil {
-			return nil, err
-		}
-		candidate := byCode[code]
-		if candidate == nil {
-			candidate = &creatorReleaseCandidate{code: code}
-			byCode[code] = candidate
-		}
-		if candidate.releaseDate == "" {
-			candidate.releaseDate = normalizeGraphReleaseDate(releaseDate)
-		}
-		if kind == "circle" {
-			candidate.partyIDs = append(candidate.partyIDs, subjectID)
-		} else {
-			candidate.personIDs = append(candidate.personIDs, subjectID)
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	candidates := make([]creatorReleaseCandidate, 0, len(byCode))
-	for _, candidate := range byCode {
-		candidates = append(candidates, *candidate)
-	}
-	// Newer DLsite codes carry higher numbers, so the newest works are synced
-	// first when a run reaches its bound.
-	sort.Slice(candidates, func(i, j int) bool {
-		if len(candidates[i].code) != len(candidates[j].code) {
-			return len(candidates[i].code) > len(candidates[j].code)
-		}
-		return candidates[i].code > candidates[j].code
-	})
-	return candidates, nil
-}
-
-type creatorReleaseSubscriber struct {
-	subscriptionID    int64
-	userID            int64
-	kind              string
-	partyID           int64
-	seriesID          string
-	personID          int64
-	watchAvailability bool
-}
-
-func (s *Server) creatorReleaseSubscribers(ctx context.Context, candidate creatorReleaseCandidate) ([]creatorReleaseSubscriber, error) {
-	where := []string{}
-	args := []any{}
-	if len(candidate.partyIDs) > 0 {
-		where = append(where, `(sub.party_id IN (`+sqlPlaceholders(len(candidate.partyIDs))+`) AND (
-			sub.subject_kind = 'circle' OR EXISTS (
-				SELECT 1 FROM party_series AS series
-				INNER JOIN party_series_work AS series_work ON series_work.series_id = series.id
-				WHERE series.party_id = sub.party_id AND UPPER(series.title_id) = sub.series_title_id
-					AND UPPER(series_work.primary_code) = ?
-			)
-		))`)
-		for _, id := range candidate.partyIDs {
-			args = append(args, id)
-		}
-		args = append(args, candidate.code)
-	}
-	if len(candidate.personIDs) > 0 {
-		where = append(where, `sub.person_id IN (`+sqlPlaceholders(len(candidate.personIDs))+`)`)
-		for _, id := range candidate.personIDs {
-			args = append(args, id)
-		}
-	}
-	if len(where) == 0 {
-		return nil, nil
-	}
-	rows, err := s.db.QueryContext(ctx, `
-		SELECT sub.id, sub.user_id, sub.subject_kind, COALESCE(sub.party_id, 0), sub.series_title_id,
-			COALESCE(sub.person_id, 0), sub.watch_availability
-		FROM creator_subscription AS sub
-		INNER JOIN user_account AS account ON account.id = sub.user_id AND account.enabled = 1
-		WHERE sub.activated_at IS NOT NULL AND (`+strings.Join(where, " OR ")+`)
-		ORDER BY sub.user_id, sub.id
-	`, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = rows.Close() }()
-	subscribers := []creatorReleaseSubscriber{}
-	for rows.Next() {
-		var item creatorReleaseSubscriber
-		if err := rows.Scan(&item.subscriptionID, &item.userID, &item.kind, &item.partyID, &item.seriesID, &item.personID, &item.watchAvailability); err != nil {
-			return nil, err
-		}
-		subscribers = append(subscribers, item)
-	}
-	return subscribers, rows.Err()
-}
-
-// creatorReleaseWork is what metadata knows about a new code after its
-// family was synchronized.
-type creatorReleaseWork struct {
-	releaseDate          string
-	canonical            bool
-	canonicalReleaseDate string
-	known                bool
-}
-
-func (s *Server) loadCreatorReleaseWork(ctx context.Context, code string) (creatorReleaseWork, error) {
-	var work creatorReleaseWork
-	var releaseDate, canonicalReleaseDate sql.NullString
-	var canonical sql.NullBool
-	err := s.db.QueryRowContext(ctx, `
-		SELECT work.release_date, edition.is_canonical, (
-			SELECT canonical_work.release_date
-			FROM work_edition AS canonical_edition
-			INNER JOIN work AS canonical_work ON canonical_work.id = canonical_edition.work_id
-			WHERE canonical_edition.logical_work_id = edition.logical_work_id AND canonical_edition.is_canonical = 1
-			LIMIT 1
-		)
-		FROM work
-		LEFT JOIN work_edition AS edition ON edition.work_id = work.id
-		WHERE UPPER(work.primary_code) = ?
-		LIMIT 1
-	`, code).Scan(&releaseDate, &canonical, &canonicalReleaseDate)
-	if errors.Is(err, sql.ErrNoRows) {
-		return work, nil
-	}
-	if err != nil {
-		return work, err
-	}
-	work.known = true
-	work.releaseDate = normalizeGraphReleaseDate(releaseDate.String)
-	work.canonical = !canonical.Valid || canonical.Bool
-	work.canonicalReleaseDate = normalizeGraphReleaseDate(canonicalReleaseDate.String)
-	return work, nil
-}
-
-// creatorReleaseEventType distinguishes a new language edition of a family
-// released long before from a new work.
-func creatorReleaseEventType(work creatorReleaseWork, now time.Time) string {
-	if work.canonical || work.canonicalReleaseDate == "" {
-		return "released"
-	}
-	if released, err := time.Parse("2006-01-02", work.canonicalReleaseDate); err == nil && released.Before(now.Add(-creatorSubscriptionReleaseGrace)) {
-		return "edition"
-	}
-	return "released"
-}
-
-// creatorReleaseIsRecent requires a confirmed release date within the refresh's
-// grace window; catalog discovery alone is not evidence of a new release.
-func creatorReleaseIsRecent(releaseDate string, now time.Time) bool {
-	released, err := time.Parse("2006-01-02", releaseDate)
-	if err != nil {
-		return false
-	}
-	return !released.Before(now.UTC().Add(-creatorSubscriptionReleaseGrace).Truncate(24 * time.Hour))
-}
-
-func (s *Server) processCreatorReleaseCandidates(ctx context.Context, runID int64, syncer dlsiteFamilyMetadataSyncer, execution *creatorSubscriptionExecution) error {
-	candidates, err := s.creatorReleaseCandidates(ctx)
-	if err != nil {
-		return err
-	}
-	result := &execution.result
-	now := time.Now().UTC()
-	watchCodes := map[int64][]string{}
-	synced := 0
-	for _, candidate := range candidates {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		if !workflowGraphWorkCodePattern.MatchString(candidate.code) {
-			if err := s.markCreatorReleaseSeen(ctx, candidate); err != nil {
-				return err
-			}
-			continue
-		}
-		subscribers, err := s.creatorReleaseSubscribers(ctx, candidate)
-		if err != nil {
-			return err
-		}
-		// A known old catalog date settles the code without a metadata request.
-		// An undated catalog row still needs metadata to establish its date.
-		if len(subscribers) == 0 || (candidate.releaseDate != "" && !creatorReleaseIsRecent(candidate.releaseDate, now)) {
-			if err := s.markCreatorReleaseSeen(ctx, candidate); err != nil {
-				return err
-			}
-			continue
-		}
-		if synced >= creatorSubscriptionMaxNewWorks {
-			result.Deferred++
-			continue
-		}
-		synced++
-		family, err := syncer.SyncFamily(ctx, candidate.code)
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return ctxErr
-		}
-		if err != nil && !family.RequestedUnavailable {
-			slog.Warn("subscription new work metadata sync failed", "work_code", candidate.code, "error", err)
-			execution.fail("metadata", candidate.code+": metadata could not be synced")
-			continue
-		}
-		if family.RequestedUnavailable {
-			if err := s.markCreatorReleaseSeen(ctx, candidate); err != nil {
-				return err
-			}
-			continue
-		}
-		execution.metadata = append(execution.metadata, candidate.code)
-		work, err := s.loadCreatorReleaseWork(ctx, candidate.code)
-		if err != nil {
-			return err
-		}
-		releaseDate := firstNonEmpty(work.releaseDate, candidate.releaseDate)
-		if !creatorReleaseIsRecent(releaseDate, now) {
-			if err := s.markCreatorReleaseSeen(ctx, candidate); err != nil {
-				return err
-			}
-			continue
-		}
-		eventType := creatorReleaseEventType(work, now)
-		added, err := s.addCreatorReleaseFeedItems(ctx, runID, candidate, subscribers, eventType)
-		if err != nil {
-			return err
-		}
-		if len(added) > 0 {
-			result.NewWorks++
-		}
-		for _, subscriber := range subscribers {
-			if added[subscriber.subscriptionID] {
-				execution.feed[subscriber.userID] = append(execution.feed[subscriber.userID], candidate.code)
-				result.FeedItems++
-				if subscriber.watchAvailability {
-					watchCodes[subscriber.userID] = append(watchCodes[subscriber.userID], candidate.code)
-				}
-			}
-		}
-		if err := s.markCreatorReleaseSeen(ctx, candidate); err != nil {
-			return err
-		}
-	}
-	s.addSubscriptionReleasesToAvailabilityWatch(ctx, watchCodes, execution)
-	return nil
-}
-
-// addCreatorReleaseFeedItems adds one feed entry per subscriber for a confirmed
-// recent release, and reports which subscriptions received one.
-func (s *Server) addCreatorReleaseFeedItems(ctx context.Context, runID int64, candidate creatorReleaseCandidate, subscribers []creatorReleaseSubscriber, eventType string) (map[int64]bool, error) {
-	added := map[int64]bool{}
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = tx.Rollback() }()
-	for _, subscriber := range subscribers {
-		var partyID, personID any
-		if subscriber.partyID > 0 {
-			partyID = subscriber.partyID
-		}
-		if subscriber.personID > 0 {
-			personID = subscriber.personID
-		}
-		result, err := tx.ExecContext(ctx, `
-			INSERT INTO user_release_feed_item (user_id, primary_code, event_type, subject_kind, party_id, series_title_id, person_id, workflow_run_id)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-			ON CONFLICT(user_id, primary_code, event_type) DO NOTHING
-		`, subscriber.userID, candidate.code, eventType, subscriber.kind, partyID, subscriber.seriesID, personID, nullableRunID(runID))
-		if err != nil {
-			return nil, err
-		}
-		if inserted, _ := result.RowsAffected(); inserted > 0 {
-			added[subscriber.subscriptionID] = true
-		}
-	}
-	return added, tx.Commit()
-}
-
-func (s *Server) markCreatorReleaseSeen(ctx context.Context, candidate creatorReleaseCandidate) error {
-	for _, partyID := range candidate.partyIDs {
-		if _, err := s.db.ExecContext(ctx, `
-			INSERT OR IGNORE INTO party_release_seen (party_id, primary_code) VALUES (?, ?)
-		`, partyID, candidate.code); err != nil {
-			return err
-		}
-	}
-	for _, personID := range candidate.personIDs {
-		if _, err := s.db.ExecContext(ctx, `
-			INSERT OR IGNORE INTO person_release_seen (person_id, primary_code) VALUES (?, ?)
-		`, personID, candidate.code); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 // addSubscriptionReleasesToAvailabilityWatch adds new works to the shared
 // Availability Watch pool for subscriptions that ask for it, on behalf of a
 // subscriber who may edit the pool.
@@ -696,98 +343,43 @@ func (s *Server) addSubscriptionReleasesToAvailabilityWatch(ctx context.Context,
 			continue
 		}
 		if err := s.persistAvailabilityWatchTargets(ctx, userID, codes, false); err != nil {
-			execution.fail("watch", "new works could not be added to Availability Watch")
+			execution.fail("feed", "new works could not be added to Availability Watch", runfailure.Classify(err))
+			continue
 		}
+		execution.watched += len(codes)
 	}
 }
 
-// dispatchSubscriptionAvailabilityWatch queues the Availability Watch check
-// with the account that configured the watch.
-func (s *Server) dispatchSubscriptionAvailabilityWatch(ctx context.Context, runID int64, execution *creatorSubscriptionExecution) {
-	var ownerID sql.NullInt64
-	var targets int
-	err := s.db.QueryRowContext(ctx, `
-		SELECT watch.configured_by_user_id, (
-			SELECT COUNT(*) FROM availability_watch_target AS target WHERE target.watch_id = watch.id AND target.active = 1
-		)
-		FROM availability_watch AS watch WHERE watch.id = ?
-	`, availabilityWatchID).Scan(&ownerID, &targets)
-	if errors.Is(err, sql.ErrNoRows) || (err == nil && targets == 0) {
-		execution.watch = "empty"
-		return
-	}
-	if err != nil {
-		execution.watch = "failed"
-		execution.fail("watch", "Availability Watch could not be read")
-		return
-	}
-	owner, err := s.loadSystemWorkflowTriggerOwner(ctx, ownerID.Int64, availabilityWatchPermissions)
-	if err != nil {
-		execution.watch = "failed"
-		execution.fail("watch", "Availability Watch: "+err.Error())
-		return
-	}
-	watchRun, err := s.enqueueAvailabilityWatch(ctx, owner.ID, workflowRunTrigger{Type: "follow_up", Reason: fmt.Sprintf("subscription_refresh:%d", runID)})
-	if errors.Is(err, errAvailabilityWatchRunActive) {
-		execution.watch = "active"
-		return
-	}
-	if err != nil {
-		execution.watch = "failed"
-		execution.fail("watch", "Availability Watch could not be queued")
-		return
-	}
-	execution.watch = "queued"
-	execution.result.WatchRunID = watchRun.RunID
-}
-
+// finishCreatorSubscriptionJob records the refresh's result. The works it
+// found are in the feeds whatever became of the run, so a cancelled run still
+// notifies their subscribers.
 func (s *Server) finishCreatorSubscriptionJob(ctx context.Context, job workflowJobRecord, nodeIDs map[string]int64, execution *creatorSubscriptionExecution) error {
 	result := execution.result
+	node := func(id string, output map[string]any, failures []string) workflow.NodeResult {
+		status := "succeeded"
+		if len(failures) > 0 {
+			status = "partial"
+		}
+		return workflow.NodeResult{NodeRunID: nodeIDs[id], Status: status, Output: output, ErrorMessage: strings.Join(failures, "\n")}
+	}
 	tx, err := beginTxWithDatabaseBusyRetry(ctx, s.db)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	cancelled, err := workflowRunCancelledTx(ctx, tx, job.RunID)
-	if err != nil {
-		return err
-	}
-	catalogStatus, metadataStatus, watchStatus := "succeeded", "succeeded", "succeeded"
-	catalogFailures, metadataFailures, watchFailures := execution.failures["catalogs"], execution.failures["metadata"], execution.failures["watch"]
-	if len(catalogFailures) > 0 {
-		catalogStatus = "partial"
-	}
-	if len(metadataFailures) > 0 {
-		metadataStatus = "partial"
-	}
-	if len(watchFailures) > 0 {
-		watchStatus = "partial"
-	}
-	if execution.watch == "skipped" || execution.watch == "empty" {
-		watchStatus = "skipped"
-	}
-	updates := []struct {
-		node, status string
-		output       map[string]any
-		failures     []string
-	}{
-		{"catalogs", catalogStatus, map[string]any{"circles": result.Circles, "voices": result.Voices, "refreshed": result.Refreshed, "catalogs": execution.catalogs}, catalogFailures},
-		{"metadata", metadataStatus, map[string]any{"synced": len(execution.metadata), "deferred": result.Deferred, "codes": execution.metadata}, metadataFailures},
-		{"feed", "succeeded", map[string]any{"new_works": result.NewWorks, "feed_items": result.FeedItems, "users": len(execution.feed)}, nil},
-		{"watch", watchStatus, map[string]any{"state": execution.watch, "run_id": result.WatchRunID}, watchFailures},
-	}
-	for _, update := range updates {
-		if err := finishWorkflowNodeRunTx(ctx, tx, nodeIDs[update.node], update.status, mustJSON(update.output), strings.Join(update.failures, "\n")); err != nil {
-			return err
-		}
-	}
-	errorMessage := strings.Join(result.Failures, "\n")
-	if err := finishWorkflowRunResultTx(ctx, tx, job.RunID, job.ID, result.Status, errorMessage, 0, 0, mustJSON(result)); err != nil {
-		return err
-	}
-	// A cancelled run keeps its result; the feeds below still receive the
-	// works the refresh found.
-	if err := updateWorkflowTriggerResultTx(ctx, tx, job.RunID, cancelled, result.Status, "Subscription refresh completed with some failures"); err != nil {
+	if _, err := workflow.FinishJobTx(ctx, tx, job.lease(), workflow.JobResult{
+		Status: result.Status, ErrorMessage: strings.Join(result.Failures, "\n"), TriggerError: "Subscription refresh completed with some failures",
+		FailureCode: execution.causes.Code(len(result.Failures)),
+		Nodes: []workflow.NodeResult{
+			node("catalogs", map[string]any{"circles": result.Circles, "voices": result.Voices, "refreshed": result.Refreshed, "catalogs": execution.catalogs}, execution.failures["catalogs"]),
+			node("metadata", map[string]any{"synced": len(execution.metadata), "deferred": result.Deferred, "codes": execution.metadata}, execution.failures["metadata"]),
+			node("feed", map[string]any{"new_works": result.NewWorks, "feed_items": result.FeedItems, "users": len(execution.feed), "watched": execution.watched}, execution.failures["feed"]),
+		},
+		// A refresh queued by a release whose refresh also checked the watch
+		// has a step for it.
+		UnfinishedNodes: workflow.NodeOutcome{Status: "skipped"},
+		Progress:        &workflow.JobProgress{}, Summary: result,
+	}); err != nil {
 		return err
 	}
 	for userID, codes := range execution.feed {
@@ -804,16 +396,7 @@ func createSubscriptionReleaseNotification(ctx context.Context, tx *sql.Tx, user
 	if len(codes) == 0 {
 		return nil
 	}
-	message := fmt.Sprintf("%d new works from your subscriptions.", len(codes))
-	if len(codes) == 1 {
-		message = codes[0] + " is new from your subscriptions."
-	}
-	_, err := tx.ExecContext(ctx, `
-		INSERT INTO workflow_notification (user_id, workflow_run_id, notification_type, status, work_code, message)
-		VALUES (?, ?, 'subscription_release', 'succeeded', ?, ?)
-		ON CONFLICT(user_id, workflow_run_id, notification_type) DO UPDATE SET
-			work_code = excluded.work_code,
-			message = excluded.message
-	`, userID, runID, codes[0], message)
-	return err
+	return workflow.InsertNotification(ctx, tx, workflow.NotificationSpec{
+		UserID: userID, RunID: runID, Type: "subscription_release", Status: "succeeded", WorkCode: codes[0], Count: len(codes),
+	})
 }

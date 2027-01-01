@@ -49,8 +49,9 @@ and iOS apps.
   subscribe to, DLsite rankings with their history, and **For you** draws from
   your own library.
 - **Playback**: one player with progress kept in step across devices,
-  server-side conversion for formats the browser cannot play, and a listening
-  calendar and reports in **Insights**.
+  server-side conversion for formats the browser cannot play, downloads that
+  play offline in the Android and iOS apps, and a listening calendar and
+  reports in **Insights**.
 - **Lyrics**: LRC, SRT, WebVTT, and ASS per track and language, speech
   transcription, and AI translation of lyrics, titles, tags, and file names;
   [Kikoto Helper](https://github.com/yexca/kikoto-helper) runs both locally.
@@ -58,8 +59,9 @@ and iOS apps.
   files, browsed by folder and played where you stopped.
 - **Metadata**: names per language, chosen by each account, and editors for
   titles, covers, tags, credits, and bundles.
-- **Remote sources**: browse Kikoeru-compatible sources, then **Track**,
-  **Cache**, or **Fetch** what you want.
+- **Remote sources**: browse Kikoeru-compatible and OpenList servers, then
+  **Track**, **Cache**, or **Fetch** what you want, and browse the works a
+  DLTree index lists beyond your library.
 - **Household**: roles for who may browse, fetch, edit, and administer, and
   long jobs as workflows you can follow and retry.
 
@@ -84,7 +86,8 @@ library** runs the first scan. See
 - **Windows**: [Kikoto Helper](https://github.com/yexca/kikoto-helper) deploys
   and manages Kikoto for you.
 - **Android and iOS**: the APK and the unsigned IPA are attached to each
-  [release](https://github.com/yexca/kikoto/releases).
+  [release](https://github.com/yexca/kikoto/releases). The apps need
+  Android 8.0 or iOS 16.4 or later.
 - **Upgrade**: back up `config/`, run `docker compose up -d --pull always`,
   and read the [release notes](docs/history/index.md).
 
@@ -110,8 +113,8 @@ library** runs the first scan. See
 - It is designed only for DLsite works you have personally purchased. Follow
   the terms of the stores, sources, and AI services you connect.
 - The public demo shows only all-ages, permanently free works.
-- Kikoto is not affiliated with or endorsed by DLsite or Kikoeru; their names
-  only describe compatibility.
+- Kikoto is not affiliated with or endorsed by DLsite, Kikoeru, OpenList, or
+  DLTree; their names only describe compatibility.
 - Each instance's owner is responsible for the sources and services it uses
   and the files added to it.
 

@@ -19,6 +19,7 @@ import (
 )
 
 func TestPasswordHashUsesArgon2idAndVerifies(t *testing.T) {
+	t.Parallel()
 	hash, err := hashPassword("correct horse battery staple")
 	if err != nil {
 		t.Fatalf("hashPassword() error = %v", err)
@@ -35,6 +36,7 @@ func TestPasswordHashUsesArgon2idAndVerifies(t *testing.T) {
 }
 
 func TestSessionCookieSecureFromConfig(t *testing.T) {
+	t.Parallel()
 	server := NewServer(nil, config.Config{SessionCookieSecure: true})
 	request := httptest.NewRequest(http.MethodGet, "http://example.test/", nil)
 	recorder := httptest.NewRecorder()
@@ -51,6 +53,7 @@ func TestSessionCookieSecureFromConfig(t *testing.T) {
 }
 
 func TestSessionCookieSecureForHTTPSRequest(t *testing.T) {
+	t.Parallel()
 	server := NewServer(nil, config.Config{})
 	request := httptest.NewRequest(http.MethodGet, "https://example.test/", nil)
 	recorder := httptest.NewRecorder()
@@ -67,6 +70,7 @@ func TestSessionCookieSecureForHTTPSRequest(t *testing.T) {
 }
 
 func TestAuthMiddlewareDoesNotTreatDatabaseFailureAsAnonymous(t *testing.T) {
+	t.Parallel()
 	db := openMigratedTestDB(t)
 	server := NewServer(db, config.Config{})
 	if err := db.Close(); err != nil {
@@ -92,6 +96,7 @@ func TestAuthMiddlewareDoesNotTreatDatabaseFailureAsAnonymous(t *testing.T) {
 }
 
 func TestDemoRequestsUseRestrictedDemoIdentityAndIgnoreSessions(t *testing.T) {
+	t.Parallel()
 	db := openMigratedTestDB(t)
 	server := NewServer(db, config.Config{Mode: config.ModeDemo, RootUsername: "root"})
 	createTestAdministrator(t, server, "root", "root-password")
@@ -126,6 +131,7 @@ func TestDemoRequestsUseRestrictedDemoIdentityAndIgnoreSessions(t *testing.T) {
 }
 
 func TestDemoReadRoutesExposeAdminSurfacesButBlockWrites(t *testing.T) {
+	t.Parallel()
 	db := openMigratedTestDB(t)
 	server := NewServer(db, config.Config{Mode: config.ModeDemo})
 	if err := server.BootstrapDemo(context.Background()); err != nil {
@@ -166,6 +172,7 @@ func TestDemoReadRoutesExposeAdminSurfacesButBlockWrites(t *testing.T) {
 }
 
 func TestUpdateCurrentUserChangesAccountManagedProfileAndPasswordAndKeepsCurrentSession(t *testing.T) {
+	t.Parallel()
 	db := openMigratedTestDB(t)
 	server := NewServer(db, config.Config{Mode: config.ModeProduction, RootUsername: "root"})
 	createTestAdministrator(t, server, "root", "old-password")
@@ -200,10 +207,10 @@ func TestUpdateCurrentUserChangesAccountManagedProfileAndPasswordAndKeepsCurrent
 		t.Fatal("password credential was not replaced")
 	}
 	sessions := account.NewStore(db)
-	if _, err := sessions.UserForSession(context.Background(), currentCookie.Value, time.Now()); err != nil {
+	if _, err := sessions.UseSession(context.Background(), currentCookie.Value, time.Now()); err != nil {
 		t.Fatalf("current session after password change: %v", err)
 	}
-	if _, err := sessions.UserForSession(context.Background(), otherCookie.Value, time.Now()); !errors.Is(err, sql.ErrNoRows) {
+	if _, err := sessions.UseSession(context.Background(), otherCookie.Value, time.Now()); !errors.Is(err, sql.ErrNoRows) {
 		t.Fatalf("other session after password change error = %v, want sql.ErrNoRows", err)
 	}
 
@@ -227,6 +234,7 @@ func TestUpdateCurrentUserChangesAccountManagedProfileAndPasswordAndKeepsCurrent
 }
 
 func TestUpdateCurrentUserPersistsUILocaleAndRejectsUnsupportedLocale(t *testing.T) {
+	t.Parallel()
 	db := openMigratedTestDB(t)
 	server := NewServer(db, config.Config{Mode: config.ModeProduction, RootUsername: "root"})
 	createTestAdministrator(t, server, "root", "root-password")
@@ -269,6 +277,7 @@ func TestUpdateCurrentUserPersistsUILocaleAndRejectsUnsupportedLocale(t *testing
 }
 
 func TestUpdateCurrentUserRejectsWrongPasswordWithoutPartialUpdate(t *testing.T) {
+	t.Parallel()
 	db := openMigratedTestDB(t)
 	server := NewServer(db, config.Config{Mode: config.ModeProduction, RootUsername: "root"})
 	createTestAdministrator(t, server, "root", "old-password")
@@ -290,8 +299,89 @@ func TestUpdateCurrentUserRejectsWrongPasswordWithoutPartialUpdate(t *testing.T)
 	if displayName != "listener" || !verifyPassword("listener-password", passwordHash) {
 		t.Fatalf("failed update persisted display %q or changed password", displayName)
 	}
-	if _, err := account.NewStore(db).UserForSession(context.Background(), cookie.Value, time.Now()); err != nil {
+	if _, err := account.NewStore(db).UseSession(context.Background(), cookie.Value, time.Now()); err != nil {
 		t.Fatalf("current session after rejected update: %v", err)
+	}
+}
+
+// A browser drops a cookie at its own expiry, so extending a cookie session
+// sends the cookie again; a bearer client keeps its token and gets none. A
+// renewal skipped because another write holds the writer neither delays the
+// request nor sends the cookie.
+func TestSessionRenewalSendsTheCookieAgainOnlyForCookieSessions(t *testing.T) {
+	t.Parallel()
+	db := openMigratedTestDB(t)
+	server := NewServer(db, config.Config{Mode: config.ModeProduction, RootUsername: "root"})
+	createTestAdministrator(t, server, "root", "root-password")
+	root, err := server.accountStore.LoadByUsername(context.Background(), "root")
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := server.Routes()
+	sessionCookies := func(authenticate func(*http.Request)) []*http.Cookie {
+		t.Helper()
+		request := httptest.NewRequest(http.MethodGet, "/api/auth/me", nil)
+		authenticate(request)
+		response := httptest.NewRecorder()
+		served := make(chan struct{})
+		go func() {
+			defer close(served)
+			handler.ServeHTTP(response, request)
+		}()
+		select {
+		case <-served:
+		case <-time.After(testHangTimeout):
+			t.Fatal("auth request waited for the writer")
+		}
+		if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"authenticated":true`) {
+			t.Fatalf("auth status = %d, body = %s", response.Code, response.Body.String())
+		}
+		var cookies []*http.Cookie
+		for _, cookie := range response.Result().Cookies() {
+			if cookie.Name == sessionCookieName {
+				cookies = append(cookies, cookie)
+			}
+		}
+		return cookies
+	}
+	twoDaysOld := func() string {
+		t.Helper()
+		session, err := server.accountStore.CreateSession(context.Background(), root.ID, time.Now().Add(-48*time.Hour))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return session.ID
+	}
+
+	busyToken := twoDaysOld()
+	writer, err := db.Conn(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	busy := func() []*http.Cookie {
+		defer func() { _ = writer.Close() }()
+		return sessionCookies(func(r *http.Request) { r.AddCookie(&http.Cookie{Name: sessionCookieName, Value: busyToken}) })
+	}()
+	if len(busy) != 0 {
+		t.Fatalf("cookie session cookies while the writer is held = %#v, want none", busy)
+	}
+
+	cookieToken := twoDaysOld()
+	before := time.Now()
+	renewed := sessionCookies(func(r *http.Request) { r.AddCookie(&http.Cookie{Name: sessionCookieName, Value: cookieToken}) })
+	if len(renewed) != 1 || renewed[0].Value != cookieToken || !renewed[0].HttpOnly ||
+		renewed[0].Expires.Before(before.Add(account.SessionIdleLifetime-time.Minute)) {
+		t.Fatalf("renewed cookie session cookies = %#v, want the same token expiring a full lifetime from now", renewed)
+	}
+
+	bearerToken := twoDaysOld()
+	if cookies := sessionCookies(func(r *http.Request) { r.Header.Set("Authorization", "Bearer "+bearerToken) }); len(cookies) != 0 {
+		t.Fatalf("renewed bearer session cookies = %#v, want none", cookies)
+	}
+
+	fresh := loginTestSession(t, handler, "root", "root-password")
+	if cookies := sessionCookies(func(r *http.Request) { r.AddCookie(fresh) }); len(cookies) != 0 {
+		t.Fatalf("fresh cookie session cookies = %#v, want none until it is due", cookies)
 	}
 }
 
@@ -333,6 +423,7 @@ func loginTestSession(t *testing.T, handler http.Handler, username string, passw
 }
 
 func TestLocalMediaDeleteBlocksSymlinkAndCreatesReview(t *testing.T) {
+	t.Parallel()
 	dataRoot := t.TempDir()
 	targetPath := filepath.Join(t.TempDir(), "target.mp3")
 	if err := os.WriteFile(targetPath, []byte("audio"), 0o644); err != nil {

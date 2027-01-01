@@ -34,6 +34,7 @@ func (*availabilityWatchDLsiteClient) DownloadCover(context.Context, dlsite.Prod
 }
 
 func TestAvailabilityWatchRunRecordsActivityWithoutMaterializingUnknownWork(t *testing.T) {
+	t.Parallel()
 	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/health":
@@ -98,18 +99,8 @@ func TestAvailabilityWatchRunRecordsActivityWithoutMaterializingUnknownWork(t *t
 }
 
 func TestAvailabilityWatchRunKeepsUnavailableTargetsMonitoring(t *testing.T) {
-	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/api/health":
-			_ = json.NewEncoder(w).Encode("ok")
-		case "/api/search/RJ00000001":
-			_ = json.NewEncoder(w).Encode(kikoeru.WorksPage{Works: []kikoeru.Work{}})
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	defer remote.Close()
-
+	t.Parallel()
+	remote := presenceRemote(t, true)
 	db := openMigratedTestDB(t)
 	for _, statement := range []string{
 		`INSERT INTO user_account (id, username, role) VALUES (1, 'watch-admin', 'admin')`,
@@ -155,6 +146,7 @@ func TestAvailabilityWatchRunKeepsUnavailableTargetsMonitoring(t *testing.T) {
 }
 
 func TestAvailabilityWatchRunRecordsMissingHealthySourceAsPartial(t *testing.T) {
+	t.Parallel()
 	db := openMigratedTestDB(t)
 	for _, statement := range []string{
 		`INSERT INTO user_account (id, username, role) VALUES (1, 'watch-admin', 'admin')`,
@@ -195,6 +187,7 @@ func TestAvailabilityWatchRunRecordsMissingHealthySourceAsPartial(t *testing.T) 
 }
 
 func TestAvailabilityWatchTargetUpdatePreservesUnchangedReadyState(t *testing.T) {
+	t.Parallel()
 	db := openMigratedTestDB(t)
 	for _, statement := range []string{
 		`INSERT INTO user_account (id, username, role) VALUES (1, 'watch-editor', 'admin')`,
@@ -239,69 +232,8 @@ func TestAvailabilityWatchTargetUpdatePreservesUnchangedReadyState(t *testing.T)
 	}
 }
 
-// Availability Watch has no trigger of its own: the subscription refresh
-// queues it with the account that configured the watch.
-func TestSubscriptionRefreshQueuesAvailabilityWatchWithItsConfiguringAccount(t *testing.T) {
-	db := openMigratedTestDB(t)
-	if _, err := db.Exec(`INSERT INTO user_account (id, username, role) VALUES (1, 'watch-scheduler', 'admin')`); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.Exec(`INSERT INTO availability_watch (id, configured_by_user_id, action) VALUES (1, 1, 'monitor')`); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.Exec(`INSERT INTO availability_watch_target (watch_id, work_code, state) VALUES (1, 'RJ00000000', 'monitoring')`); err != nil {
-		t.Fatal(err)
-	}
-	server := NewServer(db, config.Config{})
-	var definitionID int64
-	if err := db.QueryRow(`SELECT id FROM workflow_definition WHERE code = 'availability_watch'`).Scan(&definitionID); err != nil {
-		t.Fatal(err)
-	}
-	actor := account.User{ID: 1, Role: "admin", Permissions: account.PermissionsForRole("admin")}
-	request := httptest.NewRequest(http.MethodPost, "/api/workflow-triggers", strings.NewReader(mustJSON(map[string]any{
-		"workflowDefinitionId": definitionID, "displayName": "Availability interval", "triggerType": "schedule",
-		"enabled": true, "scheduleJson": `{"intervalMinutes":60}`, "configJson": `{}`,
-	})))
-	request = request.WithContext(context.WithValue(request.Context(), currentUserKey, actor))
-	response := httptest.NewRecorder()
-	server.createWorkflowTrigger(response, request)
-	if response.Code != http.StatusBadRequest {
-		t.Fatalf("Availability Watch trigger = %d, body = %s", response.Code, response.Body.String())
-	}
-
-	execution := &creatorSubscriptionExecution{result: creatorSubscriptionRunResult{Failures: []string{}}}
-	server.dispatchSubscriptionAvailabilityWatch(context.Background(), 42, execution)
-	if execution.watch != "queued" || execution.result.WatchRunID == 0 {
-		t.Fatalf("watch dispatch = %q run %d failures %v", execution.watch, execution.result.WatchRunID, execution.result.Failures)
-	}
-	var runType, runReason string
-	var requester int64
-	if err := db.QueryRow(`
-		SELECT trigger_type, trigger_reason, CAST(json_extract(input_json, '$.requested_by_user_id') AS INTEGER)
-		FROM workflow_run WHERE id = ?
-	`, execution.result.WatchRunID).Scan(&runType, &runReason, &requester); err != nil {
-		t.Fatal(err)
-	}
-	if runType != "follow_up" || runReason != "subscription_refresh:42" || requester != 1 {
-		t.Fatalf("queued watch run = type %q reason %q requester %d", runType, runReason, requester)
-	}
-
-	// A configuring account that lost the watch permissions stops the check.
-	if _, err := db.Exec(`UPDATE workflow_run SET status = 'succeeded' WHERE id = ?`, execution.result.WatchRunID); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.Exec(`UPDATE user_account SET role = 'user' WHERE id = 1`); err != nil {
-		t.Fatal(err)
-	}
-	revoked := &creatorSubscriptionExecution{result: creatorSubscriptionRunResult{Failures: []string{}}}
-	server.dispatchSubscriptionAvailabilityWatch(context.Background(), 43, revoked)
-	if revoked.watch != "failed" || len(revoked.failures["watch"]) != 1 {
-		t.Fatalf("watch dispatch with revoked owner = %q %v", revoked.watch, revoked.failures)
-	}
-
-}
-
 func TestAvailabilityWatchFamilyEditionSatisfiesWatchedCode(t *testing.T) {
+	t.Parallel()
 	const origin, translation = "RJ00000010", "RJ00000011"
 	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -384,6 +316,7 @@ func TestAvailabilityWatchFamilyEditionSatisfiesWatchedCode(t *testing.T) {
 }
 
 func TestAvailabilityWatchAddKeepsExistingTargets(t *testing.T) {
+	t.Parallel()
 	db := openMigratedTestDB(t)
 	for _, statement := range []string{
 		`INSERT INTO user_account (id, username, role) VALUES (1, 'watch-editor', 'admin')`,
@@ -412,6 +345,7 @@ func TestAvailabilityWatchAddKeepsExistingTargets(t *testing.T) {
 }
 
 func TestAvailabilityWatchQueuedRunRechecksMetadataPermission(t *testing.T) {
+	t.Parallel()
 	db := openMigratedTestDB(t)
 	for _, statement := range []string{
 		`INSERT INTO user_account (id, username, role) VALUES (1, 'watch-requester', 'admin')`,

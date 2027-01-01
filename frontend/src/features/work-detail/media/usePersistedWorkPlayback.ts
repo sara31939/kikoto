@@ -4,7 +4,7 @@ import { useTranslation } from "react-i18next";
 import { toastFromError, useToast } from "@/components/ui/toast";
 import { toPlayerTrack, toRemotePreviewPlayerTrack, type TreeTrack } from "@/features/work-detail/media/mediaTreeModel";
 import { queuePlayerTrack } from "@/features/work-detail/media/queuePlayerTrack";
-import { api, type RemoteWorkDetail, type WorkDetail, type WorkProgressSummary } from "@/lib/api";
+import { api, type RemoteWorkDetail, type WorkDetail } from "@/lib/api";
 import { toResolvedPlayerTrack } from "@/player/playbackQueueTracks";
 import { useLibraryPlayer } from "@/player/PlayerProvider";
 
@@ -18,7 +18,6 @@ export function usePersistedWorkPlayback({
   work,
   localDirectoryWork,
   selectedRemoteDetail,
-  playbackCursor,
   hasResumableCursor,
   displayTitle,
   coverUrl,
@@ -29,7 +28,6 @@ export function usePersistedWorkPlayback({
   /** The shown edition, whose local tracks play. */
   localDirectoryWork: WorkDetail | null;
   selectedRemoteDetail: RemoteWorkDetail | null;
-  playbackCursor: WorkProgressSummary | null;
   hasResumableCursor: boolean;
   displayTitle: string | undefined;
   coverUrl: string;
@@ -43,17 +41,18 @@ export function usePersistedWorkPlayback({
   const [isResuming, setIsResuming] = useState(false);
   const titled = <T extends object>(track: T) => (displayTitle ? { ...track, workTitle: displayTitle } : track);
 
-  const playTracks = (tracks: TreeTrack[], locationId: number) => {
+  const playTracks = (tracks: TreeTrack[], locationId: number, startPositionSeconds?: number) => {
     if (!localDirectoryWork || tracks.length === 0) return;
     onPlay();
     player.playQueue(
       tracks.map((track) => titled(toPlayerTrack(track, localDirectoryWork, coverUrl))),
       locationId,
+      startPositionSeconds,
     );
   };
 
   const resumePlayback = async () => {
-    if (!work || !playbackCursor || !hasResumableCursor) return;
+    if (!work || !hasResumableCursor) return;
     setIsResuming(true);
     try {
       const { resume } = await api.getWorkResumeQueue(work.id);
@@ -73,11 +72,12 @@ export function usePersistedWorkPlayback({
     }
   };
 
-  const playRemoteTracks = (tracks: TreeTrack[], locationId: number) => {
+  const playRemoteTracks = (tracks: TreeTrack[], locationId: number, startPositionSeconds?: number) => {
     if (!selectedRemoteDetail || tracks.length === 0) return;
     player.playQueue(
       tracks.map((track) => titled(toRemotePreviewPlayerTrack(track, selectedRemoteDetail))),
       locationId,
+      startPositionSeconds,
     );
   };
 

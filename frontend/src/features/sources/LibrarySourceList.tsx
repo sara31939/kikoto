@@ -1,4 +1,5 @@
 import {
+  FolderTree,
   Globe,
   HardDrive,
   Layers,
@@ -10,18 +11,25 @@ import {
   Settings2,
   Trash2,
 } from "lucide-react";
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 
+import { FailureNotice } from "@/components/failure/FailureNotice";
 import { SettingsSection } from "@/components/settings/SettingsSection";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
+import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
 import type { FileSource, LibraryLayout, LibraryPool } from "@/lib/api";
 import { cn } from "@/lib/tailwindClassNames";
 
-import { remoteSourceHealth, remoteSourceHost } from "./remoteSourceModel";
+import { DLTreeCardsStatus } from "./DLTreeCards";
+import { DLTreeSyncStatus } from "./DLTreeSyncStatus";
+import { OpenListIndexPanel } from "./OpenListIndexPanel";
+import { OpenListIndexStatus } from "./OpenListIndexStatus";
+import { OPENLIST_SOURCE_TYPE, remoteSourceHealth, remoteSourceHost, sourceServesFiles } from "./remoteSourceModel";
+import { useForgetListedSourcesOnChange } from "./useForgetListedSourcesOnChange";
 
 const healthDotClassNames = {
   healthy: "bg-success",
@@ -44,7 +52,8 @@ const localDotClassNames = {
 export function LibrarySourceList({
   localName,
   layout,
-  layoutFailed,
+  layoutError,
+  onReloadLayout,
   reconnectingPool,
   onConfigureStorage,
   onReconnectPool,
@@ -56,6 +65,7 @@ export function LibrarySourceList({
   onEdit,
   onDelete,
   onCheck,
+  onSourceChanged,
   onToggleEnabled,
   renderSourceCheck,
   onOpenSourceCheck,
@@ -63,7 +73,8 @@ export function LibrarySourceList({
 }: {
   localName: string;
   layout: LibraryLayout | null;
-  layoutFailed: boolean;
+  layoutError: unknown;
+  onReloadLayout: () => void;
   reconnectingPool: string | null;
   onConfigureStorage: () => void;
   onReconnectPool: (path: string) => Promise<void>;
@@ -75,6 +86,8 @@ export function LibrarySourceList({
   onEdit: (source: FileSource) => void;
   onDelete: (source: FileSource) => void;
   onCheck: (id: number) => Promise<void>;
+  /** A source an action on its card changed, such as a DLTree Sync now. */
+  onSourceChanged: (source: FileSource) => void;
   onToggleEnabled: (source: FileSource, enabled: boolean) => Promise<void>;
   /** A source's library work check line, or nothing for a source that does not answer work checks. */
   renderSourceCheck?: (source: FileSource) => ReactNode;
@@ -84,6 +97,9 @@ export function LibrarySourceList({
   legacyWorkflowReview?: ReactNode;
 }) {
   const { t } = useTranslation();
+  const [indexSourceId, setIndexSourceId] = useState<number | null>(null);
+  useForgetListedSourcesOnChange(sources);
+  const indexSource = sources.find((source) => source.id === indexSourceId) ?? null;
   return (
     <SettingsSection title={t("maintenance.library.libraries")}>
       <div className="!border-t-0 pb-2">
@@ -91,7 +107,8 @@ export function LibrarySourceList({
         <LocalStorageCards
           localName={localName}
           layout={layout}
-          layoutFailed={layoutFailed}
+          layoutError={layoutError}
+          onReloadLayout={onReloadLayout}
           readOnly={readOnly}
           reconnectingPool={reconnectingPool}
           onConfigureStorage={onConfigureStorage}
@@ -155,6 +172,25 @@ export function LibrarySourceList({
                       />
                     </div>
                     {sourceCheck && <div className="min-w-0 pl-5 text-xs">{sourceCheck}</div>}
+                    {!sourceServesFiles(source) && (
+                      <DLTreeSyncStatus source={source} readOnly={readOnly} onSynced={onSourceChanged} />
+                    )}
+                    {!sourceServesFiles(source) && source.sync?.cards && source.sync.cards.codes > 0 && (
+                      <DLTreeCardsStatus
+                        source={source}
+                        cards={source.sync.cards}
+                        readOnly={readOnly}
+                        onSourceChanged={onSourceChanged}
+                      />
+                    )}
+                    {source.sourceType === OPENLIST_SOURCE_TYPE && source.openListIndex && (
+                      <OpenListIndexStatus
+                        source={{ ...source, openListIndex: source.openListIndex }}
+                        readOnly={readOnly}
+                        panelOpen={indexSourceId === source.id}
+                        onSourceChanged={onSourceChanged}
+                      />
+                    )}
                   </div>
                   <div className="flex items-center justify-end gap-0.5 border-t pt-2">
                     {onOpenSourceCheck && sourceCheck && (
@@ -169,17 +205,31 @@ export function LibrarySourceList({
                         <ListChecks className="h-4 w-4" />
                       </Button>
                     )}
-                    <Button
-                      variant="ghost"
-                      size="icon"
-                      className="h-8 w-8"
-                      aria-label={t("maintenance.library.checkHealth")}
-                      title={t("maintenance.library.checkHealth")}
-                      onClick={() => void onCheck(source.id)}
-                      disabled={readOnly || !source.enabled || checkingSourceId !== null}
-                    >
-                      <RefreshCw className={cn("h-4 w-4", checking && "animate-spin")} />
-                    </Button>
+                    {source.sourceType === OPENLIST_SOURCE_TYPE && (
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        className="h-8 w-8"
+                        aria-label={t("openListIndex.openNamed", { name: source.displayName })}
+                        title={t("openListIndex.open")}
+                        onClick={() => setIndexSourceId(source.id)}
+                      >
+                        <FolderTree className="h-4 w-4" />
+                      </Button>
+                    )}
+                    {sourceServesFiles(source) && (
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        className="h-8 w-8"
+                        aria-label={t("maintenance.library.checkHealth")}
+                        title={t("maintenance.library.checkHealth")}
+                        onClick={() => void onCheck(source.id)}
+                        disabled={readOnly || !source.enabled || checkingSourceId !== null}
+                      >
+                        <RefreshCw className={cn("h-4 w-4", checking && "animate-spin")} />
+                      </Button>
+                    )}
                     <Button
                       variant="ghost"
                       size="icon"
@@ -221,6 +271,14 @@ export function LibrarySourceList({
       </div>
 
       {legacyWorkflowReview && <div className="!border-t-0 mt-5 border-t pt-4">{legacyWorkflowReview}</div>}
+      {indexSource && (
+        <OpenListIndexPanel
+          source={indexSource}
+          readOnly={readOnly}
+          onSummary={(openListIndex) => onSourceChanged({ ...indexSource, openListIndex })}
+          onClose={() => setIndexSourceId(null)}
+        />
+      )}
     </SettingsSection>
   );
 }
@@ -228,7 +286,8 @@ export function LibrarySourceList({
 function LocalStorageCards({
   localName,
   layout,
-  layoutFailed,
+  layoutError,
+  onReloadLayout,
   readOnly,
   reconnectingPool,
   onConfigureStorage,
@@ -236,7 +295,8 @@ function LocalStorageCards({
 }: {
   localName: string;
   layout: LibraryLayout | null;
-  layoutFailed: boolean;
+  layoutError: unknown;
+  onReloadLayout: () => void;
   readOnly: boolean;
   reconnectingPool: string | null;
   onConfigureStorage: () => void;
@@ -244,6 +304,11 @@ function LocalStorageCards({
 }) {
   const { t } = useTranslation();
 
+  if (!layout && layoutError !== null) {
+    return (
+      <FailureNotice size="line" title={t("librarySetup.loadFailed")} error={layoutError} onRetry={onReloadLayout} />
+    );
+  }
   if (!layout) {
     return (
       <LocalCardGrid>
@@ -251,7 +316,7 @@ function LocalStorageCards({
           status="unknown"
           icon={<HardDrive className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />}
           title={localName}
-          subtitle={layoutFailed ? t("librarySetup.loadFailed") : t("common.loading")}
+          subtitle={t("common.loading")}
           onConfigureStorage={onConfigureStorage}
         />
       </LocalCardGrid>
@@ -432,39 +497,38 @@ function ReconnectPoolButton({
 
 /** A loading placeholder with the footprint of the Libraries section: its heading and two card groups. */
 export function LibrarySourceListSkeleton() {
-  const bar = "animate-pulse rounded bg-muted";
   const card = (footer: boolean, key: number) => (
     <Card key={key} className="flex min-w-0 flex-col gap-3 p-3.5">
       <div className="flex min-w-0 items-start gap-2.5">
-        <div className="mt-1.5 h-2.5 w-2.5 shrink-0 animate-pulse rounded-full bg-muted" />
+        <Skeleton className="mt-1.5 h-2.5 w-2.5 shrink-0 rounded-full" />
         <div className="min-w-0 flex-1 space-y-2">
-          <div className={cn(bar, "h-4 w-1/2")} />
-          <div className={cn(bar, "h-3 w-2/3")} />
+          <Skeleton className="h-4 w-1/2" />
+          <Skeleton className="h-3 w-2/3" />
         </div>
       </div>
       {footer && (
         <div className="flex items-center justify-end gap-0.5 border-t pt-2">
           {Array.from({ length: 3 }, (_, index) => (
-            <div key={index} className={cn(bar, "h-8 w-8 rounded-md")} />
+            <Skeleton key={index} className="h-8 w-8 rounded-md" />
           ))}
         </div>
       )}
     </Card>
   );
   return (
-    <div className="min-w-0" aria-hidden="true">
+    <div className="skeleton-reveal min-w-0" aria-hidden="true">
       <div className="border-b pb-2.5">
-        <div className={cn(bar, "h-4 w-24")} />
+        <Skeleton className="h-4 w-24" />
       </div>
       <div className="pb-2">
         <div className="pb-2 pt-3">
-          <div className={cn(bar, "h-3 w-16")} />
+          <Skeleton className="h-3 w-16" />
         </div>
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">{card(false, 0)}</div>
       </div>
       <div>
         <div className="pb-2 pt-3">
-          <div className={cn(bar, "h-3 w-20")} />
+          <Skeleton className="h-3 w-20" />
         </div>
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">{[1, 2].map((key) => card(true, key))}</div>
       </div>

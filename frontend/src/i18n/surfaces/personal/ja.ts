@@ -33,7 +33,6 @@ export const personalJapanese = {
       nameInvalid: "1〜40 文字で入力してください。",
       nameDuplicate: "同じ名前のタグがすでにあります。代わりにタグを統合してください。",
       renameConfirm: "名前を変更",
-      renamed: "タグの名前を変更しました。",
       renameFailed: "タグの名前を変更できませんでした。",
       mergeTitle: "「{{name}}」を統合",
       mergeDescription:
@@ -43,13 +42,11 @@ export const personalJapanese = {
       mergeNoTargets: "一致するほかのタグはありません。",
       mergeTargetsFailed: "統合先のタグを読み込めませんでした。",
       mergeConfirm: "タグを統合",
-      merged: "「{{source}}」を「{{target}}」に統合しました。",
       mergeFailed: "タグを統合できませんでした。",
       deleteTitle: "「{{name}}」を削除しますか？",
       deleteDescription: "このタグは {{count}} 件の項目から外されます。項目自体は変更されません。",
       deleteUnused: "このタグを使っている項目はありません。",
       deleteConfirm: "タグを削除",
-      deleted: "タグを削除しました。",
       deleteFailed: "タグを削除できませんでした。",
     },
     history: {
@@ -109,7 +106,7 @@ export const personalJapanese = {
       notes:
         "実際に音声が再生されている時間だけを記録します。一時停止、読み込み待ち、シーク中は含みません。日付のないインポート済みの合計は「すべて」にのみ含まれます。",
       timeZone: "1 日は {{zone}} の午前 0 時に始まります。",
-      timeZoneAuto: "1 日は {{zone}}（この端末のタイムゾーン）の午前 0 時に始まります。",
+      timeZoneAuto: "1 日は {{zone}}（このデバイスのタイムゾーン）の午前 0 時に始まります。",
       changeTimeZone: "タイムゾーンを変更",
       yearLabel: "年",
       hours: {
@@ -170,8 +167,8 @@ export const personalJapanese = {
             high: "評価は一般より甘めです。",
             low: "評価は一般より厳しめです。",
           },
-          marks_one: "マークした {{count}} 作品のうち、{{finished}}% が聴取済み、{{relisten}}% が再聴です。",
-          marks_other: "マークした {{count}} 作品のうち、{{finished}}% が聴取済み、{{relisten}}% が再聴です。",
+          marks_one: "マークした {{count}} 作品のうち、完了が {{finished}}%、再聴取が {{relisten}}% です。",
+          marks_other: "マークした {{count}} 作品のうち、完了が {{finished}}%、再聴取が {{relisten}}% です。",
         },
       },
       highlights: {
@@ -198,9 +195,8 @@ export const personalJapanese = {
       statisticsFailed: "聴取統計を読み込めませんでした。",
       clear: "履歴を消去",
       clearTitle: "聴取履歴を消去しますか？",
-      clearDescription: "聴取セッションと統計を完全に削除します。再生の進捗、再開位置、聴取マークは保持されます。",
+      clearDescription: "聴取セッションと統計を完全に削除します。再生の進捗、再開位置、クイックマークは保持されます。",
       clearConfirm: "履歴を消去",
-      cleared: "聴取履歴を消去しました。",
       clearFailed: "聴取履歴を消去できませんでした。",
       calendar: {
         title: "聴取カレンダー",
@@ -244,12 +240,12 @@ export const personalJapanese = {
       },
     },
     insights: {
-      dataHint: "マーク、評価、進行状況、タグ、リストをエクスポートまたはインポートします。",
+      dataHint: "クイックマーク、評価、進行状況、タグ、リストをエクスポートまたはインポートします。",
     },
     userData: {
       exportTitle: "エクスポート",
       exportDescription:
-        "再生マーク、評価、メモ、再生位置、累計再生時間、個人タグ、お気に入りリストを JSON ファイルとしてダウンロードします。メディアファイル、ソース設定、認証情報、日別履歴は含まれません。",
+        "クイックマーク、評価、メモ、再生位置、累計聴取時間、個人タグ、お気に入りリストを JSON ファイルとしてダウンロードします。メディアファイル、ソース設定、認証情報、日別履歴は含まれません。",
       exportAction: "エクスポートをダウンロード",
       exporting: "エクスポートを準備中...",
       exported: "エクスポートを保存しました。",
@@ -264,13 +260,13 @@ export const personalJapanese = {
       },
       sourceHints: {
         kikoeru:
-          "1 つのアカウントのレビュー配列、reviews 配列、または API の works 配列に対応します。コードは primaryCode または source_id から取得し、数値の work_id は一部のフォークが使う型付きの BJ・VJ・CC ID を含めて作品番号として扱います。",
+          "1 つのアカウントのレビュー配列、reviews 配列、または API の works 配列に対応します。コードは primaryCode または source_id から取得し、数値の work_id は一部のフォークが使う型付きの BJ・VJ・CC ID を含めて作品コードとして扱います。",
         kikoeruAccount:
-          "このサーバーが Kikoeru サーバーにサインインし、レビュー、進捗、プレイリストを読み取ります。読み取りのみで、Kikoeru 側のデータは変更しません。",
+          "このサーバーが Kikoeru サーバーにログインし、レビュー、進捗、プレイリストを読み取ります。読み取りのみで、Kikoeru 側のデータは変更しません。",
         kikoeruDatabase:
           "オープンソース版 Kikoeru の SQLite データベースから 1 つのアカウントのレビューと進捗を読み取ります。このデータベースにプレイリストは含まれません。",
       },
-      kikoeruMapping: "Kikoeru の進捗は次の聴取マークに対応します：",
+      kikoeruMapping: "Kikoeru の進捗は次のクイックマークに対応します：",
       kikoeru: {
         server: "サーバー",
         loadingOptions: "読み込み中...",
@@ -280,16 +276,16 @@ export const personalJapanese = {
           "Kikoeru の API アドレスです。Web のアドレスと異なる場合があります。ページのパスやクエリは含めないでください。",
         privateAllowed: "このアカウントは LAN やプライベートアドレスも入力できます。",
         privateBlocked: "公開アドレスのみ使用できます。管理者は LAN アドレスを許可できます。",
-        auth: "サインイン",
+        auth: "ログイン",
         authModes: {
           none: "なし",
           bearer: "トークン",
           signIn: "ユーザー名とパスワード",
         },
         authHints: {
-          none: "サインインを無効にしているサーバー専用です。",
-          bearer: "Kikoeru の Web アプリがサインイン後に保持するトークンです。一度だけ送信し、保存しません。",
-          signIn: "ユーザー名とパスワードはサインイン時に一度だけ送信し、保存しません。",
+          none: "ログインを無効にしているサーバー専用です。",
+          bearer: "Kikoeru の Web アプリがログイン後に保持するトークンです。一度だけ送信し、保存しません。",
+          signIn: "ユーザー名とパスワードはログイン時に一度だけ送信し、保存しません。",
         },
         fields: {
           bearer: "トークン",
@@ -299,7 +295,7 @@ export const personalJapanese = {
         read: "アカウントのデータを読み取る",
         reading: "アカウントのデータを読み取り中...",
         databaseUser: "Kikoeru のユーザー名",
-        databaseUserHint: "このアカウントのレビューのみ読み取ります。サインインを無効にしたサーバーでは admin です。",
+        databaseUserHint: "このアカウントのレビューのみ読み取ります。ログインを無効にしたサーバーでは admin です。",
         databaseFile: "データベースファイル",
         databaseFileHint:
           "オープンソース版 Kikoeru の SQLite ファイル（最大 512 MiB）。Kikoeru の停止中またはアイドル時にコピーしてください。",
@@ -310,7 +306,7 @@ export const personalJapanese = {
         loaded:
           "{{works}} 作品と {{playlists}} 件のリストを読み取りました。プレビューを確認してから取り込んでください。",
         skipped:
-          "使用できる作品番号がない {{skippedWorks}} 作品と {{skippedPlaylistItems}} 件のリスト項目をスキップしました。",
+          "使用できる作品コードがない {{skippedWorks}} 作品と {{skippedPlaylistItems}} 件のリスト項目をスキップしました。",
         playlistsUnsupported: "この取り込み元にはプレイリストがないため、レビューと進捗のみ取り込みます。",
         clearLoaded: "読み取ったデータを破棄",
         playlistNames: {
@@ -318,9 +314,9 @@ export const personalJapanese = {
           marked: "Kikoeru マーク",
         },
         readErrors: {
-          invalid: "アドレスとサインイン情報を確認してください。",
+          invalid: "アドレスとログイン情報を確認してください。",
           risk: "先にリスクの説明を確認してください。",
-          unauthorized: "Kikoeru サーバーがサインインまたはトークンを拒否しました。",
+          unauthorized: "Kikoeru サーバーがログインまたはトークンを拒否しました。",
           destination: "このアカウントではこのアドレスに接続できません。",
           source_missing: "選択した取り込み元は利用できなくなりました。",
           unsupported: "このアドレスは Kikoeru API として応答しませんでした。API アドレスか確認してください。",
@@ -346,7 +342,7 @@ export const personalJapanese = {
             credentials:
               "トークンまたはパスワードはこの Kikoto サーバーに送信され、サーバーが代わりに Kikoeru に接続します。この読み取りにのみ使い、保存やログへの記録はしませんが、このサーバーの運営者は技術的に取得できます。",
             serverSeesKikoto:
-              "Kikoeru サーバーには、このサーバーのネットワークアドレスからのサインインとして見えます。第三者のサイトではアカウントが警告や制限の対象になる場合があります。サイトの規約に従ってください。",
+              "Kikoeru サーバーには、このサーバーのネットワークアドレスからのログインとして見えます。第三者のサイトではアカウントが警告や制限の対象になる場合があります。サイトの規約に従ってください。",
             longLived:
               "トークンはアカウントそのものとして機能し、長期間有効な場合があります。自分のアカウントのトークンのみ入力してください。",
             manualAddress:
@@ -386,7 +382,7 @@ export const personalJapanese = {
       conflictHints: {
         keep: "すでに個人データがある作品はスキップされ、既存のリストも保持されます。",
         overwrite:
-          "マーク、メモ、作品タグ、一致した進捗、同名のリストをファイルの内容で置き換えます。累計聴取時間は大きい方を保持します。",
+          "クイックマーク、メモ、作品タグ、一致した進捗、同名のリストをファイルの内容で置き換えます。累計聴取時間は大きい方を保持します。",
       },
       preview: "プレビュー",
       previewing: "ファイルを確認中...",
@@ -414,8 +410,6 @@ export const personalJapanese = {
         read_only: "このインスタンスは読み取り専用です。",
         unavailable: "サーバーを利用できません。もう一度お試しください。",
       },
-      previewFailed: "プレビューに失敗しました",
-      importFailed: "インポートに失敗しました",
     },
   },
   timeZone: {

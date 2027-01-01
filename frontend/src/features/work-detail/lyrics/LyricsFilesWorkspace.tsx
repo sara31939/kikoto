@@ -15,14 +15,13 @@ import { useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 
+import { FailureNotice } from "@/components/failure/FailureNotice";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { FloatingSelect, type FloatingSelectOption } from "@/components/ui/floating-select";
 import { ConfirmMediaBatchDeleteDialog } from "@/features/work-detail/dialogs/ConfirmMediaBatchDeleteDialog";
 import {
   buildFolderEditTree,
-  folderEditSelectedBytes,
-  withFolderEditPaths,
   type FolderEditFile,
   type FolderEditTarget,
 } from "@/features/work-detail/folder-edit/folderEditModel";
@@ -34,9 +33,17 @@ import {
   ResultNode,
   SelectionNode,
 } from "@/features/work-detail/folder-edit/FolderEditPanes";
-import type { FileWorkspacePlace } from "@/features/work-detail/folder-edit/fileWorkspaceModel";
+import {
+  folderEditResourceChanges,
+  type FileWorkspacePlace,
+} from "@/features/work-detail/folder-edit/fileWorkspaceModel";
+import {
+  ResourceFilesBody,
+  SelectAllNone,
+  useResourceSelection,
+} from "@/features/work-detail/folder-edit/FileWorkspaceSelection";
 import { PlaceBadge, placeTone } from "@/features/work-detail/folder-edit/FolderWorkspaceTools";
-import { lyricsEditResourceChanges, type LyricsEditResource } from "@/features/work-detail/lyrics/lyricsEditModel";
+import type { LyricsEditResource } from "@/features/work-detail/lyrics/lyricsEditModel";
 import { lyricsFileTrackCounts, managedLyricsLanguage } from "@/features/work-detail/lyrics/managedLyricsModel";
 import { useLyricsEditWorkspace, type LyricsEditWorkspace } from "@/features/work-detail/lyrics/useLyricsEditWorkspace";
 import { formatBytes } from "@/features/work-detail/media/mediaTreeModel";
@@ -50,14 +57,13 @@ type LyricsPane = "sources" | "select" | "result";
 
 /** A select value cannot be empty, so every language has its own. */
 const allLanguagesValue = "all";
-const noFiles: FolderEditFile[] = [];
-const noSelection: ReadonlySet<string> = new Set();
 
 /**
  * Edits the lyrics Kikoto manages in one local folder of a work, in three
  * columns: where lyrics can come from, the lyrics files of the chosen place,
- * and the managed lyrics as they will be. The managed lyrics are the first
- * place; clearing a file there deletes it.
+ * and the managed lyrics as they will be, which take no column while there are
+ * none. The managed lyrics are the first place; clearing a file there deletes
+ * it.
  */
 export function LyricsFilesWorkspace({
   workId,
@@ -95,7 +101,7 @@ export function LyricsFilesWorkspace({
   );
   const workspace = useLyricsEditWorkspace({ target, items, canAssign, startInFolderLyrics, localOnly, onApplied });
   const [pane, setPane] = useState<LyricsPane>(startInFolderLyrics ? "select" : "sources");
-  const [confirmation, setConfirmation] = useState<{ step: 1 | 2; targets: MediaDeleteTarget[] } | null>(null);
+  const [confirmation, setConfirmation] = useState<MediaDeleteTarget[] | null>(null);
   const trackCounts = useMemo(() => lyricsFileTrackCounts(items), [items]);
   const tracksByLocation = useMemo(() => {
     const counts = new Map<number, number>();
@@ -125,7 +131,7 @@ export function LyricsFilesWorkspace({
     return () => onBusyChange(false);
   }, [applying, onBusyChange]);
   const startApply = () => {
-    if (removalTargets.length > 0) setConfirmation({ step: 1, targets: removalTargets });
+    if (removalTargets.length > 0) setConfirmation(removalTargets);
     else void workspace.apply();
   };
   const paneCounts: Record<LyricsPane, number> = {
@@ -136,6 +142,8 @@ export function LyricsFilesWorkspace({
         entry.state !== "remove" && entry.state !== "excluded" && entry.state !== "moved" && entry.state !== "replaced",
     ).length,
   };
+  // The managed column also chooses among the work's folders.
+  const showsManaged = workspace.result.length > 0 || folders.length > 1;
   const paneLabels: Record<LyricsPane, string> = {
     sources: t("folderEdit.pane.sources"),
     select: t("folderEdit.pane.select"),
@@ -154,10 +162,13 @@ export function LyricsFilesWorkspace({
         onChange={setPane}
       />
       <div
-        className="flex min-h-0 flex-1 flex-col lg:grid lg:grid-cols-[17rem_minmax(0,1fr)_minmax(0,25rem)]"
+        className={cn(
+          "flex min-h-0 flex-1 flex-col lg:grid",
+          showsManaged ? "lg:grid-cols-[17rem_minmax(0,1fr)_minmax(0,25rem)]" : "lg:grid-cols-[17rem_minmax(0,1fr)]",
+        )}
         data-kikoto-lyrics-files=""
       >
-        <ResourceColumn
+        <LyricsSourcesColumn
           workspace={workspace}
           active={pane === "sources"}
           onSelect={(resource) => {
@@ -165,12 +176,13 @@ export function LyricsFilesWorkspace({
             setPane("select");
           }}
         />
-        <SelectionColumn workspace={workspace} active={pane === "select"} tracksByLocation={tracksByLocation} />
-        <ResultColumn
+        <LyricsFilesColumn workspace={workspace} active={pane === "select"} tracksByLocation={tracksByLocation} />
+        <ManagedLyricsColumn
           workspace={workspace}
           folder={folder}
           folders={folders}
           active={pane === "result"}
+          wide={showsManaged}
           onFolderChange={onFolderChange}
         />
       </div>
@@ -184,12 +196,9 @@ export function LyricsFilesWorkspace({
         // The confirmation is its own dialog beside the lyrics manager, not inside it.
         createPortal(
           <ConfirmMediaBatchDeleteDialog
-            targets={confirmation.targets}
-            mode="files_only"
-            step={confirmation.step}
+            targets={confirmation}
             deleting={workspace.applying}
             onCancel={() => setConfirmation(null)}
-            onContinue={() => setConfirmation({ ...confirmation, step: 2 })}
             onConfirm={() => {
               setConfirmation(null);
               void workspace.apply();
@@ -201,7 +210,7 @@ export function LyricsFilesWorkspace({
   );
 }
 
-function resourceTitle(resource: LyricsEditResource, t: (key: string) => string) {
+function lyricsResourceTitle(resource: LyricsEditResource, t: (key: string) => string) {
   if (resource.kind === "current") return t("lyricsFiles.managed");
   if (resource.kind === "folder") return t("lyricsFiles.thisFolder");
   return languageLabel(resource.editionLanguage, t);
@@ -233,7 +242,7 @@ function managedLanguageSummary(files: readonly FolderEditFile[], t: (key: strin
     .join(" · ");
 }
 
-function ResourceColumn({
+function LyricsSourcesColumn({
   workspace,
   active,
   onSelect,
@@ -281,7 +290,7 @@ function ResourceColumn({
                   key={resource.id}
                   icon={resourceIcons[resource.kind]}
                   stripe={placeTone[lyricsResourcePlace(resource)].band}
-                  title={resourceTitle(resource, t)}
+                  title={lyricsResourceTitle(resource, t)}
                   noteTone={resource.offline ? "warning" : "muted"}
                   note={
                     resource.offline
@@ -294,7 +303,7 @@ function ResourceColumn({
                   detail={languages || (resource.kind === "remote" ? resource.sourceName : resource.rootPath)}
                   removes={resource.kind === "current"}
                   selected={workspace.activeResource.id === resource.id}
-                  changes={lyricsEditResourceChanges(
+                  changes={folderEditResourceChanges(
                     resource,
                     state?.status === "ready" ? state.files : undefined,
                     workspace.selection[resource.id],
@@ -311,12 +320,12 @@ function ResourceColumn({
               </div>
             )}
             {group.key === statusGroup && workspace.sourcesStatus === "error" && (
-              <div className="space-y-1.5 px-1 text-xs text-muted-foreground" role="alert">
-                <div>{t("folderEdit.sourcesFailed")}</div>
-                <Button variant="outline" size="sm" onClick={workspace.retrySources}>
-                  {t("folderEdit.retry")}
-                </Button>
-              </div>
+              <FailureNotice
+                size="line"
+                title={t("folderEdit.sourcesFailed")}
+                error={workspace.sourcesError}
+                onRetry={workspace.retrySources}
+              />
             )}
             {group.items.length === 0 && group.empty && workspace.sourcesStatus === "ready" && (
               <div className="px-1 text-xs text-muted-foreground">{group.empty}</div>
@@ -328,7 +337,7 @@ function ResourceColumn({
   );
 }
 
-function SelectionColumn({
+function LyricsFilesColumn({
   workspace,
   active,
   tracksByLocation,
@@ -339,28 +348,16 @@ function SelectionColumn({
 }) {
   const { t } = useTranslation();
   const resource = workspace.activeResource;
-  const state = workspace.files[resource.id];
-  const files = state?.status === "ready" ? state.files : noFiles;
-  const selected = workspace.selection[resource.id] ?? noSelection;
+  const selection = useResourceSelection(workspace, resource.id);
+  const { files, selected, selectedCount, bytes, setIncluded } = selection;
   const tree = useMemo(() => buildFolderEditTree(files), [files]);
-  const allPaths = useMemo(() => files.map((file) => file.path), [files]);
-  const selectedCount = files.filter((file) => selected.has(file.path)).length;
-  const bytes = folderEditSelectedBytes(files, selected);
   const language = workspace.language(resource);
   const place = lyricsResourcePlace(resource);
   const PlaceIcon = resourceIcons[resource.kind];
+  // A managed file is kept or deleted; a file of any other place is added.
+  const managed = resource.kind === "current";
   // Selected lyrics wait for their language before anything is planned.
   const needsLanguage = language === null && selectedCount > 0;
-  const setIncluded = (paths: readonly string[], included: boolean) =>
-    workspace.setSelected(resource.id, withFolderEditPaths(selected, paths, included));
-  const hint =
-    resource.kind === "current"
-      ? t("lyricsFiles.managedHint")
-      : resource.kind === "folder"
-        ? t(workspace.folderMode === "move" ? "lyricsFiles.folderMoveHint" : "lyricsFiles.folderCopyHint")
-        : resource.kind === "local"
-          ? t("lyricsFiles.localHint")
-          : t("lyricsFiles.remoteHint", { source: resource.sourceName });
   const languageOptions: FloatingSelectOption[] = lyricsLanguages.map(([value, labelKey]) => ({
     value: value || allLanguagesValue,
     label: t(labelKey),
@@ -368,48 +365,38 @@ function SelectionColumn({
   return (
     <section
       aria-label={t("folderEdit.pane.select")}
-      className={cn("min-h-0 flex-1 flex-col bg-card lg:flex lg:border-r", active ? "flex" : "hidden")}
+      className={cn("min-h-0 flex-1 flex-col bg-card lg:flex", active ? "flex" : "hidden")}
     >
       <div className="shrink-0 border-b">
         <div className={cn("h-1", placeTone[place].band)} aria-hidden="true" />
-        <div className="flex items-center justify-between gap-3 px-3 pb-2 pt-2.5 lg:px-4">
+        <div className="flex items-center justify-between gap-3 px-3 py-2.5 lg:px-4">
           <div className="flex min-w-0 items-start gap-2.5">
             <PlaceIcon className={cn("mt-0.5 h-4 w-4 shrink-0", placeTone[place].text)} aria-hidden="true" />
             <div className="min-w-0">
               <div className="flex min-w-0 items-center gap-2">
-                <span className="truncate text-sm font-medium">{resourceTitle(resource, t)}</span>
+                <span className="truncate text-sm font-medium">{lyricsResourceTitle(resource, t)}</span>
                 {(resource.kind === "local" || resource.kind === "remote") && (
                   <span className="shrink-0 font-mono text-xs text-muted-foreground">{resource.editionCode}</span>
                 )}
                 {place !== "local" && <PlaceBadge place={place} />}
               </div>
               <div className="mt-0.5 truncate text-xs tabular-nums text-muted-foreground">
-                {t("folderEdit.selectionSummary", { selected: selectedCount, total: files.length })}
+                {t(managed ? "fileWorkspace.keptSummary" : "folderEdit.selectionSummary", {
+                  selected: selectedCount,
+                  total: files.length,
+                })}
                 {selectedCount > 0 && bytes > 0 ? ` · ${formatBytes(bytes)}` : ""}
               </div>
             </div>
           </div>
-          <div className="-mr-2 flex shrink-0 gap-1">
-            <Button
-              variant="ghost"
-              size="sm"
-              disabled={workspace.applying || files.length === 0}
-              onClick={() => setIncluded(allPaths, true)}
-            >
-              {t("remoteFetch.all")}
-            </Button>
-            <Button
-              variant="ghost"
-              size="sm"
-              disabled={workspace.applying || files.length === 0}
-              onClick={() => setIncluded(allPaths, false)}
-            >
-              {t("remoteFetch.none")}
-            </Button>
-          </div>
+          <SelectAllNone
+            selection={selection}
+            applying={workspace.applying}
+            allLabel={managed ? t("fileWorkspace.keepAll") : undefined}
+            noneLabel={managed ? t("fileWorkspace.deleteAll") : undefined}
+          />
         </div>
-        <p className="px-3 pb-2.5 text-xs text-muted-foreground lg:px-4">{hint}</p>
-        {resource.kind !== "current" && (
+        {!managed && (
           <div className="mx-3 mb-3 grid grid-cols-1 gap-x-3 gap-y-1.5 sm:grid-cols-[auto_minmax(0,1fr)] sm:items-center sm:gap-y-2 rounded-lg border bg-muted/30 p-2.5 lg:mx-4">
             <span className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
               <Languages className="h-3.5 w-3.5" aria-hidden="true" />
@@ -492,60 +479,53 @@ function SelectionColumn({
           </div>
         )}
       </div>
-      <div className="app-scroll min-h-0 flex-1 overflow-auto overscroll-contain px-2 py-2">
-        {!state || state.status === "loading" ? (
-          <PaneNote>
-            <Loader2 className="h-4 w-4 animate-spin" />
-            {t("folderEdit.loadingFiles")}
-          </PaneNote>
-        ) : state.status === "error" ? (
-          <PaneNote>
-            {t("folderEdit.filesFailed")}
-            <Button variant="outline" size="sm" onClick={() => workspace.retryResource(resource)}>
-              {t("folderEdit.retry")}
-            </Button>
-          </PaneNote>
-        ) : files.length === 0 ? (
-          <PaneNote>
+      <ResourceFilesBody
+        state={selection.state}
+        empty={
+          <>
             <PlaceIcon className="h-5 w-5" aria-hidden="true" />
-            {t(resource.kind === "current" ? "lyricsFiles.emptyResult" : "lyricsFiles.noLyricsFiles")}
-          </PaneNote>
-        ) : (
-          <SelectionNode
-            // Folder open state belongs to the resource it was opened in.
-            key={resource.id}
-            node={tree}
-            depth={0}
-            selected={selected}
-            disabled={workspace.applying}
-            onToggle={setIncluded}
-            meta={(file) => {
-              const tracks = file.locationId === null ? 0 : (tracksByLocation.get(file.locationId) ?? 0);
-              return tracks > 0 ? (
-                <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
-                  {t("lyricsManager.usedByTracks", { count: tracks })}
-                </span>
-              ) : null;
-            }}
-            isRoot
-          />
-        )}
-      </div>
+            {t(managed ? "lyricsFiles.emptyResult" : "lyricsFiles.noLyricsFiles")}
+          </>
+        }
+        onRetry={() => workspace.retryResource(resource)}
+      >
+        <SelectionNode
+          // Folder open state belongs to the resource it was opened in.
+          key={resource.id}
+          node={tree}
+          depth={0}
+          selected={selected}
+          disabled={workspace.applying}
+          onToggle={setIncluded}
+          meta={(file) => {
+            const tracks = file.locationId === null ? 0 : (tracksByLocation.get(file.locationId) ?? 0);
+            return tracks > 0 ? (
+              <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
+                {t("lyricsManager.usedByTracks", { count: tracks })}
+              </span>
+            ) : null;
+          }}
+          isRoot
+        />
+      </ResourceFilesBody>
     </section>
   );
 }
 
-function ResultColumn({
+function ManagedLyricsColumn({
   workspace,
   folder,
   folders,
   active,
+  wide,
   onFolderChange,
 }: {
   workspace: LyricsEditWorkspace;
   folder: WorkFolderLocation;
   folders: WorkFolderLocation[];
   active: boolean;
+  /** Whether it takes a column of its own where the columns sit side by side. */
+  wide: boolean;
   onFolderChange: (folderId: number) => void;
 }) {
   const { t } = useTranslation();
@@ -555,7 +535,11 @@ function ResultColumn({
   return (
     <section
       aria-label={t("lyricsFiles.managed")}
-      className={cn("min-h-0 flex-1 flex-col bg-card lg:flex", active ? "flex" : "hidden")}
+      className={cn(
+        "min-h-0 flex-1 flex-col bg-card",
+        wide ? "lg:flex lg:border-l" : "lg:hidden",
+        active ? "flex" : "hidden",
+      )}
     >
       <div className={cn("shrink-0 border-b", placeTone.target.surface)}>
         <div className={cn("h-1", placeTone.target.band)} aria-hidden="true" />
@@ -639,14 +623,14 @@ function LyricsFilesFooter({
         aria-live="polite"
         className="flex min-h-8 min-w-0 basis-full items-center gap-2 text-sm sm:basis-0 sm:flex-1"
       >
-        {workspace.planFailed ? (
-          <>
-            <AlertTriangle className="h-4 w-4 shrink-0 text-error" />
-            <span className="truncate text-error-foreground">{t("folderEdit.planFailed")}</span>
-            <Button variant="ghost" size="sm" className="shrink-0 px-2" onClick={workspace.retryPlan}>
-              {t("folderEdit.retry")}
-            </Button>
-          </>
+        {workspace.planError !== null ? (
+          <FailureNotice
+            className="flex-1 py-1"
+            size="line"
+            title={t("folderEdit.planFailed")}
+            error={workspace.planError}
+            onRetry={workspace.retryPlan}
+          />
         ) : workspace.applying ? (
           <>
             <Loader2 className="h-4 w-4 shrink-0 animate-spin text-muted-foreground" />
@@ -720,7 +704,10 @@ function LyricsFilesFooter({
         <Button variant="ghost" onClick={onClose} disabled={workspace.applying}>
           {t("content.close")}
         </Button>
-        <Button onClick={onApply} disabled={readiness !== "ready" || workspace.applying || workspace.planFailed}>
+        <Button
+          onClick={onApply}
+          disabled={readiness !== "ready" || workspace.applying || workspace.planError !== null}
+        >
           <CheckCircle2 className="h-4 w-4" />
           {t("folderEdit.apply")}
         </Button>

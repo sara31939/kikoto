@@ -218,7 +218,7 @@ func (s *Server) enqueueUnlinkedWorkSourceCheck(ctx context.Context, actorUserID
 	`, actorUserID, strconv.FormatInt(runID, 10), mustJSON(map[string]any{"queued": len(canonicalIDs), "skipped": len(skipped)})); err != nil {
 		return unlinkedWorkSourceCheckResult{}, err
 	}
-	if err := tx.Commit(); err != nil {
+	if err := s.workflowStore.CommitQueuedJob(tx); err != nil {
 		return unlinkedWorkSourceCheckResult{}, err
 	}
 	return unlinkedWorkSourceCheckResult{RunID: runID, JobID: jobID, Status: "queued", Queued: len(canonicalIDs), Skipped: skipped}, nil
@@ -227,17 +227,17 @@ func (s *Server) enqueueUnlinkedWorkSourceCheck(ctx context.Context, actorUserID
 func (s *Server) executeUnlinkedWorkSourceCheckJob(ctx context.Context, job workflowJobRecord) error {
 	var payload unlinkedWorkSourceCheckPayload
 	if err := decodeWorkflowJobPayload(job.PayloadJSON, &payload); err != nil {
-		s.failJobOrLog(ctx, job, err.Error())
+		s.failJobOrLog(ctx, job, err)
 		return err
 	}
 	checkpoint := unlinkedWorkSourceCheckCheckpoint{CompletedWorkIDs: []int64{}}
 	if err := decodeWorkflowJobCheckpointDetail(job.CheckpointJSON, &checkpoint); err != nil {
-		s.failJobOrLog(ctx, job, err.Error())
+		s.failJobOrLog(ctx, job, err)
 		return err
 	}
 	healthySourceIDs, err := s.healthyRemoteSourceIDsForAvailability(ctx, 0)
 	if err != nil {
-		s.failJobOrLog(ctx, job, err.Error())
+		s.failJobOrLog(ctx, job, err)
 		return err
 	}
 	checkpoint.HealthySources = len(healthySourceIDs)
@@ -251,7 +251,7 @@ func (s *Server) executeUnlinkedWorkSourceCheckJob(ctx context.Context, job work
 		}
 		outcome, err := s.processUnlinkedWorkSourceCheck(ctx, workID, healthySourceIDs)
 		if err != nil {
-			s.failJobOrLog(ctx, job, err.Error())
+			s.failJobOrLog(ctx, job, err)
 			return err
 		}
 		checkpoint.Checked += outcome.Checked
@@ -310,22 +310,11 @@ func unlinkedWorkSourceCheckOutput(checkpoint unlinkedWorkSourceCheckCheckpoint)
 }
 
 func (s *Server) finishUnlinkedWorkSourceCheckJob(ctx context.Context, job workflowJobRecord, output map[string]any) error {
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
-	if _, err := tx.ExecContext(ctx, "UPDATE workflow_node_run SET status = 'succeeded', output_json = ?, finished_at = CURRENT_TIMESTAMP WHERE id = ?", mustJSON(output), job.NodeRunID); err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(ctx, `UPDATE workflow_job SET status = 'succeeded', progress_current = progress_total,
-		locked_by = '', locked_at = NULL, heartbeat_at = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ?`, job.ID); err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(ctx, "UPDATE workflow_run SET status = 'succeeded', summary_json = ?, finished_at = CURRENT_TIMESTAMP WHERE id = ?", mustJSON(output), job.RunID); err != nil {
-		return err
-	}
-	return tx.Commit()
+	_, err := s.finishClaimedJob(ctx, job, workflow.JobResult{
+		Status: "succeeded", Summary: output,
+		Nodes: []workflow.NodeResult{{NodeRunID: job.NodeRunID, Output: output}},
+	}, nil)
+	return err
 }
 
 func (s *Server) deleteUnlinkedWorkFamilies(ctx context.Context, actorUserID int64, workIDs []int64) (unlinkedWorkDeleteResult, error) {
@@ -515,7 +504,7 @@ func loadUnlinkedWorkFamilyMembers(ctx context.Context, queryer unlinkedWorkQuer
 	if err != nil {
 		return members, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	for rows.Next() {
 		var memberID int64
 		var memberCode string

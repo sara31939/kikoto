@@ -1,15 +1,17 @@
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
-import type { PageID } from "@/app/navigation";
-import { NotFoundPage } from "@/app/NotFoundPage";
+import { NotFoundPage } from "@/components/NotFoundPage";
+import { PageTitleHeldProvider } from "@/components/pageTitle";
 import {
   announceWorkDetailPlay,
   announceWorkDetailUserState,
   announceWorkDetailWorksChanged,
-} from "@/app/workDetailEvents";
-import { workDetailCodeFromLocation } from "@/app/workDetailNavigation";
+} from "@/lib/workDetailEvents";
+import type { PageID } from "@/lib/appPages";
+import { workDetailCodeFromLocation } from "@/lib/workDetailNavigation";
 import { useAuth } from "@/auth/AuthProvider";
+import { Skeleton } from "@/components/ui/skeleton";
 import { toastFromError, useToast } from "@/components/ui/toast";
 import { PersistedWorkDetailController, RemoteOnlyWorkDetailController } from "@/features/work-detail/lazyWorkDetail";
 import { api, type LibrarySource, type ListeningStatus } from "@/lib/api";
@@ -23,6 +25,10 @@ import {
   remoteTargetFromLocation,
 } from "@/pages/library/libraryRoutes";
 import { useLibraryWorkDetail } from "@/pages/library/useLibraryWorkDetail";
+import { workLoadStatus, workRefusedByServer } from "@/pages/library/workLoadFailure";
+import { OfflineWorkDetail } from "@/features/work-detail/offline/OfflineWorkDetail";
+import { markDownloadUnavailable } from "@/features/work-detail/offline/useOfflineRemap";
+import { useOfflineWork } from "@/hooks/useOfflineDownloads";
 import { WorkLoadFailed } from "@/pages/library/WorkLoadFailed";
 
 type WorkDetailRoute = { code: string | null; path: string; search: string };
@@ -43,10 +49,13 @@ export function WorkDetailPage({
   active,
   ownerPage,
   fallbackLocation,
+  offline = false,
 }: {
   active: boolean;
   ownerPage: PageID;
   fallbackLocation: string;
+  /** Offline mode: a downloaded work opens from this device, and nothing is asked of the server. */
+  offline?: boolean;
 }) {
   const auth = useAuth();
   const toast = useToast();
@@ -68,17 +77,21 @@ export function WorkDetailPage({
   }, []);
 
   useEffect(() => {
-    if (!active || sourcesLoaded.current) return;
-    return startLoad((signal) => api.listLibrarySources(signal), {
-      onSuccess: (items) => {
-        sourcesLoaded.current = true;
-        setSources(items);
-        setSourcesSettled(true);
+    if (!active || offline || sourcesLoaded.current) return;
+    return startLoad(
+      (signal) => api.listLibrarySources(signal),
+      {
+        onSuccess: (items) => {
+          sourcesLoaded.current = true;
+          setSources(items);
+          setSourcesSettled(true);
+        },
+        // A work still opens without its remote sources; the next visit asks again.
+        onError: () => setSourcesSettled(true),
       },
-      // A work still opens without its remote sources; the next visit asks again.
-      onError: () => setSourcesSettled(true),
-    });
-  }, [active]);
+      { reloadAfterOutage: true },
+    );
+  }, [active, offline]);
 
   const code = active ? route.code : null;
   const remoteOnly = code !== null && isRemoteOnlyWorkLocation(route.search);
@@ -92,46 +105,46 @@ export function WorkDetailPage({
   );
   const detail = useLibraryWorkDetail({
     principalID,
-    selectedCode: remoteOnly ? null : code,
+    selectedCode: remoteOnly || offline ? null : code,
     onCodeResolved: resolveCode,
   });
+  // A downloaded work the server no longer has, or no longer shows this
+  // account, keeps playing from this device with a mark on it.
+  const downloaded = useOfflineWork(code);
+  const serverRefused = workRefusedByServer(workLoadStatus(detail.loadError));
+  const unavailableDownload = !offline && !remoteOnly && serverRefused && downloaded !== null;
+  const downloadedCode = downloaded?.primaryCode ?? null;
+  useEffect(() => {
+    if (unavailableDownload && downloadedCode) void markDownloadUnavailable(downloadedCode);
+  }, [downloadedCode, unavailableDownload]);
 
   if (code === null) return null;
 
   const back = () => navigateToHistoryReturn({ fallbackLocation });
+  if (offline || unavailableDownload) return <OfflineWorkDetail primaryCode={downloadedCode ?? code} onBack={back} />;
   const openLibrary = () => {
     window.history.pushState({}, "", "/");
     window.dispatchEvent(new Event(NAVIGATION_EVENT));
   };
   const worksChanged = async () => announceWorkDetailWorksChanged();
-  const updateWorkStatus = async (workID: number, status: ListeningStatus) => {
+  const updateUserState = async (
+    workID: number,
+    change: Parameters<typeof api.updateWorkUserState>[1],
+    failed: string,
+  ) => {
     try {
-      const result = await api.updateWorkUserState(workID, { listeningStatus: status });
-      const patch = {
-        listeningStatus: result.listeningStatus,
-        favorite: result.favorite,
-        userRating: result.userRating,
-      };
+      const { listeningStatus, favorite, userRating } = await api.updateWorkUserState(workID, change);
+      const patch = { listeningStatus, favorite, userRating };
       detail.patchWork(workID, patch);
       announceWorkDetailUserState({ ownerPage, workID, ...patch });
     } catch (error) {
-      toast.notify(toastFromError(error, t("errors.unavailable")));
+      toast.notify(toastFromError(error, failed));
     }
   };
-  const updateWorkRating = async (workID: number, rating: number | null) => {
-    try {
-      const result = await api.updateWorkUserState(workID, { userRating: rating });
-      const patch = {
-        listeningStatus: result.listeningStatus,
-        favorite: result.favorite,
-        userRating: result.userRating,
-      };
-      detail.patchWork(workID, patch);
-      announceWorkDetailUserState({ ownerPage, workID, ...patch });
-    } catch (error) {
-      toast.notify(toastFromError(error, t("errors.unavailable")));
-    }
-  };
+  const updateWorkStatus = (workID: number, status: ListeningStatus) =>
+    updateUserState(workID, { listeningStatus: status }, t("failure.markSave"));
+  const updateWorkRating = (workID: number, rating: number | null) =>
+    updateUserState(workID, { userRating: rating }, t("failure.ratingSave"));
 
   if (remoteOnly) {
     if (remoteTarget === null) {
@@ -161,50 +174,54 @@ export function WorkDetailPage({
     );
   }
   if (detail.loadFailure === "failed" && !detail.work) {
-    return <WorkLoadFailed code={code} onBack={back} onRetry={detail.retry} />;
+    return <WorkLoadFailed code={code} error={detail.loadError} onBack={back} onRetry={detail.retry} />;
   }
+  // The previous work stays shown until the selected one arrives.
+  const leavingWork = detail.work !== null && detail.work.primaryCode.toUpperCase() !== code.toUpperCase();
   return (
-    <Suspense fallback={<WorkDetailLoading />}>
-      <PersistedWorkDetailController
-        code={code}
-        work={detail.work}
-        workPreview={detail.preview}
-        mediaLoading={detail.mediaLoading}
-        mediaError={detail.mediaError}
-        sources={sources}
-        initialSourceIntent={detailSourceIntentFromLocation(route.search)}
-        initialTrackedSourceID={detailTrackedSourceIDFromLocation(route.search)}
-        initialRemoteCode={detailRemoteCodeFromLocation(route.search)}
-        principalID={principalID}
-        canForgetWork={auth.hasPermission("sources:write")}
-        canSyncMetadata={auth.hasPermission("metadata:sync") && !auth.demoMode}
-        onBack={back}
-        onStatusChange={updateWorkStatus}
-        onRatingChange={updateWorkRating}
-        onPlay={() => {
-          if (detail.work) announceWorkDetailPlay({ ownerPage, workID: detail.work.id });
-        }}
-        onWorkReload={detail.reload}
-        onWorksChanged={worksChanged}
-      />
-    </Suspense>
+    <PageTitleHeldProvider value={leavingWork}>
+      <Suspense fallback={<WorkDetailLoading />}>
+        <PersistedWorkDetailController
+          code={code}
+          work={detail.work}
+          workPreview={detail.preview}
+          mediaLoading={detail.mediaLoading}
+          mediaError={detail.mediaError}
+          sources={sources}
+          initialSourceIntent={detailSourceIntentFromLocation(route.search)}
+          initialTrackedSourceID={detailTrackedSourceIDFromLocation(route.search)}
+          initialRemoteCode={detailRemoteCodeFromLocation(route.search)}
+          principalID={principalID}
+          canForgetWork={auth.hasPermission("sources:write")}
+          canSyncMetadata={auth.hasPermission("metadata:sync") && !auth.demoMode}
+          onBack={back}
+          onStatusChange={updateWorkStatus}
+          onRatingChange={updateWorkRating}
+          onPlay={() => {
+            if (detail.work) announceWorkDetailPlay({ ownerPage, workID: detail.work.id });
+          }}
+          onWorkReload={detail.reload}
+          onWorksChanged={worksChanged}
+        />
+      </Suspense>
+    </PageTitleHeldProvider>
   );
 }
 
 function WorkDetailLoading() {
   const { t } = useTranslation();
   return (
-    <div className="space-y-5" role="status" aria-label={t("app.loadingPage")}>
-      <div className="h-9 w-24 animate-pulse rounded-md bg-muted" />
+    <div className="skeleton-reveal space-y-5" role="status" aria-label={t("app.loadingPage")}>
+      <Skeleton className="h-9 w-24 rounded-md" />
       <div className="flex flex-col gap-5 lg:flex-row">
-        <div className="aspect-[4/3] w-full animate-pulse rounded-lg bg-muted lg:w-80" />
+        <Skeleton className="aspect-[4/3] w-full rounded-lg lg:w-80" />
         <div className="flex-1 space-y-3">
-          <div className="h-4 w-28 animate-pulse rounded bg-muted" />
-          <div className="h-8 w-3/4 animate-pulse rounded bg-muted" />
-          <div className="h-4 w-1/2 animate-pulse rounded bg-muted" />
+          <Skeleton className="h-4 w-28" />
+          <Skeleton className="h-8 w-3/4" />
+          <Skeleton className="h-4 w-1/2" />
         </div>
       </div>
-      <div className="min-h-[22rem] animate-pulse rounded-lg bg-muted" />
+      <Skeleton className="min-h-[22rem] rounded-lg" />
     </div>
   );
 }

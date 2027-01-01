@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import { useTranslation } from "react-i18next";
 
-import { currentPlaybackOrigin } from "@/app/playingWorkNavigation";
+import { currentPlaybackOrigin } from "@/lib/playingWorkNavigation";
 import { toastFromError, useToast } from "@/components/ui/toast";
 import { useStableCallback } from "@/hooks/useStableCallback";
 import { api } from "@/lib/api";
@@ -24,6 +24,9 @@ import type { PlaybackEngine } from "./usePlaybackEngine";
 
 const LYRICS_OFFSET_SAVE_DELAY_MS = 700;
 
+/** A queue, its current item, and where playback stood in it, for restoreQueue. */
+export type QueueSnapshot = { queue: PlayerTrack[]; currentIndex: number; positionSeconds: number };
+
 /**
  * Queue and lyrics-preference operations. Every operation keeps a stable
  * identity and reads the latest queue state, so a caller that registered one
@@ -39,7 +42,7 @@ export function usePlayerQueueActions({
   mode,
   flushProgress,
   resetLocationFailures,
-  resetTransientPlaybackCompatibility,
+  resetTransientPlaybackMode,
   clearSleepTimer,
 }: {
   engine: PlaybackEngine;
@@ -50,7 +53,7 @@ export function usePlayerQueueActions({
   mode: PlayMode;
   flushProgress: () => void;
   resetLocationFailures: () => void;
-  resetTransientPlaybackCompatibility: () => void;
+  resetTransientPlaybackMode: () => void;
   clearSleepTimer: () => void;
 }) {
   const { t } = useTranslation();
@@ -77,7 +80,7 @@ export function usePlayerQueueActions({
 
   const playQueue = useStableCallback((tracks: PlayerTrack[], locationId: number, startPositionSeconds?: number) => {
     if (tracks.length === 0) return;
-    resetTransientPlaybackCompatibility();
+    resetTransientPlaybackMode();
     invalidatePlaybackRequests();
     resetLocationFailures();
     flushProgress();
@@ -186,12 +189,38 @@ export function usePlayerQueueActions({
 
   const clearQueue = useStableCallback(() => {
     flushProgress();
-    resetTransientPlaybackCompatibility();
+    resetTransientPlaybackMode();
     invalidatePlaybackRequests();
     setQueue([]);
     setCurrentIndex(0);
     updatePlayingState(false);
     clearSleepTimer();
+  });
+
+  /** The queue as it stands now, to put back later with restoreQueue. */
+  const queueSnapshot = useStableCallback((): QueueSnapshot => ({
+    queue,
+    currentIndex,
+    positionSeconds: carriedPlaybackPosition(),
+  }));
+
+  /** Puts back a queue from queueSnapshot, paused at its item and position. */
+  const restoreQueue = useStableCallback((snapshot: QueueSnapshot) => {
+    const track = snapshot.queue[snapshot.currentIndex];
+    if (!track) {
+      clearQueue();
+      return;
+    }
+    resetTransientPlaybackMode();
+    invalidatePlaybackRequests();
+    resetLocationFailures();
+    flushProgress();
+    refs.pendingPlaybackStartRef.current = track.queueItemId
+      ? { queueItemId: track.queueItemId, positionSeconds: normalizePlaybackStartPosition(snapshot.positionSeconds) }
+      : null;
+    setQueue(snapshot.queue);
+    setCurrentIndex(snapshot.currentIndex);
+    updatePlayingState(false);
   });
 
   const selectLocation = useStableCallback((locationId: number) => {
@@ -233,18 +262,11 @@ export function usePlayerQueueActions({
           await api.clearMediaLyricsPreference(target.mediaItemId);
         }
       } catch (error) {
-        toast.notify({
-          kind: "warning",
-          message:
-            error instanceof Error
-              ? error.message
-              : choice
-                ? "Lyrics preference could not be saved."
-                : "Lyrics preference could not be cleared.",
-        });
+        // The choice still applies in this session, so a failed save warns.
+        toast.notify({ ...toastFromError(error, t("failure.lyricsChoice")), kind: "warning" });
       }
     },
-    [setQueue, toast],
+    [setQueue, t, toast],
   );
 
   /**
@@ -295,6 +317,8 @@ export function usePlayerQueueActions({
     removeQueueItem,
     removeQueueItems,
     clearQueue,
+    queueSnapshot,
+    restoreQueue,
     selectLocation,
   };
 }

@@ -77,8 +77,11 @@
 - Database contention is reported as a retryable service error and is not
   mistaken for an expired mobile login.
 - Workflow runs preserve structured status and error context.
-- The local folder watcher performs one registration walk, then relies on native
-  filesystem events instead of recurring full-tree traversal. It watches through
+- The local folder watcher runs only while its trigger is on; a paused watcher
+  walks nothing and holds no watches. It performs one registration walk, then
+  relies on native filesystem events instead of recurring full-tree traversal.
+  In pool mode it skips offline pools and rereads the pool markers once a
+  minute to pick up a pool mounted later. It watches through
   the configured discovery depth and all descendants below recognized work
   roots, so Linux deployments must leave enough `inotify` watches for those
   directories. It starts its scan five seconds after the most recent observed
@@ -110,8 +113,8 @@ bounded extension set documented in the [record library](../architecture/record-
 A scan ends with its walk and queues no reading of media details. An opened
 folder's pending files are read behind its listing; the durable
 `record_media_probe` run, started by hand or by a trigger, reads the whole
-library, resumes from its checkpoint after a restart, and yields the workflow
-executor to other queued jobs between files. Neither reads a file while the
+library, resumes from its checkpoint after a restart, and yields its job
+worker between files to a queued job that waits for it. Neither reads a file while the
 record root is unmounted or holds another disk.
 
 ## Limits

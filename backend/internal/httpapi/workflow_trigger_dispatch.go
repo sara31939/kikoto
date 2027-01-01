@@ -13,6 +13,8 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/yexca/kikoto/backend/internal/ranking"
+	"github.com/yexca/kikoto/backend/internal/sqlutil"
 	"github.com/yexca/kikoto/backend/internal/workflow"
 )
 
@@ -30,11 +32,7 @@ type preparedWorkflowTrigger struct {
 	ConfigJSON string
 }
 
-type workflowRunTrigger struct {
-	Type   string
-	Reason string
-	ID     int64
-}
+type workflowRunTrigger = workflow.RunTrigger
 
 type localScanTriggerConfig struct {
 	ScanMode string `json:"scanMode,omitempty"`
@@ -178,8 +176,8 @@ func (s *Server) normalizeSystemWorkflowTriggerConfig(
 func (s *Server) storedWorkflowTriggerPermissions(ctx context.Context, definition workflowDefinitionRecord, trigger workflowTriggerRecord) []string {
 	permissions := []string{"workflows:run"}
 	switch definition.Code {
-	case "local_library_scan", localMediaIndexWorkflowCode, "metadata_sync", creatorSubscriptionWorkflowCode,
-		dlsiteRankingWorkflowCode, remoteRankingWorkflowCode:
+	case "local_library_scan", localMediaIndexWorkflowCode, "metadata_sync", creatorSubscriptionWorkflowCode, availabilityWatchWorkflowCode,
+		ranking.DLsiteWorkflowCode, ranking.RemoteWorkflowCode:
 		return append(permissions, "metadata:sync")
 	case sourcePresenceCheckWorkflowCode:
 		return append(permissions, "sources:write")
@@ -218,8 +216,8 @@ func systemWorkflowSupportsConfigurableTriggers(code string) bool {
 // their dispatchers, planned from the ranking lists.
 func scheduledSystemWorkflowCodes() []string {
 	return []string{
-		creatorSubscriptionWorkflowCode, "local_library_scan", localMediaIndexWorkflowCode, sourcePresenceCheckWorkflowCode,
-		"metadata_sync", dlsiteRankingWorkflowCode, remoteRankingWorkflowCode, recordScanWorkflowCode, recordProbeWorkflowCode,
+		creatorSubscriptionWorkflowCode, availabilityWatchWorkflowCode, "local_library_scan", localMediaIndexWorkflowCode, sourcePresenceCheckWorkflowCode,
+		"metadata_sync", ranking.DLsiteWorkflowCode, ranking.RemoteWorkflowCode, recordScanWorkflowCode, recordProbeWorkflowCode,
 	}
 }
 
@@ -376,10 +374,10 @@ func (s *Server) dispatchDueSystemWorkflowTrigger(ctx context.Context, definitio
 	if paused {
 		return nil
 	}
-	if isRankingWorkflowCode(definition.Code) {
-		return s.dispatchRankingTrigger(ctx, definition, trigger)
+	if ranking.IsWorkflowCode(definition.Code) {
+		return s.rankings.Dispatch(ctx, definition.Code, trigger.ID)
 	}
-	if !systemWorkflowSupportsConfigurableTriggers(definition.Code) && definition.Code != creatorSubscriptionWorkflowCode {
+	if !systemWorkflowSupportsConfigurableTriggers(definition.Code) && !hasDiscoverSchedule(definition.Code) {
 		return s.disableInvalidWorkflowTrigger(ctx, trigger.ID, "system workflow schedule is not supported")
 	}
 	schedule, err := validateWorkflowIntervalSchedule(trigger.ScheduleJSON)
@@ -387,6 +385,11 @@ func (s *Server) dispatchDueSystemWorkflowTrigger(ctx context.Context, definitio
 		return s.disableInvalidWorkflowTrigger(ctx, trigger.ID, err.Error())
 	}
 	now := time.Now().UTC()
+	if definition.Code == availabilityWatchWorkflowCode {
+		if waiting, err := s.postponeAvailabilityWatchTrigger(ctx, trigger.ID, now); err != nil || waiting {
+			return err
+		}
+	}
 	nextRunAt := formatWorkflowTimestamp(now.Add(time.Duration(schedule.IntervalMinutes) * time.Minute))
 	var active int
 	if err := s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM workflow_run WHERE trigger_id = ? AND status IN ('queued', 'running')", trigger.ID).Scan(&active); err != nil {
@@ -490,6 +493,8 @@ func (s *Server) dispatchSystemWorkflowTrigger(ctx context.Context, definition w
 	switch definition.Code {
 	case creatorSubscriptionWorkflowCode:
 		return s.executeCreatorSubscriptionSystemTrigger(ctx, trigger, triggerType, triggerReason)
+	case availabilityWatchWorkflowCode:
+		return s.executeAvailabilityWatchSystemTrigger(ctx, trigger, triggerType, triggerReason)
 	case "local_library_scan":
 		return s.executeLocalLibrarySystemTrigger(ctx, trigger, triggerType, triggerReason)
 	case localMediaIndexWorkflowCode:
@@ -540,7 +545,7 @@ func (s *Server) executeMetadataSystemTrigger(ctx context.Context, trigger workf
 
 func systemWorkflowTriggerIsAsync(code string) bool {
 	switch code {
-	case creatorSubscriptionWorkflowCode, "local_library_scan", localMediaIndexWorkflowCode, sourcePresenceCheckWorkflowCode, "metadata_sync",
+	case creatorSubscriptionWorkflowCode, availabilityWatchWorkflowCode, "local_library_scan", localMediaIndexWorkflowCode, sourcePresenceCheckWorkflowCode, "metadata_sync",
 		recordScanWorkflowCode, recordProbeWorkflowCode:
 		return true
 	default:
@@ -548,19 +553,21 @@ func systemWorkflowTriggerIsAsync(code string) bool {
 	}
 }
 
+var errTriggerOwnerUnavailable = workflow.NewCodedFailure(workflow.FailurePermissionRevoked, "trigger owner is unavailable")
+
 func (s *Server) loadSystemWorkflowTriggerOwner(ctx context.Context, userID int64, permissions []string) (currentUser, error) {
 	if userID <= 0 {
-		return currentUser{}, fmt.Errorf("trigger owner is unavailable")
+		return currentUser{}, errTriggerOwnerUnavailable
 	}
 	owner, err := s.accountStore.LoadByID(ctx, userID)
 	if errors.Is(err, sql.ErrNoRows) {
-		return currentUser{}, fmt.Errorf("trigger owner is unavailable")
+		return currentUser{}, errTriggerOwnerUnavailable
 	}
 	if err != nil {
 		return currentUser{}, err
 	}
 	if missing := missingWorkflowGraphPermission(owner.Permissions, permissions); missing != "" {
-		return currentUser{}, fmt.Errorf("trigger owner no longer has required permission %s", missing)
+		return currentUser{}, workflow.NewCodedFailure(workflow.FailurePermissionRevoked, "trigger owner no longer has required permission "+missing)
 	}
 	return owner, nil
 }
@@ -653,23 +660,5 @@ func (s *Server) disableInvalidWorkflowTrigger(ctx context.Context, triggerID in
 }
 
 func formatWorkflowTimestamp(value time.Time) string {
-	return value.UTC().Format("2006-01-02 15:04:05")
-}
-
-func updateWorkflowTriggerSuccess(ctx context.Context, tx *sql.Tx, runID int64) error {
-	_, err := tx.ExecContext(ctx, `
-		UPDATE workflow_trigger
-		SET last_success_at = CURRENT_TIMESTAMP, last_error_message = '', updated_at = CURRENT_TIMESTAMP
-		WHERE id = (SELECT trigger_id FROM workflow_run WHERE id = ?)
-	`, runID)
-	return err
-}
-
-func updateWorkflowTriggerFailure(ctx context.Context, tx *sql.Tx, runID int64, message string) error {
-	_, err := tx.ExecContext(ctx, `
-		UPDATE workflow_trigger
-		SET last_error_message = ?, updated_at = CURRENT_TIMESTAMP
-		WHERE id = (SELECT trigger_id FROM workflow_run WHERE id = ?)
-	`, message, runID)
-	return err
+	return sqlutil.Timestamp(value)
 }

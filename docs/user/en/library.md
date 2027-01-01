@@ -11,9 +11,11 @@ The Library is the main browsing surface for works.
   voice credits, and staff credits before hydrating the current page. Provider-declared edition
   codes remain searchable without creating extra works or scanning raw metadata
   snapshots during a Library request.
-- Matches search text literally and ignores width, letter case, and kana
-  script: `100%` and `a_b` are not wildcards, full-width `ＡＢＣ` finds `abc`, and
-  katakana finds the same word written in hiragana. Prefix a term with a
+- Matches search text literally and ignores width, letter case, kana script,
+  and the form of a Chinese character: `100%` and `a_b` are not wildcards,
+  full-width `ＡＢＣ` finds `abc`, katakana finds the same word written in
+  hiragana, and Simplified Chinese `声优`, Traditional Chinese `聲優`, and
+  Japanese `声優` find one another. Prefix a term with a
   clause such as `tag: 癒し`, `circle:`, `va:`, or `mytag:` to search one field.
   `staff:` searches every staff credit from DLsite, and `author:`,
   `scenario:`, and `illust:` search one staff role; `creator:` searches voice
@@ -69,12 +71,12 @@ The Library is the main browsing surface for works.
   collections.
 - Supports stable seeded random ordering. A seed keeps pagination consistent;
   reshuffling creates a new seed rather than reversing an order.
-- Defaults new Library views to personalized recommendation ordering while
+- Defaults new Library views to Recently added, newest first, while
   preserving restored browse choices. Canonical URLs retain the query and
   non-default listening status; explicit browse parameters are also read.
-  Listening and Want receive leading slots, Unmarked is the main discovery
-  pool, Relisten and Finished receive bounded insertions, and zero-slot states
-  follow scheduled states. Each state shows a bounded set of recommendation
+- The Recommended order is personalized. Listening and Want receive leading
+  slots, Unmarked is the main discovery pool, Relisten and Finished receive
+  bounded insertions, and zero-slot states follow scheduled states. Each state shows a bounded set of recommendation
   candidates first, then every remaining matching work in stable seeded
   exploration order. Exact search matches still lead, totals include all
   matches, and changing page size does not change the order. This order does
@@ -138,10 +140,12 @@ The Library is the main browsing surface for works.
   sets whether each source's tab shows automatically, always, or never.
 - On phones the header holds, beside the app icon, a source button that names
   the current source and opens every source in a menu, followed by the result
-  count and page. One toolbar row holds the sort button, **Mark filter**, **Search**,
+  count and **Search**. One toolbar row holds the sort button, **Mark filter**,
   **Recently played**, and **View**, which opens its panel as a sheet.
-  **Search** opens the search field above the row; the field stays open while
-  it holds a query or a search condition, and closing it clears the search.
+  **Search** turns the header into the search field and moves the source button
+  and count to the start of the row, in place of **Recently played**. The field
+  stays open while it holds a query or a search condition; **Cancel** clears
+  the search and closes it.
 - Display options start with **Cards**, a choice of **Full**, **Simple**,
   **Compact**, and **Mini** that is stored with the column settings,
   separately for phones and wide screens. **Full** is the default. Automatic
@@ -171,9 +175,9 @@ The Library is the main browsing surface for works.
   panel's display options. Local, Tracked, and remote sources all offer 24,
   48, or 96 works per page. Wide screens show a compact top pagination with
   result context and page navigation when the results span more than one
-  page, and only the result count when they fit one page. Phones show the result count and the current
-  page after the source button in the header and change pages from the bottom
-  pagination. The bottom pagination lists the first, last, current, and
+  page, and only the result count when they fit one page. Phones show the
+  result count after the source button in the header and change pages from the
+  bottom pagination. The bottom pagination lists the first, last, current, and
   neighboring pages; an ellipsis between them opens a field that goes to a
   typed page number.
 - Keeps database cleanup out of Library. Metadata -> DLsite works -> Needs
@@ -186,7 +190,7 @@ The Library is the main browsing surface for works.
 - When `KIKOTO_MODE=demo`, backend list, detail, and media responses admit
   only all-ages, permanently free works. Local works use normalized commercial
   metadata, where unknown metadata and temporary free promotions are excluded.
-  The simulated Remote Kikoeru source only republishes admitted local works.
+  The simulated remote sources only republish admitted local works.
   Demo sessions can play admitted full media but cannot mutate library,
   settings, or workflow state. Recommendation scores are simulated random
   values, labelled "Demo score, randomly generated" in explanations. They stay
@@ -234,7 +238,7 @@ an ordinary list, makes all of them favorites, and removes the rule. A tag that
 is later hidden or deleted stays in the rule, crossed out, and matches no work.
 
 Switching lists keeps the
-full favorite-list row stable while results load, and Shelved is the final
+controls and works in place while results load, and Shelved is the final
 listening-state option. Playback cursors alone never add a work to Favorites.
 **Filters** holds both work filters. The listening status shows how many of the
 shelf's works carry each mark. The resource narrows favorite works by the
@@ -254,18 +258,23 @@ Settings list. Each user list can show
 an icon chosen in its editor, which is what tells the lists apart at a glance;
 the list icon also appears in the add-to-list menus. The open shelf has a
 one-line header: its icon, its name, and the result count with the page in
-place of a top page bar; a description shows as the name's tooltip. Search and
-the Filters, sort, display, and selection buttons sit beside the header, or
-below it on a narrower page. **Hide shelves** at the start of the header row
+place of a top page bar; a description shows as the name's tooltip. Search, the
+sort button, **Filters**, and **View**, which holds the display options and
+**Select works**, sit beside the header, or below it on a narrower page.
+**Hide shelves** at the start of the header row
 hides the shelf list so the works fill the width, and **Show shelves** brings it
-back; this device remembers the choice. Phones show the same shelves as one scrollable row whose selected chip names
-the open shelf in place of the header, then one row with the named sort and the Search, Filters,
-display, and selection buttons, and the Quick mark statuses with their counts as
-a scrollable chip row. Search opens a field above that row, which stays open
-while it holds a query; on phones Filters holds only the resource. Display options switch works
-between cards and a denser list with each work's resume point.
+back; this device remembers the choice. On phones the app header names the open
+shelf (the page name stands for All), followed by its works count and
+**Search**; the name opens a menu of every shelf with its count, then **Add
+list** and **Edit lists**. The row below the header holds the named sort,
+**Filters**, and **View**, which opens a sheet with the display options and
+**Select works**. **Search** turns the header into the search field and moves
+the shelf's name and count to the start of that row; the field stays open while
+it holds a query, and **Cancel** clears the search and closes it. Display
+options switch works between cards and a denser list with each work's resume
+point.
 
-**Add list** in the shelves and **Edit list** on a list's shelf open one list's
+**Add list** in the shelves or the phone shelf menu and **Edit list** on a list's shelf open one list's
 editor: its name with the icon beside it, an optional description, the rule of a
 smart list with **Convert to regular list**, and **Delete list**. A name another list already uses is pointed out
 but allowed. **Edit lists** shows every list; **Move up** and **Move down**

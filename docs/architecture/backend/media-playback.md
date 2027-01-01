@@ -1,6 +1,6 @@
 # Media Playback
 
-How the backend measures loudness, shares conversion capacity, answers playback info for video and audio, chooses audio tracks, extracts subtitles for local and cached media, chooses where a track plays and resolves player queues, and reads lyrics and subtitle text.
+How the backend measures loudness, shares conversion capacity, answers playback info for video and audio, chooses audio tracks, extracts subtitles for local and cached media, chooses where a track plays and resolves player queues, reads lyrics and subtitle text, and scales work images down.
 
 ## Loudness
 
@@ -59,9 +59,13 @@ profile and level the client reports decoding, or 8- or 10-bit 4:2:0 HEVC in
 Main or Main 10 profile at a profile, level, and bit depth the client reports
 decoding in HLS, its average bitrate is at most 20 Mbit/s, its keyframes fit
 the [segment limits](hls-encoding.md#keyframe-index), and a remux of the revision has not failed recently.
-A `forceTranscode` request, which the player sends after direct playback
-fails, skips the remux, because a remux would hand the same video stream to
-the same decoder. A remux playlist is named by its own revision, derived from
+A `forceTranscode` request, which the player sends in compatible mode or
+after direct playback fails, skips the remux, because a remux would hand the
+same video stream to the same decoder. A `forceDirect` request, the player's
+direct mode, answers `direct` without a decision: its URL is the stream
+route with `original=1`, which serves the file as stored under the
+untrusted-file headers, with a media type from its extension or
+`application/octet-stream`, and `forceTranscode` wins over it. A remux playlist is named by its own revision, derived from
 the source revision and the copied codec, so the HLS route serves all of them
 from one path and H.264 and HEVC remuxes never share segments.
 
@@ -84,7 +88,10 @@ a local or cached audio file, or the audio of a video, and answers
   `capabilities`, which serves the file itself with range support. The probed
   first audio stream and its container decide, never the extension: FLAC named
   `.mp3` plays directly for a client that declares `audio-flac` and is
-  converted for one that does not, and MP3 named `.wma` plays directly.
+  converted for one that does not, and MP3 named `.wma` plays directly. A
+  file with a video stream other than cover art never plays directly: a
+  phone pauses media that decodes a picture once the page is hidden, so the
+  audio of a video is always converted and keeps playing with the screen off.
 - `hls` names the audio HLS playlist of the file's revision. A client declares
   `audio-hls` when it plays one; the playlist is a conversion, so the transcode
   slots, failure memory, and cache quota apply as they do to video.
@@ -92,10 +99,12 @@ a local or cached audio file, or the audio of a video, and answers
   complete MP3 conversion. A client without `audio-hls` gets it for any
   converted file, and so does a file that HLS cannot segment.
 
-`forceTranscode`, the player's compatibility playback, skips `direct`. The
-extension decides only when the probe cannot run or rejects the file: a known
-audio extension then plays directly through the stream route's `forceDirect`,
-which serves the file without probing, and any other file is converted. A
+`forceTranscode`, the player's compatible mode, skips `direct`. The
+player's direct mode asks for no audio playback info and loads the stream
+route with `original=1` itself. The extension decides only when the probe cannot run or rejects the file: a known
+audio-only extension then plays directly through the stream route's
+`forceDirect`, which serves the file without probing, and any other file,
+`.mp4` and `.webm` included since they may hold a picture, is converted. A
 playback info request converts nothing, since the conversion starts with the
 request for the URL it names, so the player may ask for the next track ahead
 of its turn. The probe result is cached for two minutes, so the stream
@@ -234,3 +243,44 @@ signed-in viewer only, and stays available in Demo.
 
 The same package renders WebVTT for speech recognition output and converts
 SubRip sidecars for Record.
+
+## Work Images
+
+`GET /api/media/{id}/thumbnail?size=tile|screen` answers a JPEG of a local or
+cached work image that fits a 480-pixel box for `tile` or a 2048-pixel box for
+`screen`; a picture already inside the box keeps its size. The directory
+gallery and the viewer's filmstrip show tiles, and the image viewer opens on
+the screen preview and loads `/api/media/{id}/asset` only when the image is
+zoomed in, so a folder of large scans never downloads or decodes a full-size
+picture to show it small. An animated image opens whole in the viewer.
+A thumbnail scaled down to its box has a long side of exactly the box, so the
+viewer reads a `screen` answer of any other size as the image itself: it
+shows that image's dimensions at once and loads nothing more on zoom.
+
+The location's storage is checked as for the image itself, and only a file
+whose content sniffs as a passive raster image reaches `ffmpeg`; anything else
+answers `404 media_thumbnail_unavailable` without running it. The passive
+raster images are JPEG, PNG, GIF, WebP, BMP, icon, and AVIF; the same content
+check decides which work files `/api/media/{id}/asset` serves inline, and
+every other file is an attachment. AVIF is recognized by an `avif` or `avis`
+major or compatible brand in its `ftyp` box, so MP4, HEIC, and other ISO-BMFF
+files stay attachments. The image itself answers instead when a smaller copy
+would not help or cannot be had: its header says it already fits the box, it
+is an animated GIF, PNG, or WebP or an AVIF image sequence asked for as
+`screen`, `ffmpeg` cannot make a thumbnail of it, or the `screen` preview is
+busy. The header reader does not read an AVIF's size, so every AVIF still goes
+to `ffmpeg`; one without an AV1 decoder fails, and the image itself answers.
+
+Generation, limits, failure markers, orientation, background, and caching
+follow [Record thumbnails](../record-library.md), in `transcodes/media-thumbs/`,
+where each size has two `ffmpeg` processes of its own, so the viewer's
+preview never waits behind the tiles of a large gallery. Each size of one file
+revision is cached apart, and a changed file replaces them all; orphan cache
+cleanup removes those of locations that no longer exist. Responses are
+`Cache-Control: private, no-cache` with an `ETag` for the revision, which
+names the thumbnail version, and the size. A tile that cannot be made yet
+answers `503 media_thumbnail_busy`, and a gallery or filmstrip tile asks again
+a few times, then shows its icon. An image element cannot read the status of
+a failed load, so a tile's first failure also sends `HEAD` to the same URL,
+which runs the checks above without making a thumbnail: a `404` there shows
+the icon at once instead of asking again.

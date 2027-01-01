@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -185,6 +187,7 @@ func (fixture asrFixture) accept(t *testing.T, id string) *httptest.ResponseReco
 }
 
 func TestASRTranscriptionIsReviewedThenPublishedAsAssignedLyrics(t *testing.T) {
+	t.Parallel()
 	fixture := newASRFixture(t, 3)
 	ctx := context.Background()
 	response, id, runID := fixture.create(t, "ja-jp")
@@ -261,6 +264,7 @@ func TestASRTranscriptionIsReviewedThenPublishedAsAssignedLyrics(t *testing.T) {
 }
 
 func TestASRTranscriptionKeepsAnExistingLyricsFile(t *testing.T) {
+	t.Parallel()
 	fixture := newASRFixture(t, 2)
 	_, id, _ := fixture.create(t, "")
 	if err := fixture.server.runNextQueuedWorkflowJob(context.Background()); err != nil {
@@ -285,6 +289,7 @@ func TestASRTranscriptionKeepsAnExistingLyricsFile(t *testing.T) {
 }
 
 func TestASRTranscriptionRefusesWhatThePolicyOrLibraryDoesNotAllow(t *testing.T) {
+	t.Parallel()
 	fixture := newASRFixture(t, 2)
 	if _, err := fixture.db.Exec("UPDATE work SET age_rating = '' WHERE id = ?", fixture.workID); err != nil {
 		t.Fatal(err)
@@ -319,6 +324,7 @@ func TestASRTranscriptionRefusesWhatThePolicyOrLibraryDoesNotAllow(t *testing.T)
 }
 
 func TestASRPrecheckReportsTheContentClassWithoutStartingWork(t *testing.T) {
+	t.Parallel()
 	fixture := newASRFixture(t, 2)
 	precheck := func(audioID int64) *httptest.ResponseRecorder {
 		t.Helper()
@@ -364,6 +370,7 @@ func TestASRPrecheckReportsTheContentClassWithoutStartingWork(t *testing.T) {
 }
 
 func TestASRTranscriptionInterruptionsNeverResendSilently(t *testing.T) {
+	t.Parallel()
 	for _, scenario := range []string{"restart_during_request", "service_changed", "maximum_changed", "cancelled"} {
 		t.Run(scenario, func(t *testing.T) {
 			fixture := newASRFixture(t, 2)
@@ -429,10 +436,11 @@ func TestASRTranscriptionInterruptionsNeverResendSilently(t *testing.T) {
 }
 
 func TestASRTranscriptionYieldsBetweenChunksAndResumes(t *testing.T) {
+	t.Parallel()
 	fixture := newASRFixture(t, asrChunkSeconds+40)
 	ctx := context.Background()
 	_, id, runID := fixture.create(t, "ja-jp")
-	// Another job waiting for the single executor.
+	// Another job waiting for the transcription's resource.
 	tx, err := fixture.db.BeginTx(ctx, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -449,7 +457,7 @@ func TestASRTranscriptionYieldsBetweenChunksAndResumes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := workflow.InsertJob(ctx, tx, otherRun, workflow.JobSpec{NodeRunID: otherNode, WorkerType: "example_waiting", Status: "queued"}); err != nil {
+	if _, err := workflow.InsertJob(ctx, tx, otherRun, workflow.JobSpec{NodeRunID: otherNode, WorkerType: "example_waiting", Status: "queued", ResourceKey: "asr:transcription"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := tx.Commit(); err != nil {
@@ -464,7 +472,7 @@ func TestASRTranscriptionYieldsBetweenChunksAndResumes(t *testing.T) {
 	if err := fixture.db.QueryRow("SELECT status FROM workflow_job WHERE workflow_run_id = ?", runID).Scan(&jobStatus); err != nil {
 		t.Fatal(err)
 	}
-	// One chunk, cut in its last minute, then the executor is handed back.
+	// One chunk, cut in its last minute, then the job worker is handed back.
 	if state != "pending" || jobStatus != "queued" || fixture.requests.Load() != 1 ||
 		offset <= (asrChunkSeconds-asrCutSearchSeconds)*1000 || offset > asrChunkSeconds*1000 {
 		t.Fatalf("state = %s, job = %s, requests = %d, offset = %d", state, jobStatus, fixture.requests.Load(), offset)
@@ -499,6 +507,7 @@ func TestASRTranscriptionYieldsBetweenChunksAndResumes(t *testing.T) {
 }
 
 func TestASRSameMachineServiceIgnoresAnAddressInTheRequest(t *testing.T) {
+	t.Parallel()
 	fixture := newManualOverrideFixture(t, config.Config{HostProxyHost: "gateway.example.invalid"})
 	if _, err := fixture.db.Exec("UPDATE user_account SET role = 'admin' WHERE id = ?", fixture.userID); err != nil {
 		t.Fatal(err)
@@ -525,22 +534,60 @@ func TestASRSameMachineServiceIgnoresAnAddressInTheRequest(t *testing.T) {
 	}
 }
 
+// asrEnvelopeOfSize is a valid empty transcript padded to exactly size bytes, so
+// the response limit is the only reason to refuse it.
+func asrEnvelopeOfSize(size int) string {
+	const prefix = `{"text":"","language":"","segments":[],"pad":"`
+	const suffix = `"}`
+	return prefix + strings.Repeat("x", size-len(prefix)-len(suffix)) + suffix
+}
+
 func TestASRClientRefusesRedirectsAndUnboundedResponses(t *testing.T) {
-	for _, scenario := range []string{"redirect", "declared_limit", "streamed_limit", "timeout"} {
-		t.Run(scenario, func(t *testing.T) {
-			var forwarded atomic.Int32
+	t.Parallel()
+	isTimeout := func(err error) bool {
+		var network net.Error
+		return errors.As(err, &network) && network.Timeout() && errors.Is(err, asr.ErrResultUnknown)
+	}
+	redirected := func(err error) bool {
+		var rejected asr.UpstreamError
+		return errors.As(err, &rejected) && rejected.Status == http.StatusTemporaryRedirect
+	}
+	tooLarge := func(err error) bool { return strings.Contains(err.Error(), "too large") }
+	scenarios := []struct {
+		name     string
+		timeout  time.Duration
+		requests int32
+		accept   bool
+		check    func(error) bool
+	}{
+		{name: "at_limit_accepted", timeout: 5 * time.Second, requests: 1, accept: true},
+		{name: "redirect", timeout: 5 * time.Second, requests: 1, check: redirected},
+		{name: "declared_limit", timeout: 5 * time.Second, requests: 1, check: tooLarge},
+		{name: "streamed_limit", timeout: 5 * time.Second, requests: 1, check: tooLarge},
+		{name: "timeout", timeout: 50 * time.Millisecond, requests: 1, check: isTimeout},
+		{name: "cancel", timeout: 5 * time.Second, requests: 0, check: func(err error) bool { return errors.Is(err, context.Canceled) }},
+	}
+	for _, scenario := range scenarios {
+		t.Run(scenario.name, func(t *testing.T) {
+			var forwarded, origin atomic.Int32
 			target := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { forwarded.Add(1) }))
 			defer target.Close()
 			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				origin.Add(1)
 				_, _ = io.Copy(io.Discard, r.Body)
-				switch scenario {
+				switch scenario.name {
+				case "at_limit_accepted":
+					_, _ = io.WriteString(w, asrEnvelopeOfSize(asr.ResponseLimit))
 				case "redirect":
 					http.Redirect(w, r, target.URL, http.StatusTemporaryRedirect)
 				case "declared_limit":
 					w.Header().Set("Content-Length", jsonNumber(asr.ResponseLimit+1))
 					w.WriteHeader(http.StatusOK)
 				case "streamed_limit":
-					_, _ = io.WriteString(w, strings.Repeat("x", asr.ResponseLimit+1))
+					if flush, ok := w.(http.Flusher); ok {
+						flush.Flush()
+					}
+					_, _ = io.WriteString(w, asrEnvelopeOfSize(asr.ResponseLimit+1))
 				case "timeout":
 					<-r.Context().Done()
 				}
@@ -551,13 +598,29 @@ func TestASRClientRefusesRedirectsAndUnboundedResponses(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			client, closeClient, err := fixture.server.asrClient(context.Background(), provider, 50*time.Millisecond)
+			client, closeClient, err := fixture.server.asrClient(context.Background(), provider, scenario.timeout)
 			if err != nil {
 				t.Fatal(err)
 			}
 			defer closeClient()
-			if _, err := client.Transcribe(context.Background(), "example-model", "", "", make([]byte, asr.BytesPerSecond)); err == nil {
-				t.Fatal("unsafe or unbounded response accepted")
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			if scenario.name == "cancel" {
+				cancel()
+			}
+			transcript, err := client.Transcribe(ctx, "example-model", "", "", make([]byte, asr.BytesPerSecond))
+			switch {
+			case scenario.accept:
+				if err != nil || len(transcript.Segments) != 0 {
+					t.Fatalf("an answer of exactly the limit was refused: %+v, %v", transcript, err)
+				}
+			case err == nil:
+				t.Fatalf("unsafe or unbounded response accepted: %+v", transcript)
+			case !scenario.check(err):
+				t.Fatalf("refused for the wrong reason: %v", err)
+			}
+			if got := origin.Load(); got != scenario.requests {
+				t.Fatalf("configured origin saw %d requests, want %d", got, scenario.requests)
 			}
 			if forwarded.Load() != 0 {
 				t.Fatal("a redirect was followed")
@@ -567,6 +630,7 @@ func TestASRClientRefusesRedirectsAndUnboundedResponses(t *testing.T) {
 }
 
 func TestASRTranslatingModelWritesItsLyricsLanguageFromTheSpokenOne(t *testing.T) {
+	t.Parallel()
 	fixture := newASRFixture(t, 3)
 	ctx := context.Background()
 	provider := fixture.provider
@@ -645,6 +709,7 @@ func TestASRTranslatingModelWritesItsLyricsLanguageFromTheSpokenOne(t *testing.T
 }
 
 func TestASRUnknownModelWritesTheChosenLanguageOnlyWhenTheServiceDoes(t *testing.T) {
+	t.Parallel()
 	fixture := newASRFixture(t, 2)
 	ctx := context.Background()
 	create := func(audioLanguage, language string) string {
@@ -688,6 +753,7 @@ func TestASRUnknownModelWritesTheChosenLanguageOnlyWhenTheServiceDoes(t *testing
 }
 
 func TestASRConfigHashFollowsWhatTheServiceDeclaresForTheModel(t *testing.T) {
+	t.Parallel()
 	server := &Server{}
 	provider := asr.Provider{ID: "example-service", PresetID: "local", Scope: asr.ScopeOtherMachine, BaseURL: "http://192.0.2.10:8000", EnabledModels: []string{"example-model", "other-model"},
 		Models: []asr.Model{{ID: "example-model", Declared: true, Languages: []string{"ja-jp"}, Translation: &asr.Translation{Source: "ja-jp", Target: "zh-cn"}}, {ID: "other-model"}}}
@@ -717,6 +783,7 @@ func TestASRConfigHashFollowsWhatTheServiceDeclaresForTheModel(t *testing.T) {
 }
 
 func TestASRTranscriptionRecordsTheChosenEnabledModel(t *testing.T) {
+	t.Parallel()
 	fixture := newASRFixture(t, 3)
 	provider := fixture.provider
 	provider.EnabledModels = []string{"example-model", "second-model"}

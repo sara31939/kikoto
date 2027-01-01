@@ -15,7 +15,9 @@ import (
 	"time"
 
 	"github.com/yexca/kikoto/backend/internal/buildinfo"
+	"github.com/yexca/kikoto/backend/internal/languageedition"
 	"github.com/yexca/kikoto/backend/internal/outbound"
+	"github.com/yexca/kikoto/backend/internal/searchtext"
 	"github.com/yexca/kikoto/backend/internal/workcode"
 )
 
@@ -38,8 +40,19 @@ func IsNotFound(err error) bool {
 	return errors.As(err, &status) && status.Code == http.StatusNotFound
 }
 
-// ErrWorkNotFound reports that the source listed its works and none carries
-// the requested code. A listing that could not be read is not this error.
+// IsTransient reports an answer that a later request may not get: the source
+// asked for fewer requests or failed on its side.
+func IsTransient(err error) bool {
+	var status StatusError
+	return errors.As(err, &status) && (status.Code == http.StatusTooManyRequests || status.Code >= 500)
+}
+
+// ErrNotConfigured reports a client without an API URL.
+var ErrNotConfigured = errors.New("remote source API URL is not configured")
+
+// ErrWorkNotFound reports that the source's search, or else its listing, holds
+// no work with the requested code. A search or listing that could not be read
+// is not this error.
 var ErrWorkNotFound = errors.New("remote source has no matching work")
 
 // ErrResponseTooLarge reports a response body above the client's bound.
@@ -152,7 +165,7 @@ func decodeLanguageEditionObject(data []byte) (LanguageEditionList, error) {
 	}
 	indexed := make([]indexedLanguageEdition, 0, len(values))
 	for key, raw := range values {
-		index, err := parseLanguageEditionIndex(key)
+		index, err := languageedition.ParseIndex(key)
 		if err != nil {
 			return nil, err
 		}
@@ -173,17 +186,6 @@ func decodeLanguageEditionObject(data []byte) (LanguageEditionList, error) {
 		decoded[index] = value.edition
 	}
 	return decoded, nil
-}
-
-func parseLanguageEditionIndex(key string) (uint64, error) {
-	if key == "" || strings.IndexFunc(key, func(value rune) bool { return value < '0' || value > '9' }) >= 0 {
-		return 0, fmt.Errorf("language_editions object contains a non-numeric key")
-	}
-	index, err := strconv.ParseUint(key, 10, 64)
-	if err != nil {
-		return 0, fmt.Errorf("language_editions object contains an invalid numeric key")
-	}
-	return index, nil
 }
 
 type Circle struct {
@@ -443,9 +445,15 @@ func (c *Client) FindWorkByCode(ctx context.Context, code string) (Work, json.Ra
 	if code == "" {
 		return Work{}, nil, fmt.Errorf("work code is required")
 	}
-	work, raw, found, searchErr := c.findWorkBySearch(ctx, code)
+	work, raw, found, complete, searchErr := c.findWorkBySearch(ctx, code)
 	if found {
 		return work, raw, nil
+	}
+	// The source's own search answering with every match it has is its whole
+	// answer: reading its catalog page by page would ask it up to 50 more
+	// times for a work it does not have.
+	if searchErr == nil && complete {
+		return Work{}, nil, fmt.Errorf("%w for %s", ErrWorkNotFound, code)
 	}
 	work, raw, found, pagesErr := c.findWorkByPages(ctx, code)
 	if found {
@@ -457,13 +465,31 @@ func (c *Client) FindWorkByCode(ctx context.Context, code string) (Work, json.Ra
 	return Work{}, nil, fmt.Errorf("%w for %s", ErrWorkNotFound, code)
 }
 
-func (c *Client) findWorkBySearch(ctx context.Context, code string) (Work, json.RawMessage, bool, error) {
-	page, err := c.ListWorks(ctx, 1, 20, code)
+// findWorkBySearch asks the source's search endpoint only: the compatibility
+// fallback filters one unfiltered page, which is no answer about the catalog,
+// and the page scan covers that page when the search fails. complete reports
+// that the answer held every match the search found.
+func (c *Client) findWorkBySearch(ctx context.Context, code string) (work Work, raw json.RawMessage, found bool, complete bool, err error) {
+	const pageSize = 20
+	page, err := c.SearchWorksSortedSeeded(ctx, 1, pageSize, code, "create_date", "desc", "")
 	if err != nil {
-		return Work{}, nil, false, err
+		return Work{}, nil, false, false, err
 	}
-	work, raw, found := findWorkInPage(page.Works, code)
-	return work, raw, found, nil
+	work, raw, found = findWorkInPage(page.Works, code)
+	return work, raw, found, searchPageComplete(page), nil
+}
+
+// searchPageComplete reports a search answer that demonstrably held every
+// match: the source reports its pagination and the page carries all of the
+// reported total. A page shorter than the one asked for proves nothing, since a
+// source may cap its pages or its search may not match codes at all, so
+// without reported pagination the page scan still runs.
+func searchPageComplete(page WorksPage) bool {
+	reported := page.Pagination.PageSize > 0 || page.Pagination.Page > 0 || page.Pagination.CurrentPage > 0
+	if len(page.Works) == 0 {
+		return reported && page.Pagination.TotalCount == 0
+	}
+	return page.Pagination.TotalCount > 0 && len(page.Works) >= page.Pagination.TotalCount
 }
 
 func (c *Client) findWorkByPages(ctx context.Context, code string) (Work, json.RawMessage, bool, error) {
@@ -511,7 +537,7 @@ func WorkCode(work Work) string {
 
 func (c *Client) get(ctx context.Context, path string, params url.Values, target any) error {
 	if c.baseURL == "" {
-		return fmt.Errorf("remote source API URL is not configured")
+		return ErrNotConfigured
 	}
 	endpoint := c.baseURL + path
 	if len(params) > 0 {
@@ -530,7 +556,7 @@ func (c *Client) get(ctx context.Context, path string, params url.Values, target
 	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return StatusError{Code: resp.StatusCode}
 	}
@@ -547,7 +573,7 @@ func (c *Client) get(ctx context.Context, path string, params url.Values, target
 
 func (c *Client) postJSON(ctx context.Context, path string, payload any, target any) error {
 	if c.baseURL == "" {
-		return fmt.Errorf("remote source API URL is not configured")
+		return ErrNotConfigured
 	}
 	body, err := json.Marshal(payload)
 	if err != nil {
@@ -567,7 +593,7 @@ func (c *Client) postJSON(ctx context.Context, path string, payload any, target 
 	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return StatusError{Code: resp.StatusCode}
 	}
@@ -638,7 +664,7 @@ func filterWorks(works []Work, keyword string) []Work {
 	if circleName, ok := circleKeyword(keyword); ok {
 		return filterWorksByCircle(works, circleName)
 	}
-	needle := strings.ToLower(keyword)
+	needle := searchtext.Fold(keyword)
 	result := make([]Work, 0, len(works))
 	for _, work := range works {
 		values := []string{WorkCode(work), work.Title, work.Name, work.SourceID, work.OriginalWorkNumber}
@@ -646,7 +672,7 @@ func filterWorks(works []Work, keyword string) []Work {
 			values = append(values, work.Circle.Name)
 		}
 		for _, value := range values {
-			if strings.Contains(strings.ToLower(value), needle) {
+			if searchtext.Contains(value, needle) {
 				result = append(result, work)
 				break
 			}
@@ -665,10 +691,10 @@ func circleKeyword(keyword string) (string, bool) {
 }
 
 func filterWorksByCircle(works []Work, circleName string) []Work {
-	needle := strings.ToLower(strings.TrimSpace(circleName))
+	needle := searchtext.Fold(circleName)
 	result := make([]Work, 0, len(works))
 	for _, work := range works {
-		if work.Circle != nil && strings.Contains(strings.ToLower(work.Circle.Name), needle) {
+		if work.Circle != nil && searchtext.Contains(work.Circle.Name, needle) {
 			result = append(result, work)
 		}
 	}

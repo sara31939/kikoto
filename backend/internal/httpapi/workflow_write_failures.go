@@ -2,8 +2,12 @@ package httpapi
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"log/slog"
+
+	"github.com/yexca/kikoto/backend/internal/runfailure"
+	"github.com/yexca/kikoto/backend/internal/workflow"
 )
 
 // An executor that fails records the failure on its job and then returns its
@@ -20,20 +24,46 @@ import (
 // logWorkflowWriteError logs a failed write of a job's or run's result, such
 // as its failure, its finish, or the folders it returns to the library.
 func logWorkflowWriteError(ctx context.Context, write string, job workflowJobRecord, err error) {
-	logStateWriteError(ctx, slog.LevelError, write, err, workflowJobLogAttrs(job)...)
+	workflow.LogWriteError(ctx, slog.LevelError, write, err, workflowJobLogAttrs(job)...)
 }
 
 // logWorkflowProgressWriteError logs a failed write of a job's progress, a
 // checkpoint, or a run event. A later write replaces a lost one, and a resumed
 // job repeats the steps since the last checkpoint it recorded.
 func logWorkflowProgressWriteError(ctx context.Context, write string, job workflowJobRecord, err error) {
-	logStateWriteError(ctx, slog.LevelWarn, write, err, workflowJobLogAttrs(job)...)
+	workflow.LogWriteError(ctx, slog.LevelWarn, write, err, workflowJobLogAttrs(job)...)
 }
 
-// failJobOrLog fails the claimed job and its run with message, for an
-// executor that returns the failure itself.
-func (s *Server) failJobOrLog(ctx context.Context, job workflowJobRecord, message string) {
-	logWorkflowWriteError(ctx, "fail workflow job", job, s.failClaimedWorkflowJob(ctx, job, message))
+// failJobOrLog fails the claimed job and its run with cause, for an executor
+// that returns the failure itself. The run's failure code comes from the
+// cause's type.
+func (s *Server) failJobOrLog(ctx context.Context, job workflowJobRecord, cause error) {
+	s.failJobAsOrLog(ctx, job, cause, cause.Error())
+}
+
+// failJobAsOrLog is failJobOrLog for a cause whose own message does not belong
+// on the run, such as one that names a folder.
+func (s *Server) failJobAsOrLog(ctx context.Context, job workflowJobRecord, cause error, message string) {
+	logWorkflowWriteError(ctx, "fail workflow job", job, s.failClaimedWorkflowJob(ctx, job, message, runfailure.Classify(cause)))
+}
+
+// failUnavailableRequesterOrLog fails a job whose requester's account could
+// not be loaded. An account that was deleted or switched off revokes what the
+// run was allowed to do.
+func (s *Server) failUnavailableRequesterOrLog(ctx context.Context, job workflowJobRecord, err error, message string) {
+	if errors.Is(err, sql.ErrNoRows) {
+		err = workflow.NewCodedFailure(workflow.FailurePermissionRevoked, message)
+	}
+	s.failJobAsOrLog(ctx, job, err, message)
+}
+
+// failureOf is the message and the failure code of a job result that cause
+// stopped; both are empty without one.
+func failureOf(cause error) (string, workflow.FailureCode) {
+	if cause == nil {
+		return "", ""
+	}
+	return cause.Error(), runfailure.Classify(cause)
 }
 
 // checkpointJobOrLog records the job's progress checkpoint.
@@ -50,7 +80,7 @@ func (s *Server) recordRunEventOrLog(ctx context.Context, runID int64, level str
 // setSourceHealthOrLog records the health a source request just observed. A
 // lost write leaves the earlier health until the next request records it.
 func (s *Server) setSourceHealthOrLog(ctx context.Context, sourceID int64, status string) {
-	logStateWriteError(ctx, slog.LevelWarn, "record source health", s.updateSourceHealth(ctx, sourceID, status), "source_id", sourceID, "status", status)
+	workflow.LogWriteError(ctx, slog.LevelWarn, "record source health", s.updateSourceHealth(ctx, sourceID, status), "source_id", sourceID, "status", status)
 }
 
 func workflowJobLogAttrs(job workflowJobRecord) []any {
@@ -59,15 +89,4 @@ func workflowJobLogAttrs(job workflowJobRecord) []any {
 		attrs = append(attrs, "worker_type", job.WorkerType)
 	}
 	return attrs
-}
-
-// logStateWriteError logs a state write that failed while its caller carried
-// on. A write cut short by cancellation is not logged: a service stop leaves
-// the job to startup recovery, and a cancelled run has no result left to
-// record.
-func logStateWriteError(ctx context.Context, level slog.Level, write string, err error, attrs ...any) {
-	if err == nil || errors.Is(err, context.Canceled) {
-		return
-	}
-	slog.Log(context.WithoutCancel(ctx), level, "state write failed", append([]any{"write", write, "error", err}, attrs...)...)
 }

@@ -8,27 +8,20 @@ import (
 )
 
 var (
+	makerNamePattern          = regexp.MustCompile(`(?is)<strong\b[^>]*\bclass=["'][^"']*\bprof_maker_name\b[^"']*["'][^>]*>(.*?)</strong>`)
 	titlePattern              = regexp.MustCompile(`(?is)<title[^>]*>(.*?)</title>`)
 	workLinkPattern           = regexp.MustCompile(`(?is)<a\b[^>]*\bhref=["'][^"']*/work/=/product_id/((?:RJ|BJ|VJ)[0-9]{5,8})\.html[^"']*["'][^>]*>`)
 	rankingEntryPattern       = regexp.MustCompile(`(?is)<(?:dl|li|div)\b[^>]*\bclass=["'][^"']*\bwork_1col\b[^"']*["'][^>]*>`)
 	rankingProductLinkPattern = regexp.MustCompile(`(?is)<a\b[^>]*\bhref=["'][^"']*/work/=/product_id/((?:RJ|BJ|VJ)[0-9]{5,8})\.html[^"']*["'][^>]*>(.*?)</a>`)
 	rankingMakerPattern       = regexp.MustCompile(`(?is)<dd\b[^>]*\bclass=["'][^"']*\bmaker_name\b[^"']*["'][^>]*>(.*?)</dd>`)
 	anchorTextPattern         = regexp.MustCompile(`(?is)<a\b[^>]*>(.*?)</a>`)
+	noWorksPattern            = regexp.MustCompile(`(?is)<div\b[^>]*\bclass=["'](?:[^"']*\s)?work_not_found(?:\s[^"']*)?["']`)
 	seriesLinkPattern         = regexp.MustCompile(`(?is)<a\b[^>]*\bhref=["']([^"']*/fsr/=/title_id/(SRI[0-9]+)/[^"']*)["'][^>]*>(.*?)</a>`)
 	pageTotalPattern          = regexp.MustCompile(`(?is)class=["'][^"']*\bpage_total\b[^"']*["'][^>]*>(.*?)</div>`)
 	numberTextPattern         = regexp.MustCompile(`[0-9][0-9,]*`)
 	pagePathPattern           = regexp.MustCompile(`(?i)/page/([0-9]+)/maker_id/`)
 	defaultMakerLanguages     = []string{"JPN", "ENG", "CHI_HANS", "CHI_HANT", "KO_KR", "SPA", "GER", "FRE", "IND", "ITA", "POR", "SWE", "THA", "VIE", "OTL", "NM"}
 )
-
-func parseRankingWorkCodes(rawHTML string) []string {
-	items := parseRankingItems(rawHTML)
-	codes := make([]string, 0, len(items))
-	for _, item := range items {
-		codes = append(codes, item.Code)
-	}
-	return codes
-}
 
 const (
 	maxRankingTitleRunes = 300
@@ -77,7 +70,15 @@ func rankingText(raw string, limit int) string {
 	return text
 }
 
+// parseMakerName returns the name the profile shows for the maker. The page
+// title is the fallback: it adds the name's reading and the kind of profile,
+// and it can hold a " / " that is part of the name.
 func parseMakerName(rawHTML string) string {
+	if match := makerNamePattern.FindStringSubmatch(rawHTML); len(match) >= 2 {
+		if name := strings.Join(strings.Fields(html.UnescapeString(stripTags(match[1]))), " "); name != "" {
+			return name
+		}
+	}
 	match := titlePattern.FindStringSubmatch(rawHTML)
 	if len(match) < 2 {
 		return ""

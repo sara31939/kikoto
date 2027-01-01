@@ -6,7 +6,10 @@ audio files, and images. Its root is configured separately from the audio data r
 storage pool and it is never included in the audio local-work scan.
 
 Record is off until an administrator turns it on in **System → Library**,
-which saves the `record_library_enabled` app setting. While it is off, every
+which saves the `record_library_enabled` app setting. Demo instead turns it on
+at startup over the sample library the `demorecord` package generates in its
+cache, and off when that library cannot be made (see
+[Demo Stack](../operations/docker.md#demo-stack)). While it is off, every
 `/api/records` route answers `404` with `record_library_disabled`, the
 navigation leaves Record out, and `/records` is not found; `GET
 /api/runtime-settings` reports the setting to signed-in readers as
@@ -127,12 +130,18 @@ a walk, and only folders someone opens pay for `ffmpeg`. A video's
 thumbnail is the frame a tenth of the way in (one second in when the duration
 is still unknown after its probe, and the first frame when that seek finds nothing); an image's is
 the image itself; an audio file's is its embedded cover art, and an audio file
-without cover art has no thumbnail. Each fits a 640-pixel box as JPEG. At most two `ffmpeg`
+without cover art has no thumbnail. Each fits a 640-pixel box as JPEG, and a
+picture already inside the box keeps its size. A JPEG's EXIF orientation is
+applied, as browsers apply it, with `ffmpeg`'s own rotation off so no build
+turns it twice, and transparency is laid over black, the image viewer's stage.
+Every revision names the thumbnail version, which changes with the way
+thumbnails are made, so cached files and URLs move to the new pictures. At most two `ffmpeg`
 processes run, concurrent requests for one revision share one run, and at most
 64 requests wait before the server answers busy. `ffmpeg` writes into the
 [temporary directory](../operations/configuration.md#temporary-files); each
-result must carry a JPEG signature and stay within 2 MiB before it is cached
-or served.
+result must carry a JPEG signature and stay within 4 MiB before it is cached
+or served. Work folder images use the same thumbnailer in two sizes of their
+own ([Work Images](backend/media-playback.md#work-images)).
 
 Thumbnails are part of the transcode cache, under
 `transcodes/record-thumbs/` in the cache root. They share its quota and
@@ -226,9 +235,19 @@ The HTTP surface is under `/api/records`:
   and download URLs and the viewer's saved progress on each video and audio
   file; `total` counts the section's children on every page, and `next`,
   absent on the last page, is the cursor of the next one.
+  A listed folder that holds available videos or audio files at any depth
+  carries `progress`: `media` counts them, `finished` those the viewer played
+  to the end or to within its last five seconds, and `started` those stopped
+  part way as Continue watching defines it below. The counts of media per
+  folder are read once for every folder after each change to the catalog and
+  kept in memory; the viewer's counts come from that viewer's own progress
+  rows, so a listing near the root does not read every file below it.
   `&section=<name>&after=<cursor>` returns that next page of one section. An
   unknown section is refused with `invalid_record_section` and a cursor the
   server did not hand out with `invalid_record_cursor`.
+  `favorites` holds all the children the viewer marked, as `folders`,
+  `videos`, `photos`, and `files` in the shape and order of the sections,
+  which list them too; a page of one section leaves it out.
 - `GET /api/records/assets/{id}/siblings` places an available video, photo,
   or audio file in its section: the `asset` with the viewer's progress, its
   `section`, its zero-based `index`, the section's `total`, and the
@@ -239,9 +258,11 @@ The HTTP surface is under `/api/records`:
   audio file, or image.
 - `GET /api/records/assets/{id}/playback` answers how a video or audio file
   plays, in the shape of library playback info, for the `capabilities`,
-  `forceTranscode`, and `audioStream` queries. `profile=audio` asks for the
-  sound of a video; an audio file or a video's sound plays directly when the
-  client decodes its first audio stream and as an audio encode otherwise.
+  `forceTranscode`, `forceDirect`, and `audioStream` queries. `profile=audio` asks for the
+  sound of a video; an audio file plays directly when the client decodes its
+  first audio stream and as an audio encode otherwise, and a video's sound is
+  always an audio encode, by the rule of the
+  [Audio Playback Decision](backend/media-playback.md#audio-playback-decision).
 - `GET /api/records/assets/{id}/hls/{file}` serves the playlists and segments
   playback info names, and `GET /api/records/assets/{id}/subtitles/{stream}.vtt`
   an embedded text subtitle stream as WebVTT.
@@ -273,6 +294,14 @@ The HTTP surface is under `/api/records`:
   A write without a positive order is refused as `invalid_record_progress`,
   and one more than five minutes ahead of the server's clock is ordered by
   when the server receives it.
+- `PUT /api/records/assets/{id}/favorite` and `PUT
+  /api/records/folders/{id}/favorite` mark a file or folder a listing shows as
+  the viewer's favorite, or take the mark away, by the JSON body's `favorite`;
+  they need `favorites:write`. The answer names the folder the item is in as
+  `folderId`, 0 for the root, with that folder's `favorites` as the tree gives
+  them. A body without a boolean `favorite` is refused as
+  `invalid_record_favorite`. A mark changes the order of no section, sibling,
+  or queue, and the root folder and artwork images take none.
 - `DELETE /api/records/assets/{id}` moves an available record file to the
   trash for `downloads:manage` users and answers its `trashPath` relative to
   the record root; `DELETE /api/records/folders/{id}` moves a folder with

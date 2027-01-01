@@ -3,38 +3,23 @@ import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 
 import { CompactWorkCardShell, type CompactWorkCardLayout } from "@/components/work-card/CompactWorkCard";
-import { openWorkDetail } from "@/app/workDetailNavigation";
-import {
-  WorkCardActionButton,
-  WorkCardDLsiteAction,
-  WorkCardFooter,
-  WorkCardListButton,
-  WorkCardQuickMarkButton,
-  WorkCardSelection,
-  WorkCardShell,
-  dlsiteTagBadges,
-  userTagBadges,
-  type WorkCardBadge,
-  type WorkCardViewModel,
-} from "@/components/work-card/WorkCardShell";
-import { circleSourceBadges } from "@/components/work-card/sourceBadges";
-import type { CircleSourceStat, ListeningStatus } from "@/lib/api";
+import { openWorkDetail, workDetailRoute, type WorkDetailIntent } from "@/lib/workDetailNavigation";
+import { WorkCardActionButton, WorkCardDLsiteAction, WorkCardFooter } from "@/components/work-card/WorkCardActions";
+import { WorkCardListButton } from "@/components/work-card/WorkCardListButton";
+import { WorkCardSelection } from "@/components/work-card/WorkCardMedia";
+import { dlsiteTagBadges, userTagBadges, type WorkCardViewModel } from "@/components/work-card/workCardModel";
+import { WorkCardQuickMarkButton } from "@/components/work-card/WorkCardQuickMark";
+import { WorkCardShell } from "@/components/work-card/WorkCardShell";
+import { circleSourceBadges, remoteSourceConclusionBadge } from "@/components/work-card/sourceBadges";
+import type { ListeningStatus } from "@/lib/api";
 import { DLSITE_ENDPOINTS } from "@/lib/official-links";
+import { normalizeListeningStatus } from "@/lib/listeningStatus";
 import { hasPlaybackHistory } from "@/lib/playbackHistory";
 import { openCircleRoute, openCircleSeriesRoute } from "@/lib/circleNavigationState";
 import { currentVoiceReturnPath } from "@/lib/voiceNavigationState";
 import { openLibraryTagSearch } from "@/lib/libraryTagSearch";
 import { voiceWorkObservedSourceTags, voiceWorkRemoteTarget, type VoiceWorkView } from "@/pages/voiceWorkModel";
 import { voiceWorkIsExplicitlyUnavailable } from "@/pages/voiceWorkAvailabilityModel";
-
-const listeningStatusOptions: { value: ListeningStatus; label: string }[] = [
-  { value: "none", label: "Unmarked" },
-  { value: "want_to_listen", label: "Want" },
-  { value: "listening", label: "Listening" },
-  { value: "finished", label: "Finished" },
-  { value: "relisten", label: "Relisten" },
-  { value: "paused", label: "Shelved" },
-];
 
 export function VoiceWorkCard({
   work,
@@ -72,6 +57,7 @@ export function VoiceWorkCard({
   const listeningMark = "listeningMark" in work ? work.listeningMark : "none";
   const isUnavailable = voiceWorkIsExplicitlyUnavailable(work);
   const canOpen = Boolean((isKnown && workId) || (!isKnown && work.primaryCode));
+  const target = voiceWorkTarget(work);
   const view = voiceWorkCardView(work, t);
   const Shell = layout ? CompactWorkCardShell : WorkCardShell;
 
@@ -85,7 +71,16 @@ export function VoiceWorkCard({
         ) : undefined
       }
       canOpen={canOpen}
-      onOpen={() => openWorkRoute(work)}
+      href={target && workDetailRoute(target)}
+      onOpen={() => {
+        if (target) {
+          openWorkDetail(target, {
+            returnTo: currentVoiceReturnPath(),
+            returnLabel: t("returnTo.voices"),
+            workPreview: work,
+          });
+        }
+      }}
       onCircleOpen={(externalId) => openCircleRoute(externalId)}
       onSeriesOpen={
         "seriesTitleId" in work && work.seriesTitleId && "circleExternalId" in work && work.circleExternalId
@@ -145,25 +140,15 @@ function voiceWorkCardView(work: VoiceWorkView, t: TFunction): WorkCardViewModel
   const sourceName = "sourceName" in work ? work.sourceName : "";
   const observedSourceTags = voiceWorkObservedSourceTags(work);
   const availableBadges = isKnown
-    ? circleSourceBadges({ local: work.local, remote: work.remote, cache: work.cache, sourceTags: observedSourceTags })
+    ? circleSourceBadges({ local: work.local, cache: work.cache, sourceTags: observedSourceTags })
     : circleSourceBadges({
         local: work.hasLocal,
-        remote: work.hasRemote || work.remotePlayable,
         cache: work.hasCache,
         sourceTags: observedSourceTags,
       });
-  const observedStatusBadges = voiceObservedStatusBadges(observedSourceTags, t);
-  const sourceBadges =
-    availableBadges.length > 0 || observedStatusBadges.length > 0
-      ? [...availableBadges, ...observedStatusBadges]
-      : [
-          {
-            key: "source:unknown",
-            label: t("creatorBrowse.sourceNotChecked"),
-            variant: "warning" as const,
-            title: t("creatorBrowse.sourceNotCheckedDescription"),
-          },
-        ];
+  const conclusion =
+    availableBadges.length > 0 ? null : remoteSourceConclusionBadge(observedSourceTags, { showUnchecked: true });
+  const sourceBadges = conclusion ? [conclusion] : availableBadges;
   return {
     code: work.primaryCode || sourceName || t("detailActions.source"),
     title: work.title,
@@ -193,54 +178,10 @@ function voiceWorkDLsiteURL(work: VoiceWorkView) {
   return "dlsiteUrl" in work && work.dlsiteUrl ? work.dlsiteUrl : DLSITE_ENDPOINTS.workURL("maniax", work.primaryCode);
 }
 
-function normalizeListeningStatus(status: string): ListeningStatus {
-  return listeningStatusOptions.some((option) => option.value === status) ? (status as ListeningStatus) : "none";
-}
-
-function voiceObservedStatusBadges(sourceTags: CircleSourceStat[], t: TFunction): WorkCardBadge[] {
-  return sourceTags
-    .filter((source) => source.sourceId && source.key !== "cache" && source.status !== "available" && source.count <= 0)
-    .map((source) => {
-      const status = voiceSourceStatusLabel(source.status, t);
-      return {
-        key: `source:observed:${source.sourceId}`,
-        label: `${source.displayName || t("detailActions.remote")}: ${status}`,
-        variant: "warning" as const,
-        title: t("creatorBrowse.observedSourceStatus", { status }),
-      };
-    });
-}
-
-function voiceSourceStatusLabel(status: string, t: TFunction) {
-  switch (status) {
-    case "not_found":
-      return t("errors.notFound");
-    case "unavailable":
-      return t("detailActions.unavailable");
-    case "disabled":
-      return t("sources.disabled");
-    case "error":
-      return t("creatorBrowse.sourceError");
-    default:
-      return t("creatorBrowse.sourceNotChecked");
-  }
-}
-
-function openWorkRoute(work: VoiceWorkView) {
-  const remoteTarget = voiceWorkRemoteTarget(work);
-  const options = { returnTo: currentVoiceReturnPath(), returnLabel: "Back to voices", workPreview: work };
-  if (work.workId) {
-    openWorkDetail(
-      {
-        kind: "known",
-        canonicalCode: work.primaryCode,
-        source: remoteTarget ? { sourceId: remoteTarget.sourceId, remoteCode: remoteTarget.code } : null,
-      },
-      options,
-    );
-    return;
-  }
-  if (remoteTarget) {
-    openWorkDetail({ kind: "remote-only", sourceId: remoteTarget.sourceId, remoteCode: remoteTarget.code }, options);
-  }
+/** The work detail a card opens, or null for a work that neither the library nor a source holds. */
+function voiceWorkTarget(work: VoiceWorkView): WorkDetailIntent | null {
+  const remote = voiceWorkRemoteTarget(work);
+  const source = remote && { sourceId: remote.sourceId, remoteCode: remote.code };
+  if (work.workId) return { kind: "known", canonicalCode: work.primaryCode, source };
+  return source && { kind: "remote-only", ...source };
 }

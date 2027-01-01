@@ -14,7 +14,8 @@ reach them, and who may open them.
 - Settings (`/settings`): the signed-in account's own settings as one page of
   sections: Account, with the profile row (whose edit button opens the
   display-name and password dialog); time zone; Playback with the playback
-  preferences after it; and **Your data**. The time zone section holds the
+  preferences after it; on Android, [Download management](offline-mode.md#download-management);
+  and **Your data**. The time zone section holds the
   account's time zone:
   automatic, which follows the device, or one of the IANA zones the browser
   knows plus the zone in use. **Your data** opens dialogs for personal JSON
@@ -81,7 +82,7 @@ reach them, and who may open them.
   (cards for Scan, Metadata, and Index under Library and for Record scan and
   Media details under Record, then Next), Needs attention, and History, with
   History's workflow filter and search at the end of the row, and run details
-  beside the tabs from 1280px, also reachable through notifications. The address holds the open
+  beside the tab shown from 1280px, wherever the run was opened. The address holds the open
   run, tab, and filters, and the `/activity`, `/runs`, and
   `/workflows?activity=1` addresses redirect into Workflows. See
   [Run Lists](../workflows/run-lists.md#run-lists).

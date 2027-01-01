@@ -1,8 +1,7 @@
 import { ArrowUpRight, CircleAlert, Image, RefreshCw } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
-
+import { FailureNotice } from "@/components/failure/FailureNotice";
 import { Card, CardContent } from "@/components/ui/card";
 import { BrowseLoadingIndicator } from "@/components/collection/BrowseLoadingIndicator";
 import { useCollectionResultsScroll } from "@/components/collection/useCollectionResultsScroll";
@@ -34,14 +33,14 @@ import { creatorWorkPageSizeOptions } from "@/lib/creatorWorksBrowse";
 import { useMobileNavigationLayout } from "@/hooks/useMobileNavigationLayout";
 import { useAuth } from "@/auth/AuthProvider";
 import { REMOTE_TRACK_PERMISSIONS, usePermissionGate } from "@/auth/usePermissionGate";
-import { NotFoundPage } from "@/app/NotFoundPage";
-import { PageHeaderBackAction, usePageHeaderBack } from "@/app/pageHeader";
+import { NotFoundPage } from "@/components/NotFoundPage";
+import { PageHeaderBackAction, usePageHeaderBack } from "@/components/pageHeader";
 import { useStableCallback } from "@/hooks/useStableCallback";
 import {
   isMatchingRemoteTrack,
   REMOTE_TRACK_TERMINAL_EVENT,
   type RemoteTrackTerminalDetail,
-} from "@/app/remoteTrackWorkflows";
+} from "@/lib/remoteTrackWorkflows";
 import { LazyRemoteFetchWorkspaceDialog } from "@/features/work-detail/workflows/LazyRemoteFetchWorkspaceDialog";
 import { useRemoteFetchWorkspace } from "@/features/work-detail/workflows/useRemoteFetchWorkspace";
 import {
@@ -65,12 +64,13 @@ import { currentClientStorageScope } from "@/lib/clientStorageScope";
 import { createEffectScope, startLoad } from "@/lib/effectScope";
 import { openWorkflowRun } from "@/lib/workflowLinks";
 import { useRemoteWorkActions } from "@/pages/useRemoteWorkActions";
+import { readLastVoiceListLocation, replaceVoiceRouteKey, voiceReturnLabel } from "@/lib/voiceNavigationState";
 import {
-  readLastVoiceListLocation,
-  replaceVoiceRouteKey,
-  voiceReturnLabelForLocation,
-} from "@/lib/voiceNavigationState";
-import { voiceWorkRemoteTarget, type VoiceWorkFilter, type VoiceWorkView } from "@/pages/voiceWorkModel";
+  voiceWorkFilterOptions,
+  voiceWorkRemoteTarget,
+  type VoiceWorkFilter,
+  type VoiceWorkView,
+} from "@/pages/voiceWorkModel";
 import {
   isVoiceBulkSelectable,
   isVoiceWorkFetchable,
@@ -79,29 +79,17 @@ import {
   voiceWorkSelectionKey,
 } from "@/pages/voice/voiceWorkSelection";
 import { VoiceWorkCard } from "@/pages/voice/VoiceWorkCard";
+import { VoiceDetailSkeleton } from "@/pages/voice/VoiceDetailSkeleton";
 
 // A stable empty page keeps the selection sync effect from re-running while a
 // voice actor's works are absent.
 const emptyVoiceWorks: VoiceWorkView[] = [];
 
-function voiceWorkFilterOptions(t: TFunction): readonly { value: VoiceWorkFilter; label: string }[] {
-  return [
-    { value: "all", label: t("detailActions.allWorks") },
-    { value: "available", label: t("content.available") },
-    { value: "local", label: t("detailActions.local") },
-    { value: "remote", label: t("detailActions.remote") },
-    { value: "missing", label: t("detailActions.missing") },
-  ];
-}
-
-function EntitySkeletonLine({ className = "" }: { className?: string }) {
-  return <div className={`animate-pulse rounded bg-muted ${className}`} />;
-}
-
 type VoiceRouteState =
   | { status: "loading" }
   | { status: "found"; keys: readonly string[]; personId: number; routeKey: string }
-  | { status: "not-found" | "error"; keys: readonly string[] };
+  | { status: "not-found"; keys: readonly string[] }
+  | { status: "error"; keys: readonly string[]; error: unknown };
 
 /**
  * Voice detail addressed by a route key. The key resolves to its person before
@@ -111,7 +99,6 @@ type VoiceRouteState =
 export function VoiceDetailPage({ routeKey, active }: { routeKey: string; active: boolean }) {
   const { t } = useTranslation();
   const auth = useAuth();
-  const toast = useToast();
   const [route, setRoute] = useState<VoiceRouteState>({ status: "loading" });
   const resolved = route.status !== "loading" && route.keys.includes(routeKey);
   useEffect(() => {
@@ -129,11 +116,10 @@ export function VoiceDetailPage({ routeKey, active }: { routeKey: string; active
       },
       onError: (error) => {
         const notFound = error instanceof ApiError && error.status === 404;
-        setRoute({ status: notFound ? "not-found" : "error", keys: [routeKey] });
-        if (!notFound) toast.notify(toastFromError(error, t("errors.unavailable")));
+        setRoute(notFound ? { status: "not-found", keys: [routeKey] } : { status: "error", keys: [routeKey], error });
       },
     });
-  }, [active, resolved, routeKey, t, toast]);
+  }, [active, resolved, routeKey]);
 
   if (route.status === "found" && resolved) {
     return <VoiceDetailView personId={route.personId} routeKey={route.routeKey} active={active} />;
@@ -144,9 +130,8 @@ export function VoiceDetailPage({ routeKey, active }: { routeKey: string; active
     <>
       <PageHeaderBackAction label={voiceReturnLabel()} onBack={navigateToList} />
       {route.status === "error" && resolved ? (
-        <div className="rounded-md border bg-card px-3 py-2 text-sm text-muted-foreground">
-          {t("errors.unavailable")}
-        </div>
+        // Forgetting the failed answer resolves the key again.
+        <FailureNotice title={t("failure.voice")} error={route.error} onRetry={() => setRoute({ status: "loading" })} />
       ) : (
         <VoiceDetailSkeleton />
       )}
@@ -200,11 +185,15 @@ function VoiceDetailView({ personId, routeKey, active }: { personId: number; rou
   const [isRemoteLoading, setIsRemoteLoading] = useState(false);
   usePageHeaderBack({
     label: voiceReturnLabel(),
-    title: detail?.displayName,
+    title: detail?.personId === personId ? detail.displayName : undefined,
     onBack: navigateToList,
     enabled: !notFound,
   });
-  const [message, setMessage] = useState("");
+  // What failed to load, with its cause: the summary, its page of works, or the remote sources' results.
+  const [detailError, setDetailError] = useState<unknown>(null);
+  const [worksError, setWorksError] = useState<unknown>(null);
+  const [catalogError, setCatalogError] = useState<unknown>(null);
+  const [reloadToken, setReloadToken] = useState(0);
   const [query, setQuery] = useState("");
   const [requestQuery, setRequestQuery] = useState("");
   const [filter, setFilter] = useState<VoiceWorkFilter>("all");
@@ -252,6 +241,9 @@ function VoiceDetailView({ personId, routeKey, active }: { personId: number; rou
     setRemoteMatches([]);
     setCatalogRefresh(null);
     setNotFound(false);
+    setDetailError(null);
+    setWorksError(null);
+    setCatalogError(null);
     setWorks(emptyVoiceWorks);
     setTotalWorks(0);
     setPage(1);
@@ -260,7 +252,6 @@ function VoiceDetailView({ personId, routeKey, active }: { personId: number; rou
       onSuccess: (item) => {
         loadedPersonID.current = personId;
         setDetail(item);
-        setMessage("");
         // The works load starts once the summary is shown.
         setIsWorksLoading(true);
       },
@@ -271,11 +262,11 @@ function VoiceDetailView({ personId, routeKey, active }: { personId: number; rou
           setNotFound(true);
           return;
         }
-        toast.notify(toastFromError(error, t("errors.unavailable")));
+        setDetailError(error);
       },
       onSettled: () => setIsLoading(false),
     });
-  }, [active, personId, t, toast]);
+  }, [active, personId, reloadToken]);
 
   useEffect(() => {
     if (query === requestQuery) return;
@@ -300,12 +291,12 @@ function VoiceDetailView({ personId, routeKey, active }: { personId: number; rou
         workSortDirection,
         worksReloadToken,
       ]);
-    // A re-run for a new `t` finds the page already loaded.
     if (loadedWorksKey.current === requestKey(page)) {
       completeResultsScroll();
       return;
     }
     setIsWorksLoading(true);
+    setWorksError(null);
     return startLoad(
       (signal) =>
         api.getVoiceWorks(personId, {
@@ -328,7 +319,7 @@ function VoiceDetailView({ personId, routeKey, active }: { personId: number; rou
         },
         onError: (error) => {
           cancelResultsScroll();
-          toast.notify(toastFromError(error, t("errors.unavailable")));
+          setWorksError(error);
         },
         onSettled: () => setIsWorksLoading(false),
       },
@@ -343,8 +334,6 @@ function VoiceDetailView({ personId, routeKey, active }: { personId: number; rou
     pageSize,
     personId,
     requestQuery,
-    t,
-    toast,
     workSort,
     workSortDirection,
     worksReloadToken,
@@ -356,6 +345,7 @@ function VoiceDetailView({ personId, routeKey, active }: { personId: number; rou
       const result = await api.getVoiceRemoteMatches(personId);
       setRemoteMatches(result.remoteMatches);
       setCatalogRefresh(result.refresh);
+      setCatalogError(null);
       const failed = result.remoteMatches.filter((source) => remoteSourceFailed(source));
       if (failed.length > 0 || notify) {
         const timedOut = failed.some((source) => source.status === "timeout");
@@ -369,7 +359,7 @@ function VoiceDetailView({ personId, routeKey, active }: { personId: number; rou
         else toast.success(message);
       }
     } catch (error) {
-      toast.notify(toastFromError(error, t("errors.unavailable")));
+      setCatalogError(error);
     } finally {
       setIsRemoteLoading(false);
     }
@@ -379,7 +369,6 @@ function VoiceDetailView({ personId, routeKey, active }: { personId: number; rou
 
   const hasDetail = Boolean(detail);
   useEffect(() => {
-    // Loads once per voice; the ref makes re-runs for a new `t` no-ops.
     if (!active || !hasDetail || loadedCatalogPersonID.current === personId) return;
     setIsRemoteLoading(true);
     return startLoad((signal) => api.getVoiceRemoteMatches(personId, signal), {
@@ -388,10 +377,10 @@ function VoiceDetailView({ personId, routeKey, active }: { personId: number; rou
         setRemoteMatches(persisted.remoteMatches);
         setCatalogRefresh(persisted.refresh);
       },
-      onError: (error) => toast.notify(toastFromError(error, t("errors.unavailable"))),
+      onError: setCatalogError,
       onSettled: () => setIsRemoteLoading(false),
     });
-  }, [active, hasDetail, personId, t, toast]);
+  }, [active, hasDetail, personId]);
 
   const canOpenWorkflows = auth.hasPermission("workflows:run") && !auth.demoMode;
   // Demo lists the covers and the catalog sync form for inspection and saves or runs neither.
@@ -518,7 +507,7 @@ function VoiceDetailView({ personId, routeKey, active }: { personId: number; rou
       });
       setDetail((current) => (current ? { ...current, ...next } : current));
     } catch (error) {
-      toast.notify(toastFromError(error, t("errors.unavailable")));
+      toast.notify(toastFromError(error, t("creatorBrowse.favoriteUpdateFailed")));
     }
   };
 
@@ -536,7 +525,6 @@ function VoiceDetailView({ personId, routeKey, active }: { personId: number; rou
     forkable: isVoiceWorkForkable,
     remoteTargets: voiceRemoteTargets,
     reload: refreshDetail,
-    onBulkStart: () => setMessage(""),
   });
 
   useEffect(() => {
@@ -611,7 +599,6 @@ function VoiceDetailView({ personId, routeKey, active }: { personId: number; rou
     const target = voiceWorkRemoteTarget(work);
     if (!target) return;
     await selection.runBusy(async () => {
-      setMessage("");
       try {
         const syncResult = await api.syncRemoteSourceWork(target.sourceId, target.code, "voice_mark_interest", status);
         toast.success(t("creatorBrowse.savedAndMarked", { code: syncResult.primaryCode }));
@@ -669,9 +656,11 @@ function VoiceDetailView({ personId, routeKey, active }: { personId: number; rou
 
   if (!detail) {
     return (
-      <div className="space-y-3">
-        <div className="rounded-md border bg-card px-3 py-2 text-sm text-muted-foreground">{message}</div>
-      </div>
+      <FailureNotice
+        title={t("failure.voice")}
+        error={detailError}
+        onRetry={() => setReloadToken((value) => value + 1)}
+      />
     );
   }
 
@@ -718,8 +707,6 @@ function VoiceDetailView({ personId, routeKey, active }: { personId: number; rou
 
   return (
     <div className="relative space-y-5">
-      {message && <div className="rounded-md border bg-card px-3 py-2 text-sm text-muted-foreground">{message}</div>}
-
       <CreatorDetailHeader
         label={t("detailActions.voiceActorSummary")}
         name={detail.displayName}
@@ -733,6 +720,7 @@ function VoiceDetailView({ personId, routeKey, active }: { personId: number; rou
                 { key: "works", label: t("detailActions.works"), count: detail.knownWorks },
                 { key: "local", label: t("detailActions.local"), count: detail.localWorks },
                 { key: "remote", label: t("detailActions.remote"), count: detail.remoteWorks },
+                { key: "listed", label: t("detailActions.listed"), count: detail.listedWorks ?? 0 },
                 {
                   key: "missing",
                   label: t("detailActions.missing"),
@@ -785,7 +773,7 @@ function VoiceDetailView({ personId, routeKey, active }: { personId: number; rou
           filterLabel={t("sheets.voiceWorkAvailability")}
           filter={filter}
           defaultFilter="all"
-          filterOptions={voiceWorkFilterOptions(t)}
+          filterOptions={voiceWorkFilterOptions(t, detail.listedWorks !== undefined)}
           onFilterChange={changeWorkFilter}
           // The summary's Works count states the size, so the caption keeps only the page.
           caption={<CreatorWorkCaption page={currentPage} totalPages={totalPages} />}
@@ -811,6 +799,24 @@ function VoiceDetailView({ personId, routeKey, active }: { personId: number; rou
           }
         />
         <CreatorWorkSelectionBar selection={selection} />
+        {worksError !== null ? (
+          <FailureNotice
+            size={pageWorks.length > 0 ? "line" : "area"}
+            title={t("failure.works")}
+            error={worksError}
+            onRetry={reloadWorks}
+          />
+        ) : (
+          catalogError !== null && (
+            <FailureNotice
+              size="line"
+              title={t("failure.remoteCatalog")}
+              error={catalogError}
+              retrying={isRemoteLoading}
+              onRetry={() => void loadRemoteMatches()}
+            />
+          )
+        )}
         {pageWorks.length > 0 ? (
           <div
             className={workCollectionClassName()}
@@ -848,7 +854,7 @@ function VoiceDetailView({ personId, routeKey, active }: { personId: number; rou
             mobileColumns={mobileColumns}
             desktopColumns={desktopColumns}
           />
-        ) : (
+        ) : worksError !== null ? null : (
           <Card className="min-h-72">
             <CardContent className="grid min-h-72 place-items-center p-5 text-sm text-muted-foreground">
               {t("creatorBrowse.noVoiceWorks")}
@@ -911,28 +917,6 @@ function RemoteSourceWarning({ count, onOpen }: { count: number; onOpen?: () => 
   );
 }
 
-function VoiceDetailSkeleton() {
-  const { t } = useTranslation();
-  return (
-    <div className="space-y-5">
-      <EntitySkeletonLine className="h-8 w-32" />
-      <section className="flex items-start gap-4 border-b pb-5">
-        <EntitySkeletonLine className="h-16 w-16 shrink-0 rounded-xl lg:h-[5.5rem] lg:w-[5.5rem]" />
-        <div className="min-w-0 flex-1 space-y-2">
-          <EntitySkeletonLine className="h-4 w-24" />
-          <EntitySkeletonLine className="h-8 w-64 max-w-full" />
-          <div className="flex flex-wrap gap-1.5">
-            {Array.from({ length: 3 }, (_, index) => (
-              <EntitySkeletonLine key={index} className="h-5 w-16" />
-            ))}
-          </div>
-        </div>
-      </section>
-      <WorkCollectionLoadingState label={t("creatorBrowse.loadingVoiceWorks")} />
-    </div>
-  );
-}
-
 /** Changes when a source's catalog pass lands, so the works page reloads with it. */
 function voiceCatalogSignature(sources: readonly VoiceRemoteSourceSet[]) {
   return sources.map((source) => `${source.sourceId}:${source.status}:${source.total}`).join("|");
@@ -947,9 +931,4 @@ function navigateToVoicesList(storageScope: string) {
   navigateToHistoryReturn({
     fallbackLocation: readLastVoiceListLocation(storageScope) ?? "/voices",
   });
-}
-
-function voiceReturnLabel() {
-  const state = window.history.state as { returnTo?: unknown } | null;
-  return typeof state?.returnTo === "string" ? voiceReturnLabelForLocation(state.returnTo) : "Back to voices";
 }

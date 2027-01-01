@@ -67,6 +67,7 @@ func newGenreNameFixture(t *testing.T, userLanguages string) (*Server, *sqlutil.
 // Learning is queued only for a user's preferred non-Japanese language with
 // unnamed genres, and a second request joins the queued run.
 func TestGenreNameLearningQueuesOneRunOnlyWhenNamesAreMissing(t *testing.T) {
+	t.Parallel()
 	server, db, _ := newGenreNameFixture(t, "")
 	ctx := context.Background()
 	if runID, err := server.enqueueGenreNameLearning(ctx, "test"); err != nil || runID != 0 {
@@ -90,6 +91,7 @@ func TestGenreNameLearningQueuesOneRunOnlyWhenNamesAreMissing(t *testing.T) {
 // A user choosing a personal language queues learning; the run learns the
 // names, reports progress and results in Activity, and leaves nothing pending.
 func TestGenreNameLearningRunsAfterLanguagePriorityChange(t *testing.T) {
+	t.Parallel()
 	server, db, client := newGenreNameFixture(t, "")
 	userID, _ := metadataLanguageUser(t, db, "synthetic-genre-language-en")
 	if response := patchMetadataLanguages(t, server, userID, `{"metadataLanguages":["en-us"]}`); response.Code != http.StatusOK {
@@ -131,14 +133,15 @@ func TestGenreNameLearningRunsAfterLanguagePriorityChange(t *testing.T) {
 // A finished metadata sync may have learned new genre ids, so its completion
 // queues learning for them; other jobs do not.
 func TestMetadataSyncCompletionQueuesGenreNameLearning(t *testing.T) {
+	t.Parallel()
 	server, db, _ := newGenreNameFixture(t, `["ko-kr","origin"]`)
 	ctx := context.Background()
-	server.notifyWorkflowJobCompletion(ctx, workflowJobRecord{WorkerType: "local_library_scan"}, nil)
+	server.afterWorkflowJobEnd(ctx, workflowJobRecord{WorkerType: "local_library_scan"}, nil)
 	var runs int
 	if err := db.QueryRow("SELECT COUNT(*) FROM workflow_run WHERE workflow_code = ?", genreNameWorkflowCode).Scan(&runs); err != nil || runs != 0 {
 		t.Fatalf("unrelated job queued learning: %d %v", runs, err)
 	}
-	server.notifyWorkflowJobCompletion(ctx, workflowJobRecord{WorkerType: "metadata_family_sync"}, nil)
+	server.afterWorkflowJobEnd(ctx, workflowJobRecord{WorkerType: "metadata_family_sync"}, nil)
 	var reason string
 	if err := db.QueryRow("SELECT trigger_reason FROM workflow_run WHERE workflow_code = ?", genreNameWorkflowCode).Scan(&reason); err != nil || reason != "metadata_sync" {
 		t.Fatalf("metadata sync did not queue learning: %q %v", reason, err)

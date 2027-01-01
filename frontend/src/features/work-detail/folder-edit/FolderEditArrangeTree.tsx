@@ -46,6 +46,7 @@ import {
 } from "@/features/work-detail/folder-edit/FolderEditPanes";
 import type { FolderWorkspaceArrange } from "@/features/work-detail/folder-edit/folderWorkspace";
 import type { RemoteFetchFileDecision } from "@/lib/api";
+import { isImeKey } from "@/lib/keyboard";
 import { naturalNameCompare } from "@/lib/naturalNameOrder";
 import { cn } from "@/lib/tailwindClassNames";
 
@@ -205,6 +206,8 @@ function FolderNameField({
           onFocus={(event) => event.currentTarget.select()}
           onChange={(event) => setName(event.target.value)}
           onKeyDown={(event) => {
+            // Enter and Escape belong to the input method while it has candidates open.
+            if (isImeKey(event)) return;
             if (event.key === "Enter") {
               event.preventDefault();
               submit();
@@ -388,7 +391,6 @@ export function FolderEditArrangeTree({
   expand,
   reveal,
   onDropped,
-  hint,
   changesOnly = false,
 }: {
   entries: readonly FolderEditResultEntry[];
@@ -414,8 +416,6 @@ export function FolderEditArrangeTree({
   /** An entry to bring into view, by its key. */
   reveal?: { key: string; seq: number } | null;
   onDropped?: (drop: FolderEditDrop) => void;
-  /** Replaces the arrange hint below the tree. */
-  hint?: string;
   /** Marks only the files the edit changes, where the files it deletes are listed apart. */
   changesOnly?: boolean;
 }) {
@@ -491,11 +491,8 @@ export function FolderEditArrangeTree({
         </div>
       )}
       <ArrangeNode node={tree} depth={0} context={context} isRoot />
-      {entries.length === 0 && arrange.folders.length === 0 && !creatingAtRoot ? null : (
-        <p className="px-2 pt-2 text-2xs text-muted-foreground">
-          {hint ?? t("folderEdit.arrangeHint")}
-          {!arrange.createsEmptyFolders && ` ${t("folderEdit.emptyFoldersNotCreated")}`}
-        </p>
+      {!arrange.createsEmptyFolders && (arrange.folders.length > 0 || creatingAtRoot) && (
+        <p className="px-2 pt-2 text-2xs text-muted-foreground">{t("folderEdit.emptyFoldersNotCreated")}</p>
       )}
     </div>
   );

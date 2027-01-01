@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -16,8 +17,9 @@ type aiTranslationJobPayload struct {
 	UserID int64 `json:"requested_by_user_id"`
 }
 
-// errAITranslationYield stops a job at a safe point so other queued work can
-// use the executor; the job continues from its items when it runs again.
+// errAITranslationYield stops a job at a safe point so a queued job waiting
+// for its slot or keys can start; the job continues from its items when it
+// runs again.
 var errAITranslationYield = errors.New("translation yields to other queued work")
 
 // executeAITranslationJob runs a Translate with AI run: it translates the
@@ -114,7 +116,7 @@ func (s *Server) translateQueuedItems(ctx context.Context, job workflowJobRecord
 		}
 	}
 	for _, batch := range nameBatches(translationSourceTexts(names)) {
-		if s.asrShouldYield(ctx, job.ID) {
+		if s.workflowJobShouldYield(ctx, job.ID) {
 			return errAITranslationYield
 		}
 		if err := s.translateNameItems(ctx, job, send, names[batch[0]:batch[1]]); err != nil {
@@ -122,7 +124,7 @@ func (s *Server) translateQueuedItems(ctx context.Context, job workflowJobRecord
 		}
 	}
 	for _, item := range lyrics {
-		if s.asrShouldYield(ctx, job.ID) {
+		if s.workflowJobShouldYield(ctx, job.ID) {
 			return errAITranslationYield
 		}
 		if err := s.translateLyricsItem(ctx, job, send, item); err != nil {
@@ -499,7 +501,7 @@ func (s *Server) translateLyricsItem(ctx context.Context, job workflowJobRecord,
 	translated := append([]string{}, item.Checkpoint...)
 	for index := item.RequestIndex; index < chunks; index++ {
 		if index > item.RequestIndex {
-			if s.asrShouldYield(ctx, job.ID) {
+			if s.workflowJobShouldYield(ctx, job.ID) {
 				return errAITranslationYield
 			}
 			if code := s.recheckTranslationSend(ctx, item, send); code != "" {
@@ -564,18 +566,22 @@ func (s *Server) finishAITranslationJob(ctx context.Context, job workflowJobReco
 		return err
 	}
 	counts := map[string]int{}
-	rows, err := tx.QueryContext(ctx, "SELECT state, COUNT(*) FROM translation_item WHERE workflow_run_id = ? GROUP BY state", job.RunID)
+	var causes workflow.FailureTally
+	rows, err := tx.QueryContext(ctx, "SELECT state, failure_code, COUNT(*) FROM translation_item WHERE workflow_run_id = ? GROUP BY state, failure_code", job.RunID)
 	if err != nil {
 		return err
 	}
 	for rows.Next() {
-		var state string
+		var state, failure string
 		var count int
-		if err := rows.Scan(&state, &count); err != nil {
+		if err := rows.Scan(&state, &failure, &count); err != nil {
 			_ = rows.Close()
 			return err
 		}
-		counts[state] = count
+		counts[state] += count
+		if slices.Contains(translationStoppedStates, state) {
+			causes.Add(serviceFailureCode(failure))
+		}
 	}
 	if err := rows.Close(); err != nil {
 		return err
@@ -604,18 +610,11 @@ func (s *Server) finishAITranslationJob(ctx context.Context, job workflowJobReco
 	if jobStatus == "failed" {
 		message = "Translation stopped: no item reached review"
 	}
-	result, err := tx.ExecContext(ctx, `UPDATE workflow_job SET status = ?, error_message = ?, locked_by = '', locked_at = NULL, heartbeat_at = NULL, updated_at = CURRENT_TIMESTAMP
-		WHERE id = ? AND status = 'running'`, jobStatus, message, job.ID)
-	if err != nil {
-		return err
-	}
-	if count, err := result.RowsAffected(); err != nil || count != 1 {
-		return errors.New("translation job has already settled")
-	}
-	if _, err := tx.ExecContext(ctx, "UPDATE workflow_node_run SET status = ?, output_json = ?, error_message = ?, finished_at = CURRENT_TIMESTAMP WHERE id = ?", status, mustJSON(summary), message, job.NodeRunID); err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(ctx, "UPDATE workflow_run SET status = ?, summary_json = ?, finished_at = CURRENT_TIMESTAMP WHERE id = ? AND status = 'running'", status, mustJSON(summary), job.RunID); err != nil {
+	settled, err := workflow.FinishJobTx(ctx, tx, job.lease(), workflow.JobResult{
+		Status: status, JobStatus: jobStatus, ErrorMessage: message, FailureCode: causes.Code(0), Summary: summary,
+		Nodes: []workflow.NodeResult{{NodeRunID: job.NodeRunID, Output: summary, ErrorMessage: message}},
+	})
+	if err != nil || !settled {
 		return err
 	}
 	level := "info"

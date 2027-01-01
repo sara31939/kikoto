@@ -6,8 +6,7 @@ Sign in and open **Insights**, **Tags**, and **Settings** from the
 **Personal** group of the sidebar, or on a phone from the account menu behind
 your avatar. On a wide screen that menu also has all three. Insights holds your listening calendar, report, and history,
 Tags holds your personal tags, and **Your data** is the last section of
-**Settings**. Quick actions opens each one directly. They show only
-your account's data.
+**Settings**. They show only your account's data.
 
 ## Personal tags
 
@@ -160,8 +159,8 @@ Kikoto explains the risks and asks for confirmation:
 
 These requests never follow a redirect, so credentials reach only the address
 you chose. A manually entered address must be public unless you are an
-administrator or an administrator turns on **System → Library → Kikoeru
-account import → Allow LAN addresses for every account**. That switch lets any
+administrator or an administrator turns on **System → Library → Network and
+privacy → Allow LAN addresses for every account**. That switch lets any
 signed-in account make the server connect to devices on its local network.
 Rows without a usable product code are skipped and counted, and at most two
 account or database reads run at a time.

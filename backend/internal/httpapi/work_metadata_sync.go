@@ -159,7 +159,7 @@ func (s *Server) enqueueWorkMetadataSyncForSource(ctx context.Context, workID in
 	if existing, ok, err := s.activeWorkMetadataSync(ctx, payload); err != nil {
 		return workMetadataSyncRunResult{}, err
 	} else if ok {
-		return existing, nil
+		return existing, workflow.FollowRequestedRun(ctx, s.db, existing.RunID)
 	}
 
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -202,7 +202,7 @@ func (s *Server) enqueueWorkMetadataSyncForSource(ctx context.Context, workID in
 	if err != nil {
 		return workMetadataSyncRunResult{}, err
 	}
-	if err := tx.Commit(); err != nil {
+	if err := s.workflowStore.CommitQueuedJob(tx); err != nil {
 		return workMetadataSyncRunResult{}, err
 	}
 	return workMetadataSyncRunResult{RunID: runID, JobID: jobID, WorkID: workID, PrimaryCode: payload.PrimaryCode, Status: "queued"}, nil
@@ -219,7 +219,7 @@ func (s *Server) activeWorkMetadataSync(ctx context.Context, payload workMetadat
 	if err != nil {
 		return workMetadataSyncRunResult{}, false, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	for rows.Next() {
 		var runID, jobID int64
 		var inputJSON, status string
@@ -244,7 +244,7 @@ func (s *Server) activeWorkMetadataSync(ctx context.Context, payload workMetadat
 func (s *Server) executeWorkMetadataSyncJob(ctx context.Context, job workflowJobRecord) error {
 	var payload workMetadataSyncPayload
 	if err := decodeWorkflowJobPayload(job.PayloadJSON, &payload); err != nil {
-		s.failJobOrLog(ctx, job, err.Error())
+		s.failJobOrLog(ctx, job, err)
 		return err
 	}
 	if payload.SourceID != 0 {
@@ -268,19 +268,19 @@ func (s *Server) executeWorkMetadataSyncJob(ctx context.Context, job workflowJob
 			fallback, fallbackErr := s.runRemoteMetadataFallbackWithSettings(ctx, payload.WorkID, payload.PrimaryCode, settings)
 			if fallbackErr != nil {
 				if ctx.Err() != nil {
-					s.failJobOrLog(ctx, job, fallbackErr.Error())
+					s.failJobOrLog(ctx, job, fallbackErr)
 					return fallbackErr
 				}
 				slog.Warn("remote metadata fallback failed", "work_id", payload.WorkID, "error", fallbackErr)
 				fallback.Status = remoteFallbackFailed
 			}
 			if finishErr := s.finishUnavailableWorkMetadataSyncJob(ctx, job, payload, family, err.Error(), fallback); finishErr != nil {
-				s.failJobOrLog(ctx, job, finishErr.Error())
+				s.failJobOrLog(ctx, job, finishErr)
 				return finishErr
 			}
 			return nil
 		}
-		s.failJobOrLog(ctx, job, err.Error())
+		s.failJobOrLog(ctx, job, err)
 		return err
 	}
 	status := "succeeded"
@@ -296,8 +296,8 @@ func (s *Server) executeWorkMetadataSyncJob(ctx context.Context, job workflowJob
 	if family.PurchaseBonusParent != "" {
 		summary["purchase_bonus_parent"] = family.PurchaseBonusParent
 	}
-	if err := s.finishWorkMetadataSyncJob(ctx, job, status, level, summary, len(family.SyncedCodes)); err != nil {
-		s.failJobOrLog(ctx, job, err.Error())
+	if err := s.finishWorkMetadataSyncJob(ctx, job, status, level, family.Causes.Code(len(family.Failures)), summary, len(family.SyncedCodes)); err != nil {
+		s.failJobOrLog(ctx, job, err)
 		return err
 	}
 	return nil
@@ -315,42 +315,20 @@ func (s *Server) finishUnavailableWorkMetadataSyncJob(ctx context.Context, job w
 		"synced_codes": family.SyncedCodes, "skipped_codes": family.SkippedCodes, "failures": family.Failures,
 		"requested_unavailable": true, "remote_fallback": fallback,
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
-	if _, err := tx.ExecContext(ctx, `
-		UPDATE workflow_node_run
-		SET status = 'succeeded', output_json = ?, error_message = '', finished_at = CURRENT_TIMESTAMP
-		WHERE id = ?
-	`, mustJSON(summary), job.NodeRunID); err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(ctx, `
-		UPDATE workflow_job
-		SET status = 'succeeded', progress_current = 1, progress_total = 1,
-			locked_by = '', locked_at = NULL, heartbeat_at = NULL, checkpoint_json = ?, updated_at = CURRENT_TIMESTAMP
-		WHERE id = ?
-	`, mustJSON(map[string]any{"phase": "unavailable", "detail": summary, "progressCurrent": 1, "progressTotal": 1}), job.ID); err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(ctx, `
-		UPDATE workflow_run SET status = 'succeeded', summary_json = ?, finished_at = CURRENT_TIMESTAMP WHERE id = ?
-	`, mustJSON(summary), job.RunID); err != nil {
-		return err
-	}
-	eventDetail := map[string]any{
-		"work_id": payload.WorkID, "code": payload.PrimaryCode, "provider": "dlsite",
-		"reason": "dlsite_not_found", "message": message,
-	}
-	if err := workflow.InsertEvent(ctx, tx, job.RunID, workflow.EventSpec{
-		NodeRunID: job.NodeRunID, JobID: job.ID, Level: "info", Type: "metadata.product_unavailable",
-		Message: "DLsite did not return the requested product; future refreshes will skip it", Detail: eventDetail,
-	}); err != nil {
-		return err
-	}
-	if fallback.Status != remoteFallbackDisabled && fallback.Status != remoteFallbackSkipped {
+	_, err := s.finishClaimedJob(ctx, job, workMetadataSyncJobResult(job, "succeeded", "unavailable", summary), func(tx *sql.Tx) error {
+		if err := workflow.InsertEvent(ctx, tx, job.RunID, workflow.EventSpec{
+			NodeRunID: job.NodeRunID, JobID: job.ID, Level: "info", Type: "metadata.product_unavailable",
+			Message: "DLsite did not return the requested product; future refreshes will skip it",
+			Detail: map[string]any{
+				"work_id": payload.WorkID, "code": payload.PrimaryCode, "provider": "dlsite",
+				"reason": "dlsite_not_found", "message": message,
+			},
+		}); err != nil {
+			return err
+		}
+		if fallback.Status == remoteFallbackDisabled || fallback.Status == remoteFallbackSkipped {
+			return nil
+		}
 		level, text := "info", "Remote sources were asked for the work's metadata"
 		switch fallback.Status {
 		case remoteFallbackFilled:
@@ -358,43 +336,38 @@ func (s *Server) finishUnavailableWorkMetadataSyncJob(ctx context.Context, job w
 		case remoteFallbackFailed:
 			level, text = "warn", "Remote metadata fallback could not reach every selected source"
 		}
-		if err := workflow.InsertEvent(ctx, tx, job.RunID, workflow.EventSpec{
+		return workflow.InsertEvent(ctx, tx, job.RunID, workflow.EventSpec{
 			NodeRunID: job.NodeRunID, JobID: job.ID, Level: level, Type: "metadata.remote_fallback",
 			Message: text, Detail: map[string]any{"work_id": payload.WorkID, "code": payload.PrimaryCode, "fallback": fallback},
-		}); err != nil {
-			return err
-		}
-	}
-	return tx.Commit()
+		})
+	})
+	return err
 }
 
-func (s *Server) finishWorkMetadataSyncJob(ctx context.Context, job workflowJobRecord, status string, level string, summary map[string]any, syncedCodes int) error {
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
+// workMetadataSyncJobResult is the result of a family refresh. The job did its
+// one step even when some editions failed and left the run partial.
+func workMetadataSyncJobResult(job workflowJobRecord, status, phase string, summary map[string]any) workflow.JobResult {
+	return workflow.JobResult{
+		Status: status, JobStatus: "succeeded", Progress: &workflow.JobProgress{Current: 1, Total: 1}, Summary: summary,
+		Checkpoint: map[string]any{"phase": phase, "detail": summary, "progressCurrent": 1, "progressTotal": 1},
+		Nodes:      []workflow.NodeResult{{NodeRunID: job.NodeRunID, Output: summary}},
 	}
-	defer func() { _ = tx.Rollback() }()
-	if _, err := tx.ExecContext(ctx, `UPDATE workflow_node_run SET status = ?, output_json = ?, finished_at = CURRENT_TIMESTAMP WHERE id = ?`, status, mustJSON(summary), job.NodeRunID); err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(ctx, `UPDATE workflow_job SET status = 'succeeded', progress_current = 1, progress_total = 1,
-		locked_by = '', locked_at = NULL, heartbeat_at = NULL, checkpoint_json = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND status <> 'cancelled'`, mustJSON(map[string]any{"phase": "completed", "detail": summary, "progressCurrent": 1, "progressTotal": 1}), job.ID); err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(ctx, `UPDATE workflow_run SET status = ?, summary_json = ?, finished_at = CURRENT_TIMESTAMP WHERE id = ? AND status <> 'cancelled'`, status, mustJSON(summary), job.RunID); err != nil {
-		return err
-	}
+}
+
+func (s *Server) finishWorkMetadataSyncJob(ctx context.Context, job workflowJobRecord, status string, level string, code workflow.FailureCode, summary map[string]any, syncedCodes int) error {
 	eventType, message := "metadata.family_synced", fmt.Sprintf("Refreshed metadata for %d family editions", syncedCodes)
 	if sourceCode, ok := summary["source_code"].(string); ok {
 		eventType, message = "metadata.source_refreshed", "Requested fresh work metadata from "+sourceCode
 	}
-	if err := workflow.InsertEvent(ctx, tx, job.RunID, workflow.EventSpec{
-		NodeRunID: job.NodeRunID, JobID: job.ID, Level: level, Type: eventType,
-		Message: message, Detail: summary,
-	}); err != nil {
-		return err
-	}
-	return tx.Commit()
+	result := workMetadataSyncJobResult(job, status, "completed", summary)
+	result.FailureCode = code
+	_, err := s.finishClaimedJob(ctx, job, result, func(tx *sql.Tx) error {
+		return workflow.InsertEvent(ctx, tx, job.RunID, workflow.EventSpec{
+			NodeRunID: job.NodeRunID, JobID: job.ID, Level: level, Type: eventType,
+			Message: message, Detail: summary,
+		})
+	})
+	return err
 }
 
 // createDLsiteSyncRun queues metadata sync for existing works. An empty body

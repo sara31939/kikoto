@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
 
 import { useStableCallback } from "@/hooks/useStableCallback";
 
@@ -18,11 +19,27 @@ import {
   remoteSourceCanBrowse,
   remoteSourceForTrackedPresence,
   remoteSourceTabKey,
+  seedRemoteSourceAvailability,
   trackedPresenceForked,
   trackedPresenceSourceID,
   type DetailSourceIntent,
   type RemoteSourceAvailability,
 } from "@/features/work-detail/source/sourceContextModel";
+
+/** Records why a source's load failed: on its file tree once its details are there, otherwise on the source. */
+function withRemoteLoadFailure(items: RemoteSourceAvailability[], sourceID: number, cause: unknown) {
+  return items.map((item) =>
+    item.source.id === sourceID
+      ? {
+          ...item,
+          loading: false,
+          error: item.detail ? null : cause,
+          treeLoading: false,
+          treeError: item.detail ? cause : null,
+        }
+      : item,
+  );
+}
 
 export function useWorkSourceContext({
   code,
@@ -39,8 +56,9 @@ export function useWorkSourceContext({
   initialTrackedSourceID: number | null;
   initialRemoteCode: string;
 }) {
+  const { t } = useTranslation();
   const [remoteSources, setRemoteSources] = useState<RemoteSourceAvailability[]>(() =>
-    seedRemoteSources(sources, code),
+    seedRemoteSourceAvailability(sources, code),
   );
   const [isCheckingSources, setIsCheckingSources] = useState(false);
   const [sourceCheckedAt, setSourceCheckedAt] = useState("");
@@ -49,8 +67,8 @@ export function useWorkSourceContext({
   const [remoteLoadVersion, setRemoteLoadVersion] = useState(0);
   const remoteRequestSequence = useRef(0);
   const trackedPresenceOptions = useMemo(
-    () => buildTrackedPresenceOptions(work?.mediaItems ?? [], remoteSources, work?.sourcePresence ?? []),
-    [remoteSources, work?.mediaItems, work?.sourcePresence],
+    () => buildTrackedPresenceOptions(t, work?.mediaItems ?? [], remoteSources, work?.sourcePresence ?? []),
+    [remoteSources, t, work?.mediaItems, work?.sourcePresence],
   );
   const selectedTrackedOption = useMemo(
     () =>
@@ -61,8 +79,8 @@ export function useWorkSourceContext({
     [initialTrackedSourceID, selectedTrackedPresenceKey, trackedPresenceOptions],
   );
   const sourceTabs = useMemo(
-    () => buildSourceTabs(work?.mediaItems ?? [], remoteSources, work?.sourcePresence ?? [], selectedTrackedOption),
-    [remoteSources, selectedTrackedOption, work?.mediaItems, work?.sourcePresence],
+    () => buildSourceTabs(t, work?.mediaItems ?? [], remoteSources, work?.sourcePresence ?? [], selectedTrackedOption),
+    [remoteSources, selectedTrackedOption, t, work?.mediaItems, work?.sourcePresence],
   );
   const selectedSource =
     sourceTabs.find((source) => source.key === activeSourceKey) ??
@@ -79,7 +97,7 @@ export function useWorkSourceContext({
   const selectedTrackedRemoteSource = remoteSourceForTrackedPresence(selectedTrackedPresence, remoteSources);
   const selectedRemoteDetail = selectedRemoteSource?.detail ?? null;
   const selectedRemoteTreeLoading = Boolean(selectedRemoteSource?.treeLoading);
-  const selectedRemoteTreeError = selectedRemoteSource?.treeError ?? "";
+  const selectedRemoteTreeError = selectedRemoteSource?.treeError ?? null;
   const selectedRemoteSourceID = selectedRemoteSource?.source.id ?? null;
   const selectedRemoteWorkCode = selectedRemoteSource
     ? currentRemoteSourceWorkCode(
@@ -92,14 +110,10 @@ export function useWorkSourceContext({
 
   const applyAvailability = useCallback(
     (result: SourceAvailabilityResponse) => {
-      const knownSources = sources
-        .filter((source) => source.sourceType.startsWith("kikoeru"))
-        .map((source) => ({
-          source,
-          summary:
-            result.sources.find((summary) => summary.sourceId === source.id) ??
-            seedRemoteSources([source], result.workCode)[0].summary,
-        }));
+      const knownSources = seedRemoteSourceAvailability(sources, result.workCode).map((seed) => ({
+        source: seed.source,
+        summary: result.sources.find((summary) => summary.sourceId === seed.source.id) ?? seed.summary,
+      }));
       setRemoteSources((current) =>
         knownSources.map((next) => {
           const previous = current.find((item) => item.source.id === next.source.id);
@@ -137,7 +151,9 @@ export function useWorkSourceContext({
     setActiveSourceKey(key);
     if (!key.startsWith("remote-source:")) return;
     setRemoteSources((items) =>
-      items.map((item) => (remoteSourceTabKey(item.source.id) === key ? { ...item, error: "", treeError: "" } : item)),
+      items.map((item) =>
+        remoteSourceTabKey(item.source.id) === key ? { ...item, error: null, treeError: null } : item,
+      ),
     );
     setRemoteLoadVersion((version) => version + 1);
   }, []);
@@ -153,7 +169,9 @@ export function useWorkSourceContext({
       const sourceID = selectedRemoteSource.source.id;
       setRemoteSources((items) =>
         items.map((item) =>
-          item.source.id === sourceID ? { ...item, loading: true, error: "", treeLoading: false, treeError: "" } : item,
+          item.source.id === sourceID
+            ? { ...item, loading: true, error: null, treeLoading: false, treeError: null }
+            : item,
         ),
       );
       const requestID = ++remoteRequestSequence.current;
@@ -174,9 +192,9 @@ export function useWorkSourceContext({
                   ...item,
                   detail,
                   loading: false,
-                  error: "",
+                  error: null,
                   treeLoading: true,
-                  treeError: "",
+                  treeError: null,
                   summary: {
                     ...item.summary,
                     status: "available",
@@ -202,7 +220,7 @@ export function useWorkSourceContext({
                   ...item,
                   detail: item.detail ? { ...item.detail, tracks: tree.tracks } : { ...detail, tracks: tree.tracks },
                   treeLoading: false,
-                  treeError: "",
+                  treeError: null,
                 }
               : item,
           ),
@@ -211,31 +229,8 @@ export function useWorkSourceContext({
       } catch (error) {
         if (requestID !== remoteRequestSequence.current) return false;
         if (error instanceof DOMException && error.name === "AbortError" && !timedOut) return false;
-        setRemoteSources((items) =>
-          items.map((item) =>
-            item.source.id === sourceID
-              ? {
-                  ...item,
-                  loading: false,
-                  error: item.detail
-                    ? ""
-                    : timedOut
-                      ? "Remote source timed out. Retry to try again."
-                      : error instanceof Error
-                        ? error.message
-                        : "Remote detail failed.",
-                  treeLoading: false,
-                  treeError: item.detail
-                    ? timedOut
-                      ? "Remote directory timed out. Retry to try again."
-                      : error instanceof Error
-                        ? error.message
-                        : "Remote directory failed."
-                    : "",
-                }
-              : item,
-          ),
-        );
+        const cause = timedOut ? new DOMException("The remote source did not answer in time.", "TimeoutError") : error;
+        setRemoteSources((items) => withRemoteLoadFailure(items, sourceID, cause));
         return false;
       } finally {
         window.clearTimeout(timeout);
@@ -255,13 +250,17 @@ export function useWorkSourceContext({
   // Before the work loads, remote tabs are seeded with the requested code.
   const seedCode = work?.primaryCode ?? code;
   useEffect(() => {
-    setRemoteSources(seedRemoteSources(sources, seedCode));
+    setRemoteSources(seedRemoteSourceAvailability(sources, seedCode));
     setSourceCheckedAt("");
     if (!availabilityCode || sources.length === 0) return;
-    return startLoad(() => api.getSourceAvailability(availabilityCode), {
-      onSuccess: applyAvailability,
-      onError: () => setRemoteSources(seedRemoteSources(sources, availabilityCode)),
-    });
+    return startLoad(
+      () => api.getSourceAvailability(availabilityCode),
+      {
+        onSuccess: applyAvailability,
+        onError: () => setRemoteSources(seedRemoteSourceAvailability(sources, availabilityCode)),
+      },
+      { reloadAfterOutage: true },
+    );
   }, [applyAvailability, availabilityCode, seedCode, sources]);
 
   // The load below marks the selected source as loading, so it reads the
@@ -292,7 +291,9 @@ export function useWorkSourceContext({
     const sourceID = selectedRemoteSource.source.id;
     setRemoteSources((items) =>
       items.map((item) =>
-        item.source.id === sourceID ? { ...item, loading: true, error: "", treeLoading: false, treeError: "" } : item,
+        item.source.id === sourceID
+          ? { ...item, loading: true, error: null, treeLoading: false, treeError: null }
+          : item,
       ),
     );
     const load = async (signal: AbortSignal) => {
@@ -307,9 +308,9 @@ export function useWorkSourceContext({
                   ...item,
                   detail,
                   loading: false,
-                  error: "",
+                  error: null,
                   treeLoading: true,
-                  treeError: "",
+                  treeError: null,
                   summary: {
                     ...item.summary,
                     status: "available",
@@ -334,7 +335,7 @@ export function useWorkSourceContext({
                   ...item,
                   detail: item.detail ? { ...item.detail, tracks: tree.tracks } : { ...detail, tracks: tree.tracks },
                   treeLoading: false,
-                  treeError: "",
+                  treeError: null,
                 }
               : item,
           ),
@@ -349,31 +350,7 @@ export function useWorkSourceContext({
           if (requestID !== remoteRequestSequence.current) return;
           const timedOut = deadline.aborted;
           if (error instanceof DOMException && error.name === "AbortError" && !timedOut) return;
-          setRemoteSources((items) =>
-            items.map((item) =>
-              item.source.id === sourceID
-                ? {
-                    ...item,
-                    loading: false,
-                    error: item.detail
-                      ? ""
-                      : timedOut
-                        ? "Remote source timed out. Retry to try again."
-                        : error instanceof Error
-                          ? error.message
-                          : "Remote detail failed.",
-                    treeLoading: false,
-                    treeError: item.detail
-                      ? timedOut
-                        ? "Remote directory timed out. Retry to try again."
-                        : error instanceof Error
-                          ? error.message
-                          : "Remote directory failed."
-                      : "",
-                  }
-                : item,
-            ),
-          );
+          setRemoteSources((items) => withRemoteLoadFailure(items, sourceID, timedOut ? deadline.reason : error));
         },
       })
       // The loading marks clear even after the effect cancels its load, which
@@ -426,29 +403,4 @@ export function useWorkSourceContext({
     sourceCheckedAt,
     refreshAvailability,
   };
-}
-
-function seedRemoteSources(sources: LibrarySource[], workCode: string): RemoteSourceAvailability[] {
-  return sources
-    .filter((source) => source.sourceType.startsWith("kikoeru"))
-    .map((source) => ({
-      source,
-      summary: {
-        sourceId: source.id,
-        sourceCode: source.code,
-        displayName: source.displayName,
-        status: "unknown" as const,
-        remoteId: "",
-        primaryCode: workCode,
-        title: "",
-        coverUrl: "",
-        workId: null,
-        hasRemote: false,
-        hasTracked: false,
-        hasCache: false,
-        hasLocal: false,
-        error: "",
-        elapsedMs: 0,
-      },
-    }));
 }

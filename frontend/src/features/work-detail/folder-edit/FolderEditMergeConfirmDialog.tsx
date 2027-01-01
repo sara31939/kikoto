@@ -1,9 +1,10 @@
-import { AlertTriangle, CheckCircle2, Loader2, Trash2 } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Loader2 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 
-import { Button } from "@/components/ui/button";
-import { Dialog, DialogBody, DialogFooter, DialogHeader } from "@/components/ui/dialog";
+import { DeleteAcknowledgeFooter } from "@/components/delete-review";
+import { FailureNotice } from "@/components/failure/FailureNotice";
+import { Dialog, DialogBody, DialogHeader } from "@/components/ui/dialog";
 import {
   folderEditMergeCheckProgress,
   type FolderEditMergeCheckProgress,
@@ -24,12 +25,13 @@ const SHOWN_LOST_FILES = 50;
 type CheckState =
   | { status: "checking"; check: WorkFolderEditMergeCheck | null }
   | { status: "done"; check: WorkFolderEditMergeCheck }
-  | { status: "failed" };
+  /** Without an error, the check stopped making progress. */
+  | { status: "failed"; error?: unknown };
 
 /**
- * Confirms merging local folders in two steps. The first compares every file
- * of the merged folders with the folder as the edit leaves it and lists the
- * files deleting the folders loses; the second confirms the deletion.
+ * Confirms merging local folders. It compares every file of the merged folders
+ * with the folder as the edit leaves it and lists the files deleting the
+ * folders loses; the deletion can be accepted once that is known.
  */
 export function FolderEditMergeConfirmDialog({
   workId,
@@ -51,7 +53,6 @@ export function FolderEditMergeConfirmDialog({
   onConfirm: (reviewed: { request: WorkFolderEditRequest; review: string }) => void;
 }) {
   const { t } = useTranslation();
-  const [step, setStep] = useState<1 | 2>(1);
   const [state, setState] = useState<CheckState>({ status: "checking", check: null });
   const [attempt, setAttempt] = useState(0);
   // The check covers the edit as it was when the dialog opened.
@@ -74,28 +75,23 @@ export function FolderEditMergeConfirmDialog({
       },
       {
         onSuccess: (check) => setState(check ? { status: "done", check } : { status: "failed" }),
-        onError: () => setState({ status: "failed" }),
+        onError: (error) => setState({ status: "failed", error }),
       },
     );
   }, [attempt, checked, workId]);
 
   const lost = state.status === "done" ? state.check.lost : [];
   const lostBytes = lost.reduce((sum, file) => sum + file.sizeBytes, 0);
-  const fileCount = merges.reduce((sum, merge) => sum + merge.fileCount, 0);
   const comparesRemote = checked.additions.some((addition) => addition.kind === "remote");
   return (
     <Dialog onClose={onCancel} layer="overlay-nested" size="lg" dismissible={!applying}>
       <DialogHeader
-        title={step === 1 ? t("folderEdit.mergeReview") : t("workflowPage.finalConfirmation")}
-        description={step === 1 ? t("folderEdit.mergeReviewDescription") : t("folderEdit.mergeFinalDescription")}
+        title={t("folderEdit.mergeReview")}
+        description={t("folderEdit.mergeReviewDescription")}
         onClose={onCancel}
         closeLabel={t("content.close")}
       />
       <DialogBody className="space-y-3 text-sm">
-        <div className="rounded-md border border-error-border bg-error-surface px-3 py-2 text-error-foreground">
-          {t("folderEdit.mergeDeletes", { count: merges.length, files: fileCount })}
-          {removeCount > 0 ? ` ${t("folderEdit.mergeAlsoRemoves", { count: removeCount })}` : ""}
-        </div>
         <ul className="app-scroll max-h-32 overflow-auto rounded-md border bg-muted px-3 py-2 text-xs text-muted-foreground">
           {merges.map((merge) => (
             <li key={merge.folderId} className="flex gap-2 py-0.5">
@@ -106,6 +102,7 @@ export function FolderEditMergeConfirmDialog({
             </li>
           ))}
         </ul>
+        {removeCount > 0 && <p>{t("folderEdit.mergeAlsoRemoves", { count: removeCount })}</p>}
         {state.status === "checking" && (
           <div className="flex items-center gap-2 rounded-md border px-3 py-2 text-muted-foreground" role="status">
             <Loader2 className="h-4 w-4 shrink-0 animate-spin" />
@@ -120,13 +117,12 @@ export function FolderEditMergeConfirmDialog({
           </div>
         )}
         {state.status === "failed" && (
-          <div className="flex items-center gap-2 rounded-md border border-error-border px-3 py-2" role="alert">
-            <AlertTriangle className="h-4 w-4 shrink-0 text-error" />
-            <span className="min-w-0 flex-1">{t("folderEdit.mergeCheckFailed")}</span>
-            <Button variant="outline" size="sm" onClick={() => setAttempt((value) => value + 1)}>
-              {t("folderEdit.retry")}
-            </Button>
-          </div>
+          <FailureNotice
+            size="line"
+            title={t("folderEdit.mergeCheckFailed")}
+            error={state.error}
+            onRetry={() => setAttempt((value) => value + 1)}
+          />
         )}
         {state.status === "done" &&
           (lost.length === 0 ? (
@@ -160,28 +156,18 @@ export function FolderEditMergeConfirmDialog({
           ))}
         {comparesRemote && <p className="text-xs text-muted-foreground">{t("folderEdit.mergeRemoteNote")}</p>}
       </DialogBody>
-      <DialogFooter>
-        <Button variant="outline" onClick={onCancel} disabled={applying}>
-          {t("content.cancel")}
-        </Button>
-        {step === 1 ? (
-          <Button onClick={() => setStep(2)} disabled={state.status !== "done"}>
-            {t("libraryDetail.continue")}
-          </Button>
-        ) : (
-          <Button
-            variant="destructive"
-            onClick={() => {
-              if (state.status === "done" && state.check.review)
-                onConfirm({ request: checked, review: state.check.review });
-            }}
-            disabled={applying || state.status !== "done"}
-          >
-            <Trash2 className="h-4 w-4" />
-            {lost.length > 0 ? t("folderEdit.mergeConfirmLoss", { count: lost.length }) : t("folderEdit.mergeConfirm")}
-          </Button>
-        )}
-      </DialogFooter>
+      <DeleteAcknowledgeFooter
+        confirmLabel={
+          lost.length > 0 ? t("folderEdit.mergeConfirmLoss", { count: lost.length }) : t("folderEdit.mergeConfirm")
+        }
+        ready={state.status === "done"}
+        deleting={applying}
+        onCancel={onCancel}
+        onConfirm={() => {
+          if (state.status === "done" && state.check.review)
+            onConfirm({ request: checked, review: state.check.review });
+        }}
+      />
     </Dialog>
   );
 }

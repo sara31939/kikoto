@@ -69,7 +69,7 @@ type queuedLocalMediaFile struct {
 
 // errLocalMediaLocationChanged reports that a location no longer records the
 // file a queued deletion named.
-var errLocalMediaLocationChanged = errors.New("the file moved or left the index after the deletion was queued; it was not deleted")
+var errLocalMediaLocationChanged = workflow.NewCodedFailure(workflow.FailureInputChanged, "the file moved or left the index after the deletion was queued; it was not deleted")
 
 // checkQueuedLocalMediaFile returns errLocalMediaLocationChanged unless the
 // location still records the file the deletion was queued for: the same path,
@@ -172,15 +172,11 @@ func (err symlinkMediaLocationError) Error() string {
 func (s *Server) executeMediaCacheCleanupJob(ctx context.Context, job workflowJobRecord) error {
 	var payload mediaCacheCleanupJobPayload
 	if err := decodeWorkflowJobPayload(job.PayloadJSON, &payload); err != nil {
-		s.failJobOrLog(ctx, job, err.Error())
+		s.failJobOrLog(ctx, job, err)
 		return err
 	}
 	_, deleted, err := s.clearCacheLocation(ctx, payload.CacheLocationID, payload.CachePath)
-	status, message := "succeeded", ""
-	if err != nil {
-		status, message = "failed", err.Error()
-	}
-	if finishErr := s.finishMediaCacheCleanup(ctx, job.RunID, job.NodeRunID, job.ID, status, payload.CacheLocationID, payload.CachePath, deleted, message); finishErr != nil {
+	if finishErr := s.finishMediaCacheCleanup(ctx, job, payload.CacheLocationID, payload.CachePath, deleted, err); finishErr != nil {
 		return finishErr
 	}
 	return err
@@ -198,11 +194,11 @@ func (s *Server) runLocalMediaDelete(ctx context.Context, localLocationID int64)
 		}
 		return mediaLocalDeleteResult{}, symlinkMediaLocationError{RunID: runID, CandidateID: candidateID, Path: target.RelPath}
 	}
-	runID, deleteNodeID, jobID, err := s.createLocalMediaDeleteWorkflow(ctx, target)
+	runID, jobID, err := s.createLocalMediaDeleteWorkflow(ctx, target)
 	if err != nil {
 		return mediaLocalDeleteResult{}, err
 	}
-	return s.performLocalMediaDelete(ctx, target, runID, deleteNodeID, jobID)
+	return s.performLocalMediaDelete(ctx, target, runID, jobID)
 }
 
 type localMediaDeleteTarget struct {
@@ -255,10 +251,10 @@ func validateLocalMediaDeletePath(dataRoot, relPath string, symlink bool) error 
 	return err
 }
 
-func (s *Server) createLocalMediaDeleteWorkflow(ctx context.Context, target localMediaDeleteTarget) (int64, int64, int64, error) {
+func (s *Server) createLocalMediaDeleteWorkflow(ctx context.Context, target localMediaDeleteTarget) (int64, int64, error) {
 	tx, err := beginTxWithDatabaseBusyRetry(ctx, s.db)
 	if err != nil {
-		return 0, 0, 0, err
+		return 0, 0, err
 	}
 	defer func() { _ = tx.Rollback() }()
 	definitionID, err := workflow.EnsureDefinition(ctx, tx, "local_media_delete", "Delete local media", "Delete a local media file and mark only that file location unavailable.", map[string]any{
@@ -268,57 +264,57 @@ func (s *Server) createLocalMediaDeleteWorkflow(ctx context.Context, target loca
 		},
 	})
 	if err != nil {
-		return 0, 0, 0, err
+		return 0, 0, err
 	}
 	input := map[string]any{"local_location_id": target.LocationID, "media_item_id": target.MediaItemID, "work_id": target.WorkID, "source_id": target.SourceID, "path": target.RelPath}
 	runID, err := workflow.InsertRun(ctx, tx, definitionID, "local_media_delete", "Delete local media", "queued", "manual", "delete_local", input, map[string]any{"path": target.RelPath})
 	if err != nil {
-		return 0, 0, 0, err
+		return 0, 0, err
 	}
 	if _, err := workflow.InsertNodeRun(ctx, tx, runID, workflow.NodeRunSpec{
 		NodeID: "select", NodeType: "select_media_items", DisplayName: "Select local media", Position: 1, Status: "succeeded",
 		Input: input, Output: map[string]any{"availability": target.Availability},
 	}); err != nil {
-		return 0, 0, 0, err
+		return 0, 0, err
 	}
 	deleteNodeID, err := workflow.InsertNodeRun(ctx, tx, runID, workflow.NodeRunSpec{
 		NodeID: "delete", NodeType: "delete_local_media", DisplayName: "Delete local file", Position: 2, Status: "queued",
 		Input: input, Output: nil,
 	})
 	if err != nil {
-		return 0, 0, 0, err
+		return 0, 0, err
 	}
 	jobID, err := workflow.InsertJob(ctx, tx, runID, workflow.JobSpec{
 		NodeRunID: deleteNodeID, WorkerType: "local_media_delete", Status: "queued", ResourceKey: mediaCleanupResourceKey, Payload: input,
 		Checkpoint: map[string]any{"phase": "pending"}, Recoverable: true, MaxRetries: 3, ProgressCurrent: 0, ProgressTotal: 1,
 	})
 	if err != nil {
-		return 0, 0, 0, err
+		return 0, 0, err
 	}
 	if err := tx.Commit(); err != nil {
-		return 0, 0, 0, err
+		return 0, 0, err
 	}
-	return runID, deleteNodeID, jobID, nil
+	return runID, jobID, nil
 }
 
-func (s *Server) performLocalMediaDelete(ctx context.Context, target localMediaDeleteTarget, runID, deleteNodeID, jobID int64) (mediaLocalDeleteResult, error) {
-	jobCtx, stopHeartbeat, err := s.leaseInlineWorkflowJob(ctx, workflowJobRecord{ID: jobID, RunID: runID, NodeRunID: deleteNodeID})
+func (s *Server) performLocalMediaDelete(ctx context.Context, target localMediaDeleteTarget, runID, jobID int64) (mediaLocalDeleteResult, error) {
+	queued := mediaLocalDeleteResult{RunID: runID, LocationID: target.LocationID, WorkID: target.WorkID, Status: "queued"}
+	job, jobCtx, stopHeartbeat, err := s.leaseInlineWorkflowJob(ctx, jobID)
 	if errors.Is(err, errWorkflowJobQueued) {
-		return mediaLocalDeleteResult{RunID: runID, LocationID: target.LocationID, WorkID: target.WorkID, Status: "queued"}, nil
+		return queued, nil
 	}
 	if err != nil {
 		return mediaLocalDeleteResult{}, err
 	}
 	defer stopHeartbeat()
 
-	queued := mediaLocalDeleteResult{RunID: runID, LocationID: target.LocationID, WorkID: target.WorkID, Status: "queued"}
 	deleted, err := s.removeLibraryFile(jobCtx, target.RelPath)
 	if err != nil {
 		if ctx.Err() != nil {
 			// The request ended first; the deletion returns to the queue.
 			return queued, nil
 		}
-		logWorkflowWriteError(jobCtx, "finish local media delete", workflowJobRecord{ID: jobID, RunID: runID, NodeRunID: deleteNodeID}, s.finishLocalMediaDelete(jobCtx, runID, deleteNodeID, jobID, "failed", target.LocationID, target.RelPath, deleted, err.Error()))
+		logWorkflowWriteError(jobCtx, "finish local media delete", job, s.finishLocalMediaDelete(jobCtx, job, "failed", target.LocationID, target.RelPath, deleted, err))
 		return mediaLocalDeleteResult{}, err
 	}
 	if _, err := s.db.ExecContext(jobCtx, `
@@ -331,10 +327,10 @@ func (s *Server) performLocalMediaDelete(ctx context.Context, target localMediaD
 		if ctx.Err() != nil {
 			return queued, nil
 		}
-		logWorkflowWriteError(jobCtx, "finish local media delete", workflowJobRecord{ID: jobID, RunID: runID, NodeRunID: deleteNodeID}, s.finishLocalMediaDelete(jobCtx, runID, deleteNodeID, jobID, "failed", target.LocationID, target.RelPath, deleted, err.Error()))
+		logWorkflowWriteError(jobCtx, "finish local media delete", job, s.finishLocalMediaDelete(jobCtx, job, "failed", target.LocationID, target.RelPath, deleted, err))
 		return mediaLocalDeleteResult{}, err
 	}
-	if err := s.finishLocalMediaDelete(jobCtx, runID, deleteNodeID, jobID, "succeeded", target.LocationID, target.RelPath, deleted, ""); err != nil {
+	if err := s.finishLocalMediaDelete(jobCtx, job, "succeeded", target.LocationID, target.RelPath, deleted, nil); err != nil {
 		if ctx.Err() != nil {
 			return queued, nil
 		}
@@ -355,7 +351,7 @@ func (s *Server) performLocalMediaDelete(ctx context.Context, target localMediaD
 func (s *Server) executeLocalMediaDeleteJob(ctx context.Context, job workflowJobRecord) error {
 	var payload localMediaDeleteJobPayload
 	if err := decodeWorkflowJobPayload(job.PayloadJSON, &payload); err != nil {
-		s.failJobOrLog(ctx, job, err.Error())
+		s.failJobOrLog(ctx, job, err)
 		return err
 	}
 	currentPath, err := s.checkQueuedLocalMediaFile(ctx, queuedLocalMediaFile{
@@ -376,11 +372,7 @@ func (s *Server) executeLocalMediaDeleteJob(ctx context.Context, job workflowJob
 			WHERE id = ? AND location_type = 'local'
 		`, payload.LocalLocationID)
 	}
-	status, message := "succeeded", ""
-	if err != nil {
-		status, message = "failed", err.Error()
-	}
-	if finishErr := s.finishLocalMediaDelete(ctx, job.RunID, job.NodeRunID, job.ID, status, payload.LocalLocationID, payload.Path, deleted, message); finishErr != nil {
+	if finishErr := s.finishLocalMediaDelete(ctx, job, singleFileJobStatus(err), payload.LocalLocationID, payload.Path, deleted, err); finishErr != nil {
 		return finishErr
 	}
 	return err
@@ -395,7 +387,7 @@ func (s *Server) skipChangedLocalMediaDelete(ctx context.Context, job workflowJo
 	}); err != nil {
 		return err
 	}
-	return s.finishLocalMediaDelete(ctx, job.RunID, job.NodeRunID, job.ID, "skipped", payload.LocalLocationID, payload.Path, false, "")
+	return s.finishLocalMediaDelete(ctx, job, "skipped", payload.LocalLocationID, payload.Path, false, nil)
 }
 
 func isSymlinkPath(path string) bool {
@@ -500,7 +492,8 @@ func symlinkMediaReviewExternalKey(localLocationID int64, relPath string) string
 
 // finishLocalMediaDelete records the outcome of one local media deletion. A
 // skipped deletion finished its job without deleting the file.
-func (s *Server) finishLocalMediaDelete(ctx context.Context, runID int64, deleteNodeID int64, jobID int64, status string, locationID int64, relPath string, deleted bool, errorMessage string) error {
+func (s *Server) finishLocalMediaDelete(ctx context.Context, job workflowJobRecord, status string, locationID int64, relPath string, deleted bool, cause error) error {
+	errorMessage, _ := failureOf(cause)
 	summary := map[string]any{
 		"location_id":          locationID,
 		"path":                 relPath,
@@ -508,36 +501,39 @@ func (s *Server) finishLocalMediaDelete(ctx context.Context, runID int64, delete
 		"preserved_user_state": true,
 		"error":                errorMessage,
 	}
-	jobStatus := status
 	if status == "skipped" {
 		summary["skipped_reason"] = "location_changed"
-		jobStatus = "succeeded"
 	}
-	output := mustJSON(summary)
-	progress := 1
-	if jobStatus != "succeeded" {
-		progress = 0
-	}
-	return finishWorkflowJobResult(ctx, s.db, workflowJobResult{
-		RunID: runID, NodeRunID: deleteNodeID, JobID: jobID, Status: status, JobStatus: jobStatus, ErrorMessage: errorMessage,
-		Current: progress, Total: 1, NodeOutputJSON: output, SummaryJSON: output,
-	})
+	return s.finishSingleFileJob(ctx, job, status, cause, summary)
 }
 
-func (s *Server) finishMediaCacheCleanup(ctx context.Context, runID int64, nodeID int64, jobID int64, status string, cacheLocationID int64, cachePath string, deleted bool, errorMessage string) error {
-	output := mustJSON(map[string]any{"cache_location_id": cacheLocationID, "cache_path": cachePath, "deleted": deleted, "error": errorMessage})
-	return finishSingleFileWorkflowJob(ctx, s.db, runID, nodeID, jobID, status, errorMessage, output)
+func (s *Server) finishMediaCacheCleanup(ctx context.Context, job workflowJobRecord, cacheLocationID int64, cachePath string, deleted bool, cause error) error {
+	errorMessage, _ := failureOf(cause)
+	return s.finishSingleFileJob(ctx, job, singleFileJobStatus(cause), cause,
+		map[string]any{"cache_location_id": cacheLocationID, "cache_path": cachePath, "deleted": deleted, "error": errorMessage})
 }
 
-// finishSingleFileWorkflowJob records the result of a job that acts on one
-// file: its progress is 1 of 1 when it succeeded.
-func finishSingleFileWorkflowJob(ctx context.Context, db *sqlutil.DB, runID, nodeID, jobID int64, status, errorMessage, output string) error {
-	progress := 1
-	if status != "succeeded" {
-		progress = 0
+// singleFileJobStatus is the status of a job that acted on one file.
+func singleFileJobStatus(cause error) string {
+	if cause != nil {
+		return "failed"
 	}
-	return finishWorkflowJobResult(ctx, db, workflowJobResult{
-		RunID: runID, NodeRunID: nodeID, JobID: jobID, Status: status, ErrorMessage: errorMessage,
-		Current: progress, Total: 1, NodeOutputJSON: output, SummaryJSON: output,
-	})
+	return "succeeded"
+}
+
+// finishSingleFileJob records the result of a job that acts on one file: its
+// progress is 1 of 1 unless cause stopped it.
+func (s *Server) finishSingleFileJob(ctx context.Context, job workflowJobRecord, status string, cause error, output map[string]any) error {
+	jobStatus := singleFileJobStatus(cause)
+	errorMessage, code := failureOf(cause)
+	progress := workflow.JobProgress{Total: 1}
+	if jobStatus == "succeeded" {
+		progress.Current = 1
+	}
+	_, err := s.finishClaimedJob(ctx, job, workflow.JobResult{
+		Status: status, JobStatus: jobStatus, ErrorMessage: errorMessage, FailureCode: code,
+		Nodes:    []workflow.NodeResult{{NodeRunID: job.NodeRunID, Output: output, ErrorMessage: errorMessage}},
+		Progress: &progress, Summary: output,
+	}, nil)
+	return err
 }

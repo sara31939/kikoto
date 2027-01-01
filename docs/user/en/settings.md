@@ -5,7 +5,7 @@ Settings holds the signed-in account's controls and its playback preferences on 
 
 ## Layout
 
-Settings is one page of sections: **Account**, **Time zone**, **Playback** and the playback preferences after it, and **Your data**. `/settings?tab=time-zone`, `/settings?tab=playback`, and `/settings?tab=data` open the page at that section. System shows its tabs along the top, each with an icon and a name: Library, Cache & Fetch, Proxy, ASR & LLM, and Users; Cleanup shows Works, Cache, and Database the same way. Where the screen is too narrow to name every tab, the row shows icons and names only the open tab; focus an icon for its name. Each section is a heading over a thin line followed by its settings, one per row.
+Settings is one page of sections: **Account**, **Time zone**, **Playback** and the playback preferences after it, in the Android and iOS apps [Download management](#downloads), and **Your data**. `/settings?tab=time-zone`, `/settings?tab=playback`, and `/settings?tab=data` open the page at that section. System shows its tabs along the top, each with an icon and a name: Library, Cache & Fetch, Proxy, ASR & LLM, and Users; Cleanup shows Works, Cache, and Database the same way. Where the screen is too narrow to name every tab, the row shows icons and names only the open tab; focus an icon for its name. Each section is a heading over a thin line followed by its settings, one per row.
 
 ## Saving
 
@@ -70,9 +70,24 @@ another account. Accounts without their own values, and anonymous browsing,
 use the instance defaults. Failed saves keep the draft and the persisted
 values.
 
+## Downloads
+
+The Android and iOS apps download works to the device so they play without the server. Downloads belong to the device: they stay after you sign out or switch servers, and another account on the same device can play them.
+
+- **Download** on a work's detail page chooses the whole work, folders, or single files. Lyrics and subtitles download with the audio they belong to. A file that only a remote source streams cannot be downloaded, and a file the device may not play without the server is marked **May not play offline** and starts unselected.
+- The first download asks **Where should downloads go?**: app storage, an SD card when one is inserted on Android, or a folder you choose. The download continues with the same files once you choose. The question comes back when the chosen folder or card can no longer be used; works already downloaded stay where they are.
+- A downloaded work plays from the device even while the server is reachable, unless **Play downloads while online** is off. Work cards mark downloaded works, and **Downloaded only** in the Library toolbar lists just those.
+- A work the server no longer has, or no longer shows your account, keeps playing and is marked **Unavailable on server** until it opens on that server again.
+- When the server cannot be reached and the device holds downloads for the account last signed in to it, the app opens offline. A banner names the state, Library lists the downloads with their own search and sort, a downloaded work opens a slim detail page, and Settings shows only **Download management**; other pages wait for the server. Listening progress is kept on the device and sent once the server confirms the same account. A file the server never listed while you were online plays without recording progress.
+- **Offline mode** in **Download management** turns the same offline mode on by hand, for example to save mobile data. It turns on once the device holds a download and has been signed in to this server. While it is on, the app contacts the server for nothing, not even to check the connection, including when it starts; downloads wait and a work without a download does not play. It stays on after the app restarts. Turn it off with the switch or with **Go online** in the banner; the app then reconnects and sends the progress kept on the device.
+
+**Download management** sets the **Download location**: app storage, an SD card when one is inserted on Android, or a folder you choose; it shows **Not set** until you choose one. A chosen folder's files are visible to other apps (and in the Files app on iOS) and stay after Kikoto is uninstalled; on Android, **Hide from media apps** keeps music apps from listing them. **Download on Wi-Fi only** holds downloads off mobile data. **Play downloads while online** (on by default) plays downloaded works from the device while the server is reachable; turned off, they stream from the server and the player shows the server's source again, and offline mode still plays the downloads. The section also shows the space used and free, the downloaded works by size with where each is kept, where each opens, moves, or is deleted from the device, and the download queue, where each download pauses, resumes, or is cancelled.
+
+**Move** sends a downloaded work to another location in the background, with progress in its row (and in a notification on Android), and can be cancelled. The work keeps playing from its old place until the copy is complete and checked; an interrupted or cancelled move leaves it there. A work that is still downloading must finish or be paused first, and a work whose location is unavailable cannot move. When the new location already has a folder for the work, the move stops and leaves that folder untouched. After you change the **Download location** while downloads are kept elsewhere, Kikoto asks whether to move them all there.
+
 ## Language And Appearance
 
-Appearance opens from the palette button in the header, or on a phone from **Appearance** in the account menu, and holds mode, style, and color. The UI language is in the **Language** view of the header account menu. The globe option follows the browser or device language; its tooltip and accessible name identify automatic selection. Every signed-in user also sees **Preferred metadata language** directly below the UI language. It is a personal choice: it decides which title edition, introduction and tag names that user sees, orders title sorting by those titles, and is asked first when Kikoto queries a remote source for that user. The options are **Origin**, Japanese, English, Simplified Chinese, Traditional Chinese, and Korean. Without a choice it shows **Origin**, each work's original language, and choosing **Origin** clears the preference; an edition without the chosen language falls back to `Origin`. Shared tag names use manual names and the learned dictionary in the same language priority, independently of whether that language has an edition. Every language shows the same tags: they come from the original edition. Anonymous visitors see the original language. Everything stored or shared, such as stored titles and tag names, background syncs, creator catalog refreshes, remote metadata fallback, and workflow run text, always uses each work's original language, so one user's choice never changes what others see.
+Appearance opens from the palette button in the header and holds mode, style, and color. On a phone it is the **Appearance** entry of the account menu, which opens from the bottom of the screen: the light, dark, and system switch sits on the entry itself, and style and color expand below it. Color offers the style's own accents and **Custom**, a hue slider whose hue the style turns into a matching accent for light and dark mode, always with readable text on it. The UI language is under **Language** in the header account menu, which expands in place. Until you choose a language, the interface follows the browser or device language and the picker shows that language; a choice then applies on every device you sign in on. The sign-in page and **Set up Kikoto** have the same picker; what you choose there stays in this browser, also for an account that has not chosen a language. In the Android and iOS apps, the notification buttons and the permission requests come from the system and follow the device language. Every signed-in user also sees **Preferred metadata language** directly below the UI language. It is a personal choice: it decides which title edition, introduction and tag names that user sees, orders title sorting by those titles, and is asked first when Kikoto queries a remote source for that user. The options are **Origin**, Japanese, English, Simplified Chinese, Traditional Chinese, and Korean. Without a choice it shows **Origin**, each work's original language, and choosing **Origin** clears the preference; an edition without the chosen language falls back to `Origin`. Shared tag names use manual names and the learned dictionary in the same language priority, independently of whether that language has an edition. Every language shows the same tags: they come from the original edition. Anonymous visitors see the original language. Everything stored or shared, such as stored titles and tag names, background syncs, creator catalog refreshes, remote metadata fallback, and workflow run text, always uses each work's original language, so one user's choice never changes what others see.
 
 ### Multilingual titles
 
@@ -164,14 +179,33 @@ privacy**, and read-only storage paths.
   automatic checks until they are turned on again. Deleting a source deletes
   its automatic checks. See
   [Check works on a source](workflows.md#current-behavior).
-- Adding a source that is on, switching a source on, or changing its API URL
-  queues one check with the default options, which Workflows shows with the
-  trigger **Source change**. Renaming or reordering a source checks nothing.
-- **Add source** starts from one address. Kikoto probes the address as entered,
-  its origin, and the conventional `api.` sibling for a Kikoeru-compatible works
-  API, then fills the API URL, public site, and name. When nothing is detected,
-  **Connection details** opens for manual entry. Endpoint fields, priority, and
-  network/storage options stay in collapsed groups.
+- Adding a remote source that is on, switching one on, or changing what it
+  lists (its API URL, an OpenList source's address, root folder, folder
+  levels, or sign-in) queues one check with the default options, which
+  Workflows shows with the trigger **Source change**. An OpenList source
+  queues that check once its index first becomes complete, and none while
+  its index is incomplete; see [OpenList Index](sources.md#openlist-index).
+  Renaming or reordering a source checks nothing. A DLTree source takes no part in checks; the same
+  changes sync it instead when its automatic sync is on.
+- **Add source** lists the source types beside the form: Kikoeru, OpenList,
+  and DLTree. **Kikoeru** adds a Kikoeru server whose API Kikoto
+  understands; some versions and forks are not compatible. It starts from one
+  address and **Detect**. Kikoto probes the address as entered, its origin, and the
+  conventional `api.` sibling for a Kikoeru-compatible works API, then fills
+  the API URL, public site, and name; the line under the address says what it
+  found. When nothing is detected, **Connection details** opens for manual
+  entry. Below the address and name, each source lists its switches and
+  numbers, such as **Enable source** and **Priority**; the remaining
+  endpoint fields and network/storage options stay in collapsed groups. An
+  OpenList source takes a server address, root folder, folder levels, and an
+  optional sign-in; its card shows its index with **Index all** or
+  **Continue**, **Stop** while a run is active, and **Open index**; see
+  [OpenList Sources](sources.md#openlist-sources). A
+  DLTree source takes a server address, an optional access token, and whether
+  and how often it syncs on its own; its card
+  shows its last sync and offers **Sync now** in place of the health check;
+  see [DLTree Sources](sources.md#dltree-sources). A saved OpenList or DLTree
+  source keeps its type.
 - **Fallback language** is asked last, after the viewer's preferred metadata
   language, because a source may not describe works in every language. A
   viewer who keeps **Origin**, anonymous visitors, and background jobs such as
@@ -182,6 +216,11 @@ privacy**, and read-only storage paths.
   configuration can enable **Restrict outbound hosts** to allow only the API,
   Public site, Fallback, and an editable list of exact or `*.example.invalid`
   public host patterns.
+- **User-Agent**, under **Network and storage** of a Kikoeru-compatible or
+  OpenList source, replaces the User-Agent of every request to that source:
+  listing, playback, downloads, covers, and lyrics. Empty sends Kikoto's own,
+  `Kikoto/<version>` followed by the client name. Set it when a server's front
+  end, such as a CDN bot filter, answers Kikoto with **Access denied**.
 - Storage paths are collapsed by default, read-only, and show the resolved data
   root, cache root, default cache/save previews, and per-source save previews.
   Remote source configuration shows the same resolved example instead of a
@@ -227,8 +266,13 @@ of [Cleanup](#cleanup).
   `host.docker.internal` in a container) but does not let you edit it, so only
   the protocol, port, and optional username and password are set. Other
   proxies also take an address. Protocols are HTTP, HTTPS, SOCKS5, and
-  SOCKS5h. Saved passwords are never shown again; leave the field empty to keep
-  one. Every change saves immediately.
+  SOCKS5h. With HTTP, HTTPS, or SOCKS5h the proxy looks up DLsite addresses
+  itself, so DLsite requests work through it even when the server's own DNS
+  returns wrong DLsite addresses. With SOCKS5 Kikoto looks them up. If Kikoto
+  rejects the DNS answer, the remaining attempts use only proxies that look
+  up the hostname themselves. Saved passwords are
+  never shown again; leave the field empty to keep one. Every change saves
+  immediately.
 - **Proxy scope** chooses where proxies apply: **DLsite** (metadata, covers,
   and creator catalogs), **Remote sources** (browsing, playback, and
   downloads), **ASR & LLM** ([speech recognition services](#asr-services) and
@@ -247,7 +291,8 @@ of [Cleanup](#cleanup).
   domain, an IP address, or a network such as `192.168.0.0/16`. Kikoto
   resolves hostnames itself, so a network also matches a hostname that
   resolves into it: `nas` resolving to an address in `192.168.0.0/16` connects
-  directly. The list starts with this machine, the container host,
+  directly. DLsite hostnames that the proxy looks up match only by name.
+  The list starts with this machine, the container host,
   private networks, and local domain names: `localhost`, `127.0.0.0/8`, `::1`, `host.docker.internal`, `gateway.docker.internal`, `host.containers.internal`, `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `169.254.0.0/16`, `fc00::/7`, `fe80::/10`, `*.local`, `*.lan`, `*.internal`, `*.home.arpa`. Edit it as chips,
   then **Save bypass list**; **Restore defaults** brings the default list back
   for saving. Bypassing the proxy never lets a request reach an address it
@@ -288,7 +333,8 @@ Text-only mode matches literal keywords; it does not interpret meaning, translat
 Users manages accounts. Administrators and super administrators can create
 and edit User, Contributor, and Admin accounts; only a super administrator can
 grant Super admin or change a super administrator. Super administrators in
-production and development also see **Instance access** here.
+production and development also see **Instance access** here. Demo lists
+sample accounts of each role beside its own, and none of them can be changed.
 
 Each role has a fixed set of permissions:
 
@@ -382,7 +428,9 @@ which forgetting works also needs. Demo sees every tab read-only.
 - **Database records** lists record types that can be removed, each with a
   current count: missing work folders and local files confirmed absent on disk
   (with the empty track entries, local availability, and folder display names
-  they leave behind), orphaned metadata snapshots, unused source tags, expired
+  they leave behind), orphaned metadata snapshots, remote card metadata (the
+  titles and covers fetched to show an [OpenList source](sources.md#openlist-sources)'s
+  works, which browsing fetches again), unused source tags, expired
   sessions, dismissed
   notifications, finished workflow runs older than 90 days, recommendation
   signals older than 90 days, unused recommendation snapshots, and
@@ -429,7 +477,7 @@ Selecting works replaces the upper pagination with a selection bar holding **Ret
 
 **Open metadata issues** on a run in Workflows opens **Needs attention** in **DLsite works**, narrowed to that run's unresolved metadata issues; **Show all pending works** removes the run filter. First-sync failures and pending metadata results open Metadata issues; operators without workflow permission see the unscoped issue list. Run diagnostics are in Workflows. Recovery never changes another user's review of a run. Metadata recovery requires `metadata:sync`, while source checks, deletion, and source/language settings require `sources:write`. This page does not duplicate the sync workflow's configuration or run controls.
 
-Shared tag names try each preferred language in order: that language’s manual name, the all-language manual name, then the provider name. Detail language switching follows the same precedence.
+Shared tag names try each preferred language in order: that language’s manual name, the all-language manual name, then the provider name. Switching a work's metadata language in detail does not change them.
 
 Hide, merge and undo save their state immediately. Related works update continuously in the background; the tag manager shows the remaining instance-wide work count, including works waiting for retry. Refresh the list to check progress. A failed work retries automatically without delaying others, and updates resume after restart.
 

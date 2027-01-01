@@ -17,7 +17,6 @@ import (
 
 	"github.com/yexca/kikoto/backend/internal/config"
 	"github.com/yexca/kikoto/backend/internal/outbound"
-	"github.com/yexca/kikoto/backend/internal/proxyconfig"
 	"github.com/yexca/kikoto/backend/internal/testfixture"
 )
 
@@ -73,6 +72,7 @@ func decodeProxySettings(t *testing.T, response *httptest.ResponseRecorder) prox
 }
 
 func TestUpdateSettingsPersistsProxiesWithoutReturningPasswords(t *testing.T) {
+	t.Parallel()
 	db := openMigratedTestDB(t)
 	server := NewServer(db, config.Config{HostProxyHost: "host.docker.internal"})
 	hostProxy := map[string]any{
@@ -138,6 +138,7 @@ func TestUpdateSettingsPersistsProxiesWithoutReturningPasswords(t *testing.T) {
 }
 
 func TestSettingsReturnEmptyProxySelectionsAsArrays(t *testing.T) {
+	t.Parallel()
 	server := NewServer(openMigratedTestDB(t), config.Config{})
 	request := httptest.NewRequest(http.MethodGet, "/api/settings", nil)
 	request = request.WithContext(context.WithValue(request.Context(), currentUserKey, currentUser{ID: 1, Permissions: []string{"sources:write"}}))
@@ -166,6 +167,7 @@ func TestSettingsReturnEmptyProxySelectionsAsArrays(t *testing.T) {
 }
 
 func TestLegacyMetadataProxyBecomesDLsiteRoute(t *testing.T) {
+	t.Parallel()
 	db := openMigratedTestDB(t)
 	if _, err := db.Exec(`INSERT INTO app_setting (key, value_json) VALUES (?, '"socks5://192.0.2.10:1080"')`, legacyMetadataProxySetting); err != nil {
 		t.Fatal(err)
@@ -217,6 +219,7 @@ func closedProxyURL(t *testing.T) string {
 }
 
 func TestMetadataClientFollowsProxyRouteChanges(t *testing.T) {
+	t.Parallel()
 	db := openMigratedTestDB(t)
 	server := NewServer(db, config.Config{})
 	useSyntheticMetadataDNS(t, server)
@@ -244,6 +247,7 @@ func TestMetadataClientFollowsProxyRouteChanges(t *testing.T) {
 }
 
 func TestMetadataClientFailsOverToNextProxyByPriority(t *testing.T) {
+	t.Parallel()
 	db := openMigratedTestDB(t)
 	server := NewServer(db, config.Config{})
 	useSyntheticMetadataDNS(t, server)
@@ -260,6 +264,7 @@ func TestMetadataClientFailsOverToNextProxyByPriority(t *testing.T) {
 }
 
 func TestMetadataClientFailsClosedForUnusableStoredProxy(t *testing.T) {
+	t.Parallel()
 	db := openMigratedTestDB(t)
 	if _, err := db.Exec(`INSERT INTO app_setting (key, value_json) VALUES (?, '"ftp://192.0.2.10:21"')`, legacyMetadataProxySetting); err != nil {
 		t.Fatal(err)
@@ -305,6 +310,7 @@ func newForwardRecordingProxy(t *testing.T, hosts *atomic.Value, authorization *
 }
 
 func TestRemoteSourceRequestsFollowProxyRouteAndSourceOverride(t *testing.T) {
+	t.Parallel()
 	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = io.WriteString(w, "direct")
 	}))
@@ -373,40 +379,58 @@ func TestRemoteSourceRequestsFollowProxyRouteAndSourceOverride(t *testing.T) {
 }
 
 func TestAppUpdateCheckFollowsOtherProxyRoute(t *testing.T) {
-	var proxiedHost atomic.Value
-	proxy := newForwardRecordingProxy(t, &proxiedHost, nil)
+	t.Parallel()
+	var otherHost, dlsiteHost atomic.Value
+	otherProxy := newForwardRecordingProxy(t, &otherHost, nil)
+	dlsiteProxy := newForwardRecordingProxy(t, &dlsiteHost, nil)
 	server := NewServer(openMigratedTestDB(t), config.Config{})
 	server.appUpdateEndpoints.releasesAPIURL = "http://updates.example.test/releases"
+	errDirectDial := errors.New("unexpected direct app-update dial")
+	server.appUpdateEndpoints.policyFor = func(proxy *url.URL) (*outbound.Policy, error) {
+		options := outbound.Options{Proxy: proxy, Resolver: syntheticDocumentationResolver{}}
+		if proxy == nil {
+			options.DialContext = func(context.Context, string, string) (net.Conn, error) {
+				return nil, errDirectDial
+			}
+		}
+		return outbound.NewPolicy([]outbound.Destination{{URL: server.appUpdateEndpoints.releasesAPIURL, AllowPrivate: true}}, options)
+	}
+
 	decodeProxySettings(t, patchSettingsAsSourceWriter(t, server, proxySettingsBody(t,
-		[]map[string]any{customProxy("lan", proxy.URL)}, map[string]any{"other": routeTo()},
+		[]map[string]any{customProxy("other", otherProxy.URL), customProxy("dlsite", dlsiteProxy.URL)},
+		map[string]any{"other": routeTo("other")},
 	)))
-	route, err := server.resolveProxyRoute(context.Background(), proxyconfig.ScopeOther, 0)
-	if err != nil {
-		t.Fatal(err)
+	// Leave server.updateHTTPClient nil so fetchAppUpdate builds its client
+	// through newAppUpdateClient and chooses the production proxy scope.
+	// The proxy answers with a non-JSON body, so a tunneled request ends in a
+	// JSON syntax error rather than a transport error.
+	var syntax *json.SyntaxError
+	if _, err := server.fetchAppUpdate(context.Background()); !errors.As(err, &syntax) {
+		t.Fatalf("update check error = %v, want the proxied answer to be read and rejected as JSON", err)
 	}
-	policyFor := func(proxy *url.URL) (*outbound.Policy, error) {
-		return outbound.NewPolicy([]outbound.Destination{{URL: server.appUpdateEndpoints.releasesAPIURL, AllowPrivate: true}}, outbound.Options{Proxy: proxy, Resolver: syntheticDocumentationResolver{}})
+	if otherHost.Load() != "updates.example.test" {
+		t.Fatalf("update check reached other proxy for %v, want updates.example.test", otherHost.Load())
 	}
-	policy, err := policyFor(nil)
-	if err != nil {
-		t.Fatal(err)
+	if dlsiteHost.Load() != nil {
+		t.Fatalf("update check unexpectedly used dlsite proxy for %v", dlsiteHost.Load())
 	}
-	transport, err := proxiedTransport(route, policyFor)
-	if err != nil {
-		t.Fatal(err)
+
+	// Switching the proxy to the DLsite route only must not route update
+	// checks through it; newAppUpdateClient must fall back to direct instead.
+	decodeProxySettings(t, patchSettingsAsSourceWriter(t, server, proxySettingsBody(t,
+		[]map[string]any{customProxy("other", otherProxy.URL), customProxy("dlsite", dlsiteProxy.URL)},
+		map[string]any{"dlsite": routeTo("dlsite")},
+	)))
+	if _, err := server.fetchAppUpdate(context.Background()); !errors.Is(err, errDirectDial) {
+		t.Fatalf("update check without an other route = %v, want direct dial error %v", err, errDirectDial)
 	}
-	server.updateHTTPClient = policy.Client(transport, time.Second)
-	t.Cleanup(server.updateHTTPClient.CloseIdleConnections)
-	_, _ = server.fetchAppUpdate(context.Background())
-	if proxiedHost.Load() != "updates.example.test" {
-		t.Fatalf("update check reached proxy for %v, want the configured release host", proxiedHost.Load())
-	}
-	if resolved, err := server.resolveProxyRoute(context.Background(), proxyconfig.ScopeDLsite, 0); err != nil || len(resolved.proxies) != 0 {
-		t.Fatalf("DLsite route resolved %d proxies, error %v; only the other route was enabled", len(resolved.proxies), err)
+	if dlsiteHost.Load() != nil {
+		t.Fatalf("update check followed DLsite route to %v", dlsiteHost.Load())
 	}
 }
 
 func TestRemoteSourceFallsBackToDirectOnlyWhenEnabled(t *testing.T) {
+	t.Parallel()
 	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = io.WriteString(w, "direct")
 	}))

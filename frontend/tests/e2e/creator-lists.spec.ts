@@ -362,8 +362,9 @@ test("circle list uses cover tiles, one-tap filters, and shared pagination", asy
   await expect(page.getByText("2 unavailable", { exact: true })).toHaveCount(0);
   await expect(page.getByText("5 works", { exact: true })).toHaveCount(0);
   await expect(page.getByRole("region", { name: "Circle totals" })).toHaveCount(0);
-  await expect(page.getByText("Page 1 · 30 Circles", { exact: true })).toBeVisible();
-  await expect(page.getByRole("group", { name: "Circle pages controls" })).toBeVisible();
+  const header = page.locator("header");
+  await expect(header.getByRole("heading", { name: "Circles", exact: true })).toBeVisible();
+  await expect(header.getByRole("paragraph")).toHaveText("3030 Circles");
   await expect(page.getByRole("navigation", { name: "Circle pages" })).toBeVisible();
   await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 
@@ -374,10 +375,21 @@ test("circle list uses cover tiles, one-tap filters, and shared pagination", asy
   await expect(filters.getByRole("button", { name: "Missing" })).toHaveAttribute("aria-pressed", "true");
   await expect(filters.getByRole("button", { name: "All circles" })).toHaveAttribute("aria-pressed", "false");
 
-  // A phone opens the search field from its icon at the end of the chip row.
-  await page.getByRole("button", { name: "Search", exact: true }).click();
-  await page.getByPlaceholder("Search circles").fill("Example");
+  // A phone's search takes the header over, and Cancel clears it and gives the header back.
+  const openSearch = header.getByRole("button", { name: "Search", exact: true });
+  await openSearch.click();
+  const searchField = header.getByPlaceholder("Search circles");
+  await expect(searchField).toBeFocused();
+  await expect(header.getByRole("button", { name: "Notifications" })).toBeHidden();
+  await searchField.fill("Example");
   await expect(page).toHaveURL(/q=Example/);
+  await header.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(openSearch).toBeFocused();
+  await expect(page).not.toHaveURL(/q=Example/);
+
+  // The last view sits past the row's edge and comes into view when a link opens it.
+  await page.goto("/circles?filter=attention&pageSize=24");
+  await expect(filters.getByRole("button", { name: "Attention" })).toBeInViewport({ ratio: 1 });
 
   await page.getByRole("button", { name: "Items per page: 24" }).click();
   await expect(page.getByRole("menu", { name: "Items per page" })).toBeVisible();
@@ -400,8 +412,7 @@ test("voice list keeps latest work, tags, and availability visible on mobile", a
   await expect(page.getByText("Synced", { exact: true }).first()).toBeVisible();
   await expect(page.getByText("+1", { exact: true })).toHaveCount(0);
   await expect(page.getByText("Soft", { exact: true }).first()).toBeVisible();
-  await expect(page.getByText("Page 1 · 30 Voice actors", { exact: true })).toBeVisible();
-  await expect(page.getByRole("group", { name: "Voice actor pages controls" })).toBeVisible();
+  await expect(page.locator("header").getByRole("paragraph")).toHaveText("3030 Voice actors");
   await expect(page.getByRole("navigation", { name: "Voice actor pages" })).toBeVisible();
   await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   await expect(page.getByRole("button", { name: "All voices" })).toBeVisible();
@@ -1284,6 +1295,18 @@ test("mobile circle detail returns to the circle list entry that opened it", asy
 
   await page.getByRole("button", { name: "Back to circles", exact: true }).click();
   await expect(page).toHaveURL(/\/circles\?q=Example&page=2&pageSize=24$/);
+  const header = page.locator("header");
+  await expect(header.getByRole("searchbox", { name: "Search circles" })).toHaveValue("Example");
+
+  // The list stays mounted behind a detail page and keeps its search out of that page's header.
+  const openSearch = header.getByRole("button", { name: "Search", exact: true });
+  await header.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(openSearch).toBeVisible();
+  await page.getByRole("button", { name: "Open Example Circle" }).click();
+  await expect(header.getByRole("button", { name: "Back to circles", exact: true })).toBeVisible();
+  await expect(openSearch).toHaveCount(0);
+  await page.getByRole("button", { name: "Back to circles", exact: true }).click();
+  await expect(openSearch).toBeVisible();
   await expect(page.locator("footer").getByRole("button", { name: "Circles", exact: true })).toBeVisible();
 });
 
@@ -1320,28 +1343,16 @@ test("mobile circle Back returns to its source and the active tab returns to the
   await expect(page.getByRole("button", { name: "Back to circles", exact: true })).toHaveCount(0);
 });
 
-test("mobile command palette uses a sheet, stays in the visual viewport, and closes on a downward swipe", async ({
-  page,
-}) => {
+test("a mobile sheet stays in the visual viewport and closes on a downward swipe", async ({ page }) => {
   await page.setViewportSize({ width: 412, height: 915 });
   await mockCreatorDetails(page);
   await page.goto("/circles/RG09999");
 
-  await page
-    .locator("header")
-    .getByRole("button", { name: /^(Account menu|Sign in)$/ })
-    .click();
-  await page
-    .getByRole("dialog", { name: "Account" })
-    .getByRole("button", { name: "Quick actions", exact: true })
-    .click();
-  const dialog = page.getByRole("dialog", { name: "Command palette" });
-  const input = page.getByPlaceholder("Search or open a work code");
+  await page.getByRole("button", { name: "View", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "View" });
   await expect(dialog).toBeVisible();
   await expect(dialog).toHaveAttribute("data-mobile-sheet");
   await expect(dialog).toHaveAttribute("data-state", "open");
-  await expect(dialog.getByRole("button", { name: "Close command palette" })).toHaveCount(0);
-  await expect(input).toBeFocused();
 
   await page.setViewportSize({ width: 412, height: 430 });
   await expect
@@ -1350,8 +1361,7 @@ test("mobile command palette uses a sheet, stays in the visual viewport, and clo
       return box ? box.y + box.height <= 430 : false;
     })
     .toBe(true);
-  await expect(input).toBeVisible();
-  await expect(page.locator("footer")).toHaveCount(0);
+  await expect(dialog.getByRole("button", { name: "Close", exact: true })).toBeVisible();
 
   const handleBox = await dialog.locator("[data-mobile-sheet-handle]").boundingBox();
   expect(handleBox).not.toBeNull();
@@ -1366,24 +1376,16 @@ test("mobile command palette uses a sheet, stays in the visual viewport, and clo
 
 test("a tall mobile sheet stays below the top safe area and leaves a strip that dismisses it", async ({ page }) => {
   const safeAreaTop = 59;
-  await page.setViewportSize({ width: 412, height: 480 });
+  await page.setViewportSize({ width: 412, height: 360 });
   await mockCreatorDetails(page);
   await page.goto("/circles/RG09999");
   await page.addStyleTag({ content: `:root { --safe-area-top: ${safeAreaTop}px !important; }` });
 
-  await page
-    .locator("header")
-    .getByRole("button", { name: /^(Account menu|Sign in)$/ })
-    .click();
-  await page
-    .getByRole("dialog", { name: "Account" })
-    .getByRole("button", { name: "Quick actions", exact: true })
-    .click();
-  const dialog = page.getByRole("dialog", { name: "Command palette" });
+  await page.getByRole("button", { name: "View", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "View" });
   await expect(dialog).toHaveAttribute("data-state", "open");
-  await page.getByPlaceholder("Search or open a work code").blur();
 
-  // The palette lists more actions than fit, so the settled sheet reaches its height cap.
+  // The View options are taller than this viewport, so the settled sheet reaches its height cap.
   await expect.poll(async () => (await dialog.boundingBox())?.y ?? 0).toBeCloseTo(safeAreaTop + 40, 0);
   const handleBox = await dialog.locator("[data-mobile-sheet-handle]").boundingBox();
   expect(handleBox).not.toBeNull();

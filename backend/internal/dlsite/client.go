@@ -66,6 +66,38 @@ func IsRateLimited(err error) bool {
 		statusErr.StatusCode == http.StatusServiceUnavailable && strings.TrimSpace(statusErr.RetryAfter) != ""
 }
 
+// IsRefused reports a response that refuses the client itself rather than
+// answer for one product: 401 or 403, which DLsite gives a network it does
+// not serve. Every product would get it, so a fetch stops at it and a bulk
+// run waits instead of failing each work in turn.
+func IsRefused(err error) bool {
+	var statusErr HTTPStatusError
+	if !errors.As(err, &statusErr) {
+		return false
+	}
+	return statusErr.StatusCode == http.StatusUnauthorized || statusErr.StatusCode == http.StatusForbidden
+}
+
+// ErrUnreachable marks a request that got no response at all, such as a
+// failed DNS lookup, a refused connection, or a proxy that would not connect.
+// A timeout and a cancelled request are not marked: IsTimeout and the
+// context report those. The error it wraps stays in the chain for the log.
+var ErrUnreachable = errors.New("dlsite could not be reached")
+
+// IsUnreachable reports a request that got no response (see ErrUnreachable).
+func IsUnreachable(err error) bool {
+	return errors.Is(err, ErrUnreachable)
+}
+
+// unreachable marks err, from a request that got no response, with
+// ErrUnreachable, unless the request timed out or ctx ended.
+func unreachable(ctx context.Context, err error) error {
+	if ctx.Err() != nil || IsTimeout(err) {
+		return err
+	}
+	return fmt.Errorf("%w: %w", ErrUnreachable, err)
+}
+
 type Client struct {
 	httpClient *http.Client
 	endpoints  Endpoints
@@ -74,6 +106,12 @@ type Client struct {
 
 type ProductOptions struct {
 	Languages []string
+	// Pace runs before each product request after the first of one fetch,
+	// which may ask every candidate site in every language before it reports
+	// that no product exists. A caller that paces its requests passes its wait,
+	// so those requests are paced like separate fetches; an error ends the
+	// fetch with it.
+	Pace func(context.Context) error
 }
 
 func NewClient(httpClient *http.Client) *Client { return DefaultEndpoints().NewClient(httpClient) }
@@ -105,9 +143,21 @@ func (c *Client) FetchProductWithOptions(ctx context.Context, workno string, opt
 	// Report it only when every candidate site and locale answered with an
 	// empty product list. A failed request proves nothing about the product, so
 	// it outranks absence reported by a candidate that was never its home site.
+	// A rate limit, a refusal, or a request that got no response ends the
+	// fetch at once: the provider asked Kikoto to slow down, refused it, or
+	// could not be reached, which another candidate would only repeat, so no
+	// other candidate is asked, and a bulk run stops rather than skip the
+	// work as if it had failed on its own.
 	var lastErr, lastFailure error
+	asked := false
 	for _, site := range candidateSites(workno) {
-		for _, language := range normalizeLanguages(options.Languages) {
+		for _, language := range NormalizeRequestLanguages(options.Languages) {
+			if asked && options.Pace != nil {
+				if err := options.Pace(ctx); err != nil {
+					return Product{}, err
+				}
+			}
+			asked = true
 			product, err := c.fetchProductFromSite(ctx, site, workno, language)
 			if err == nil {
 				product.Language = language
@@ -115,12 +165,10 @@ func (c *Client) FetchProductWithOptions(ctx context.Context, workno string, opt
 				return product, nil
 			}
 			lastErr = err
-			// A rate limit outranks any later failure, so a bulk run stops
-			// rather than skip the work as if it had failed on its own.
-			if !errors.Is(err, ErrNoProduct) && !IsRateLimited(lastFailure) {
+			if !errors.Is(err, ErrNoProduct) {
 				lastFailure = err
 			}
-			if ctx.Err() != nil || IsTimeout(err) {
+			if ctx.Err() != nil || IsTimeout(err) || IsRateLimited(err) || IsRefused(err) || IsUnreachable(err) {
 				return Product{}, err
 			}
 		}
@@ -165,7 +213,7 @@ func (c *Client) DownloadCover(ctx context.Context, product Product, cacheRoot s
 	if err != nil {
 		return "", err
 	}
-	defer response.Body.Close()
+	defer func() { _ = response.Body.Close() }()
 
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
 		return "", HTTPStatusError{Operation: "cover download", Status: response.Status, StatusCode: response.StatusCode, RetryAfter: response.Header.Get("Retry-After")}
@@ -266,9 +314,9 @@ func (c *Client) fetchProductBody(ctx context.Context, site, endpoint string) ([
 
 	response, err := c.httpClient.Do(request)
 	if err != nil {
-		return nil, err
+		return nil, unreachable(ctx, err)
 	}
-	defer response.Body.Close()
+	defer func() { _ = response.Body.Close() }()
 
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
 		return nil, HTTPStatusError{Operation: "dlsite " + site, Status: response.Status, StatusCode: response.StatusCode, RetryAfter: response.Header.Get("Retry-After")}
@@ -375,7 +423,7 @@ func (c *Client) fetchDynamic(ctx context.Context, product Product) (json.RawMes
 	if err != nil {
 		return nil, dynamicProductMetadata{}, err
 	}
-	defer response.Body.Close()
+	defer func() { _ = response.Body.Close() }()
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
 		return nil, dynamicProductMetadata{}, HTTPStatusError{Operation: "dlsite dynamic", Status: response.Status, StatusCode: response.StatusCode, RetryAfter: response.Header.Get("Retry-After")}
 	}
@@ -433,7 +481,12 @@ func candidateSites(workno string) []string {
 	}
 }
 
-func normalizeLanguages(values []string) []string {
+// NormalizeRequestLanguages returns the DLsite locales a product request tries,
+// in order. Spellings are lower-cased with "-" and deduplicated. A blank value
+// or the origin token asks for a request without a locale, which "" stands for
+// and which comes last; no values at all give that request alone. Normalizing a
+// normalized list changes nothing.
+func NormalizeRequestLanguages(values []string) []string {
 	seen := map[string]bool{}
 	languages := []string{}
 	includeDefault := false

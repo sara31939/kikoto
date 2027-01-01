@@ -4,11 +4,13 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/yexca/kikoto/backend/internal/config"
 )
 
 func TestServerShutdownWaitsForBackgroundWorkAndRefusesNewWork(t *testing.T) {
+	t.Parallel()
 	server := NewServer(nil, config.Config{})
 	cause := make(chan error, 1)
 	release := make(chan struct{})
@@ -35,7 +37,31 @@ func TestServerShutdownWaitsForBackgroundWorkAndRefusesNewWork(t *testing.T) {
 	}
 }
 
+// A one-shot task that panics runs its deferred releases, ends alone, and does
+// not hold a stop back.
+func TestPanickingBackgroundWorkReleasesItsStateAndShutdownCompletes(t *testing.T) {
+	t.Parallel()
+	server := NewServer(nil, config.Config{})
+	released := make(chan struct{})
+	server.Go(func(context.Context) {
+		defer close(released)
+		panic("synthetic background defect")
+	})
+	<-released
+	ran := make(chan struct{})
+	if !server.Go(func(context.Context) { close(ran) }) {
+		t.Fatal("Go refused work after a panic")
+	}
+	<-ran
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := server.Shutdown(ctx); err != nil {
+		t.Fatalf("Shutdown after a panic = %v", err)
+	}
+}
+
 func TestShutdownInterruptedJobSettlesWithoutSpendingResumeBudget(t *testing.T) {
+	t.Parallel()
 	stopped, stop := context.WithCancelCause(context.Background())
 	stop(ErrShuttingDown)
 	cancelled, cancel := context.WithCancel(context.Background())

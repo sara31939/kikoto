@@ -40,11 +40,15 @@ export const scriptJobs = {
   "production-smoke.mjs": ["production"],
   "production-browser-smoke.mjs": ["production"],
   "smoke.mjs": ["dev_smoke"],
+  "check-changed-format.mjs": [],
   "check-doc-links.mjs": [],
   "check-duplicate-helpers.mjs": [],
   "duplicate-helpers-baseline.json": [],
+  "check-file-size.mjs": [],
+  "file-size-baseline.json": [],
   "check-e2e-locators.mjs": [],
   "check-hook-deps-suppressions.mjs": [],
+  "check-native-plugins.mjs": [],
   "check-doc-locales.mjs": [],
   "check-playwright-image.mjs": [],
   "check-pr-description.mjs": [],
@@ -54,6 +58,7 @@ export const scriptJobs = {
   "privacy-allowlist.json": [],
   "ui-copy-baseline.json": [],
   "run-browse-performance.mjs": [],
+  "run-mutations.mjs": [],
   "run-recommendation-performance.mjs": [],
   "test-kikoto-helper.ps1": [],
 };
@@ -92,6 +97,9 @@ function jobsFor(path) {
     return ["frontend", "e2e", "production", "android", "ios"];
   if (path.startsWith("frontend/")) return ["frontend", "e2e", "production"];
   if (path.startsWith("backend/")) return ["backend", "production"];
+  // Every side tests itself against the shared contract; none ships it.
+  if (path.startsWith("contract/"))
+    return ["backend", "frontend", "android", "ios"];
   return null;
 }
 

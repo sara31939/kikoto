@@ -1,13 +1,19 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  assertListed,
   createReporter,
+  expectedTests,
   parseDurations,
   parseShard,
   parseTestList,
+  recordOutcome,
+  runBatches,
   runPattern,
   selectShard,
   shardSeconds,
+  skippedTests,
+  unreportedTests,
 } from "./go-test-shard.mjs";
 
 const event = (pkg, output, action = "output") =>
@@ -212,4 +218,84 @@ test("the run pattern anchors the names and refuses an oversized argument", () =
   assert.throws(() =>
     runPattern(Array.from({ length: 10000 }, (_, index) => `TestName${index}`)),
   );
+});
+
+test("a slice whose pattern does not fit one argument runs as several go test runs, each package in one", () => {
+  const tests = new Map([
+    ["example/a", new Set(["TestAlpha", "TestBeta", "TestShared"])],
+    ["example/b", new Set(["TestGamma", "TestShared"])],
+    ["example/c", new Set(["TestDelta", "TestOther"])],
+  ]);
+  const selection = {
+    names: ["TestAlpha", "TestBeta", "TestShared", "TestGamma", "TestDelta"],
+    packages: ["example/a", "example/b", "example/c"],
+  };
+  assert.deepEqual(runBatches(tests, selection), [
+    {
+      pattern: "^(TestAlpha|TestBeta|TestShared|TestGamma|TestDelta)$",
+      packages: ["example/a", "example/b", "example/c"],
+    },
+  ]);
+  const limit = Buffer.byteLength("^(TestAlpha|TestBeta|TestShared)$");
+  const batches = runBatches(tests, selection, limit);
+  assert.deepEqual(batches, [
+    { pattern: "^(TestAlpha|TestBeta|TestShared)$", packages: ["example/a"] },
+    { pattern: "^(TestGamma|TestShared)$", packages: ["example/b"] },
+    { pattern: "^(TestDelta)$", packages: ["example/c"] },
+  ]);
+  for (const batch of batches)
+    assert.ok(Buffer.byteLength(batch.pattern) <= limit);
+  assert.throws(() => runBatches(tests, selection, 8));
+});
+
+test("a listing without any test is refused instead of partitioned into empty shards", () => {
+  assert.throws(() => assertListed(parseTestList("")), /no tests/);
+  assert.throws(() => assertListed(parseTestList("not json\n\n")), /no tests/);
+  assert.throws(
+    () => assertListed(new Map([["example/a", new Set()]])),
+    /no tests/,
+  );
+  assert.equal(
+    assertListed(
+      new Map([
+        ["example/a", new Set(["TestShared"])],
+        ["example/b", new Set(["TestShared", "TestTwo"])],
+      ]),
+    ),
+    2,
+  );
+});
+
+test("a selected test that reports no result is found, whichever package declares it", () => {
+  const tests = new Map([
+    ["example/a", new Set(["TestOne", "TestShared"])],
+    ["example/b", new Set(["TestShared", "TestOther"])],
+  ]);
+  const selection = selectShard(tests, { index: 1, total: 1 });
+  const expected = expectedTests(tests, selection);
+  assert.deepEqual([...expected].sort(), [
+    "example/a TestOne",
+    "example/a TestShared",
+    "example/b TestOther",
+    "example/b TestShared",
+  ]);
+  const outcomes = new Map();
+  const result = (action, pkg, test) =>
+    JSON.stringify({ Action: action, Package: pkg, Test: test });
+  for (const line of [
+    result("pass", "example/a", "TestOne"),
+    result("skip", "example/a", "TestShared"),
+    result("pass", "example/a", "TestShared/subtest"),
+    result("pass", "example/b", "TestShared"),
+    result("run", "example/b", "TestOther"),
+    JSON.stringify({ Action: "pass", Package: "example/a" }),
+    "not json",
+  ])
+    recordOutcome(outcomes, line);
+  assert.deepEqual(unreportedTests(expected, outcomes), [
+    "example/b TestOther",
+  ]);
+  assert.deepEqual(skippedTests(outcomes), ["example/a TestShared"]);
+  recordOutcome(outcomes, result("fail", "example/b", "TestOther"));
+  assert.deepEqual(unreportedTests(expected, outcomes), []);
 });

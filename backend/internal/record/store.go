@@ -5,25 +5,21 @@ package record
 
 import (
 	"context"
-	"crypto/rand"
 	"database/sql"
-	"encoding/hex"
 	"errors"
-	"io"
 	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/yexca/kikoto/backend/internal/naturalorder"
 	"github.com/yexca/kikoto/backend/internal/sqlutil"
 	"golang.org/x/text/unicode/norm"
 )
-
-const markerName = ".kikoto-record"
 
 var ignoredNames = map[string]bool{
 	markerName: true, markerName + ".tmp": true, ".kikoto-staging": true, ".kikoto-backup": true,
@@ -39,6 +35,10 @@ type Store struct {
 	// catalog or changes what the disk holds: a scan's walk, an
 	// initialization, a marker restore, and a move to the trash.
 	catalog chan struct{}
+	// catalogVersion counts releases of the catalog token, so what was read
+	// from the catalog before one is known to be stale.
+	catalogVersion atomic.Uint64
+	totals         folderMediaTotals
 	// derivedReady records that the stored derived fields match derivedVersion;
 	// sortKeysReady that the sort keys do while the artwork waits for the root.
 	derivedMu     sync.Mutex
@@ -65,7 +65,10 @@ func NewStore(db *sqlutil.DB, root string, options ...Option) *Store {
 func (s *Store) lockCatalog(ctx context.Context) (func(), error) {
 	select {
 	case s.catalog <- struct{}{}:
-		return func() { <-s.catalog }, nil
+		return func() {
+			s.catalogVersion.Add(1)
+			<-s.catalog
+		}, nil
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
@@ -89,6 +92,9 @@ type Folder struct {
 	ChildCount   int     `json:"childCount"`
 	AssetCount   int     `json:"assetCount"`
 	Artwork      Artwork `json:"artwork"`
+	// Progress is the viewer's progress through the folder, on a listed
+	// folder that holds videos or audio files at any depth.
+	Progress *FolderProgress `json:"progress,omitempty"`
 	// HasPoster and HasBackdrop report the artwork a scan chose for the
 	// folder; the HTTP layer names its URLs.
 	HasPoster   bool `json:"-"`
@@ -208,62 +214,6 @@ func (s *Store) EnsureRoot(ctx context.Context) (Root, error) {
 		return setState("offline")
 	}
 	return setState("online")
-}
-
-// markerVersion starts every marker; the root's identity follows it.
-const markerVersion = "kikoto-record-v1"
-
-// markerMaxBytes bounds the marker read.
-const markerMaxBytes = 256
-
-var errInvalidMarker = errors.New("record root marker is invalid")
-
-// readMarker returns the identity in the root's marker. found is false when
-// there is no marker. A link, a non-regular file, an oversized file, or
-// content other than the version and one identity is errInvalidMarker.
-func readMarker(root string) (id string, found bool, err error) {
-	path := filepath.Join(root, markerName)
-	info, err := os.Lstat(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return "", false, nil
-	}
-	if err != nil {
-		return "", false, err
-	}
-	if !info.Mode().IsRegular() || info.Size() > markerMaxBytes {
-		return "", true, errInvalidMarker
-	}
-	content, err := os.ReadFile(path)
-	if err != nil {
-		return "", true, err
-	}
-	fields := strings.Fields(string(content))
-	if len(fields) != 2 || fields[0] != markerVersion {
-		return "", true, errInvalidMarker
-	}
-	return fields[1], true, nil
-}
-
-// writeMarker records id in the root's marker. The marker is written beside
-// its final name and renamed into place, so a reader sees a whole marker.
-func writeMarker(root, id string) error {
-	temporary := filepath.Join(root, markerName+".tmp")
-	if err := os.WriteFile(temporary, []byte(markerVersion+" "+id+"\n"), 0o644); err != nil {
-		return err
-	}
-	if err := os.Rename(temporary, filepath.Join(root, markerName)); err != nil {
-		_ = os.Remove(temporary)
-		return err
-	}
-	return nil
-}
-
-func newMarkerID() (string, error) {
-	var value [16]byte
-	if _, err := rand.Read(value[:]); err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(value[:]), nil
 }
 
 // RootStateMarkerMissing is a root whose path exists without the marker, or
@@ -443,39 +393,6 @@ func (s *Store) InitializeRoot(ctx context.Context, fresh bool) (Root, error) {
 		return Root{}, err
 	}
 	return s.rootRecord(ctx)
-}
-
-// adoptRootIdentity records the root's path and identity, forgetting the
-// catalog of an earlier identity in the same transaction.
-func (s *Store) adoptRootIdentity(ctx context.Context, path, id string) error {
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
-	var previous string
-	if err := tx.QueryRowContext(ctx, `SELECT marker_id FROM record_root WHERE id=1`).Scan(&previous); err != nil {
-		return err
-	}
-	statements := []string{}
-	if previous != "" && previous != id {
-		statements = append(statements,
-			`DELETE FROM record_asset_progress WHERE asset_id IN (SELECT id FROM record_asset WHERE root_id=1)`,
-			`DELETE FROM record_asset_state WHERE asset_id IN (SELECT id FROM record_asset WHERE root_id=1)`,
-			`DELETE FROM record_asset WHERE root_id=1`,
-			`DELETE FROM record_folder WHERE root_id=1`,
-			`UPDATE record_root SET last_scan_run_id=NULL, last_scanned_at=NULL WHERE id=1`,
-		)
-	}
-	for _, statement := range statements {
-		if _, err := tx.ExecContext(ctx, statement); err != nil {
-			return err
-		}
-	}
-	if _, err := tx.ExecContext(ctx, `UPDATE record_root SET configured_path=?, marker_id=?, state='online', updated_at=CURRENT_TIMESTAMP WHERE id=1`, path, id); err != nil {
-		return err
-	}
-	return tx.Commit()
 }
 
 func (s *Store) rootRecord(ctx context.Context) (Root, error) {
@@ -811,8 +728,7 @@ func (f *progressFields) progress() *Progress {
 const ContinueLimitMax = 50
 
 // ContinueWatching lists userID's most recently played available videos and
-// audio files that stopped part way: past the first five seconds and not within five seconds
-// of the end.
+// audio files that stopped part way, as progressStarted defines it.
 func (s *Store) ContinueWatching(ctx context.Context, userID int64, limit int) ([]Asset, error) {
 	if limit <= 0 || limit > ContinueLimitMax {
 		limit = 12
@@ -821,8 +737,7 @@ func (s *Store) ContinueWatching(ctx context.Context, userID int64, limit int) (
 		FROM record_asset_progress p
 		JOIN record_asset a ON a.id=p.asset_id
 		JOIN record_folder f ON f.id=a.folder_id AND f.state='active'
-		WHERE p.user_id=? AND p.completed=0 AND p.position_seconds>=5
-			AND (p.duration_seconds IS NULL OR p.position_seconds < p.duration_seconds-5)
+		WHERE p.user_id=? AND `+progressStarted+`
 			AND a.kind IN ('video','audio') AND a.availability='available'
 		ORDER BY p.last_played_at DESC, a.id DESC LIMIT ?`, userID, limit)
 	if err != nil {
@@ -944,7 +859,7 @@ func ServeContent(w http.ResponseWriter, r *http.Request, path string, modTime t
 	if err != nil {
 		return err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	info, err := f.Stat()
 	if err != nil {
 		return err
@@ -973,37 +888,4 @@ func (s *Store) ThumbnailAssetIDs(ctx context.Context) (map[int64]struct{}, erro
 		ids[id] = struct{}{}
 	}
 	return ids, rows.Err()
-}
-
-// ValidateImageFile accepts the passive raster formats that the record API
-// serves inline. Classification remains extension-based for discovery, but a
-// file must carry the matching container signature before it is rendered as
-// artwork or an image preview.
-func ValidateImageFile(path, mimeType string) error {
-	f, err := os.Open(path)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	buf := make([]byte, 512)
-	n, err := io.ReadFull(f, buf)
-	if err != nil && !errors.Is(err, io.ErrUnexpectedEOF) && !errors.Is(err, io.EOF) {
-		return err
-	}
-	buf = buf[:n]
-	valid := false
-	switch mimeType {
-	case "image/jpeg":
-		valid = len(buf) >= 3 && buf[0] == 0xff && buf[1] == 0xd8 && buf[2] == 0xff
-	case "image/png":
-		valid = len(buf) >= 8 && string(buf[:8]) == "\x89PNG\r\n\x1a\n"
-	case "image/webp":
-		valid = len(buf) >= 12 && string(buf[:4]) == "RIFF" && string(buf[8:12]) == "WEBP"
-	case "image/avif":
-		valid = len(buf) >= 12 && string(buf[4:8]) == "ftyp" && (string(buf[8:12]) == "avif" || string(buf[8:12]) == "avis")
-	}
-	if !valid {
-		return errors.New("record image signature does not match its declared type")
-	}
-	return nil
 }

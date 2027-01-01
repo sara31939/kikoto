@@ -9,10 +9,13 @@ import (
 	"github.com/yexca/kikoto/backend/internal/kikoeru"
 	"github.com/yexca/kikoto/backend/internal/metasync"
 	"github.com/yexca/kikoto/backend/internal/remotemetadata"
+	"github.com/yexca/kikoto/backend/internal/runfailure"
 	"github.com/yexca/kikoto/backend/internal/workcode"
+	"github.com/yexca/kikoto/backend/internal/workflow"
 )
 
-// Preserve retry classification without exposing upstream URLs or diagnostics.
+// metadataSyncRequestError hides upstream URLs and diagnostics from the job's
+// recorded error. Retry classification reads the wrapped cause, not this text.
 type metadataSyncRequestError struct{ cause error }
 
 func (err metadataSyncRequestError) Error() string {
@@ -95,11 +98,13 @@ func (s *Server) syncMetadataScopeFromRemote(ctx context.Context, job workflowJo
 			result.SyncedWorks++
 		case remoteFallbackNotFound:
 			result.UnavailableWorks++
+			result.Causes.Add(workflow.FailureSourceNotFound)
 			status = metasync.ProviderOutcomeUnavailable
 		default:
 			status = metasync.ProviderOutcomeFailed
 			result.FailedWorks++
 			result.Failures = append(result.Failures, item.code+": remote metadata refresh failed")
+			result.Causes.Add(runfailure.Classify(requestErr))
 			slog.Warn("remote metadata sync request failed", "work_id", item.id, "source_id", source.ID, "error", requestErr)
 		}
 		if err := metasync.RecordProviderOutcome(ctx, s.db, item.id, remotemetadata.ProviderCode(source.Code), source.DisplayName, status); err != nil {

@@ -16,9 +16,9 @@ import (
 // record scan found new or changed, for the whole library at once: the length
 // of videos and audio files, and whether an audio file carries cover art. A
 // folder's files are read when it opens; this run is for the files nobody
-// opened yet, started by hand or by a startup or interval trigger. It gives
-// the executor to other queued work between files, so a large library does
-// not hold the queue.
+// opened yet, started by hand or by a startup or interval trigger. Between
+// files it gives up its job worker when a queued job waits for its slot or
+// keys, so a large library does not hold the queue.
 const (
 	recordProbeWorkflowCode      = "record_media_probe"
 	recordProbeWorkerType        = "record_media_probe"
@@ -98,7 +98,7 @@ func (s *Server) enqueueRecordProbe(ctx context.Context, trigger workflowRunTrig
 		ORDER BY run.id DESC LIMIT 1
 	`, recordProbeWorkflowCode).Scan(&existing.RunID, &existing.Status, &existing.JobID)
 	if err == nil {
-		return existing, tx.Commit()
+		return existing, commitJoinedRun(ctx, tx, existing.RunID)
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
 		return recordProbeQueuedResult{}, err
@@ -133,13 +133,13 @@ func (s *Server) enqueueRecordProbe(ctx context.Context, trigger workflowRunTrig
 	}
 	jobID, err := workflow.InsertJob(ctx, tx, runID, workflow.JobSpec{
 		NodeRunID: selectNodeID, WorkerType: recordProbeWorkerType, Status: "queued",
-		Priority: workflowJobPriorityForTrigger(trigger.Type), ResourceKey: "record:probe", Payload: map[string]any{},
+		Priority: workflow.JobPriorityForTrigger(trigger.Type), ResourceKey: "record:probe", Payload: map[string]any{},
 		Checkpoint: map[string]any{"phase": "queued"}, Recoverable: true, MaxRetries: 2,
 	})
 	if err != nil {
 		return recordProbeQueuedResult{}, err
 	}
-	if err := tx.Commit(); err != nil {
+	if err := s.workflowStore.CommitQueuedJob(tx); err != nil {
 		return recordProbeQueuedResult{}, err
 	}
 	return recordProbeQueuedResult{RunID: runID, JobID: jobID, Status: "queued"}, nil
@@ -148,21 +148,21 @@ func (s *Server) enqueueRecordProbe(ctx context.Context, trigger workflowRunTrig
 func (s *Server) executeRecordProbeJob(ctx context.Context, job workflowJobRecord) error {
 	var checkpoint recordProbeCheckpoint
 	if err := decodeWorkflowJobCheckpointDetail(job.CheckpointJSON, &checkpoint); err != nil {
-		s.failJobOrLog(ctx, job, err.Error())
+		s.failJobOrLog(ctx, job, err)
 		return err
 	}
-	nodeIDs, err := workflowNodeIDsByNodeID(ctx, s.db, job.RunID)
+	nodeIDs, err := workflow.NodeRunIDs(ctx, s.db, job.RunID)
 	if err != nil {
-		s.failJobOrLog(ctx, job, err.Error())
+		s.failJobOrLog(ctx, job, err)
 		return err
 	}
 	remaining, err := s.recordStore.PendingProbes(ctx, checkpoint.TimedOutIDs)
 	if err != nil {
-		s.failJobOrLog(ctx, job, err.Error())
+		s.failJobOrLog(ctx, job, err)
 		return err
 	}
 	if err := s.startRecordProbeNode(ctx, job, nodeIDs, checkpoint, remaining); err != nil {
-		s.failJobOrLog(ctx, job, err.Error())
+		s.failJobOrLog(ctx, job, err)
 		return err
 	}
 
@@ -172,7 +172,7 @@ func (s *Server) executeRecordProbeJob(ctx context.Context, job workflowJobRecor
 		Skip: checkpoint.TimedOutIDs,
 		Between: func(pass record.ProbeResult) error {
 			current = checkpoint.adding(pass)
-			if s.asrShouldYield(ctx, job.ID) {
+			if s.workflowJobShouldYield(ctx, job.ID) {
 				return errRecordProbeYield
 			}
 			if time.Since(lastProgress) >= recordProbeProgressEvery {
@@ -207,10 +207,10 @@ func (s *Server) executeRecordProbeJob(ctx context.Context, job workflowJobRecor
 	case errors.Is(err, record.ErrRootOffline):
 		// Media details read only an online root; one without its marker waits
 		// for the marker to be restored.
-		s.failJobOrLog(settleCtx, job, "the record library is not online")
+		s.failJobAsOrLog(settleCtx, job, err, "the record library is not online")
 		return err
 	case err != nil:
-		s.failJobOrLog(settleCtx, job, "record media probe failed")
+		s.failJobAsOrLog(settleCtx, job, err, "record media probe failed")
 		return err
 	}
 	return s.finishRecordProbeJob(settleCtx, job, nodeIDs[recordProbeProbeNodeID], current, result)
@@ -244,54 +244,27 @@ func (s *Server) startRecordProbeNode(ctx context.Context, job workflowJobRecord
 }
 
 func (s *Server) finishRecordProbeJob(ctx context.Context, job workflowJobRecord, probeNodeID int64, checkpoint recordProbeCheckpoint, result record.ProbeResult) error {
-	status, message := "succeeded", ""
+	status, message, code := "succeeded", "", workflow.FailureCode("")
 	if result.Unavailable {
 		// Without ffprobe every file stays pending; the run says why.
-		status, message = "failed", "ffprobe is unavailable"
+		status, message, code = "failed", "ffprobe is unavailable", workflow.FailureToolMissing
 	}
 	summary := map[string]any{
 		"probed": checkpoint.Probed, "failed": checkpoint.Failed, "timed_out": checkpoint.TimedOut,
 		"remaining": result.Remaining, "unavailable": result.Unavailable,
 	}
-	output := mustJSON(summary)
 	done := checkpoint.done()
-	tx, err := beginTxWithDatabaseBusyRetry(ctx, s.db)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
-	// Guards keep a run that was cancelled while probing cancelled.
-	for _, step := range []struct {
-		query string
-		args  []any
-	}{
-		{`UPDATE workflow_node_run SET status = ?, output_json = ?, error_message = ?, finished_at = CURRENT_TIMESTAMP
-			WHERE id = ? AND status IN ('queued', 'running')`, []any{status, output, message, probeNodeID}},
-		{`UPDATE workflow_job SET status = ?, progress_current = ?, progress_total = ?, error_message = ?,
-			locked_by = '', locked_at = NULL, heartbeat_at = NULL, checkpoint_json = ?, updated_at = CURRENT_TIMESTAMP
-			WHERE id = ? AND status = 'running'`, []any{status, done, done, message,
-			mustJSON(map[string]any{"phase": "completed", "detail": checkpoint, "progressCurrent": done, "progressTotal": done}), job.ID}},
-		{`UPDATE workflow_run SET status = ?, summary_json = ?, finished_at = CURRENT_TIMESTAMP
-			WHERE id = ? AND status IN ('queued', 'running')`, []any{status, output, job.RunID}},
-	} {
-		if _, err := tx.ExecContext(ctx, step.query, step.args...); err != nil {
-			return err
-		}
-	}
-	if err := workflow.InsertEvent(ctx, tx, job.RunID, workflow.EventSpec{
-		NodeRunID: probeNodeID, JobID: job.ID, Level: eventLevelForWorkflowStatus(status),
-		Type: "record_media_probe.completed", Message: "Record media details " + status, Detail: summary,
-	}); err != nil {
-		return err
-	}
-	var failures []string
-	if message != "" {
-		failures = []string{message}
-	}
-	if err := updateTriggerForQueuedSystemRun(ctx, tx, job.RunID, status, failures); err != nil {
-		return err
-	}
-	return tx.Commit()
+	_, err := s.finishClaimedJob(ctx, job, workflow.JobResult{
+		Status: status, ErrorMessage: message, FailureCode: code,
+		Nodes:    []workflow.NodeResult{{NodeRunID: probeNodeID, Output: summary, ErrorMessage: message}},
+		Progress: &workflow.JobProgress{Current: done, Total: done}, Checkpoint: completedJobCheckpoint(checkpoint, done, done), Summary: summary,
+	}, func(tx *sql.Tx) error {
+		return workflow.InsertEvent(ctx, tx, job.RunID, workflow.EventSpec{
+			NodeRunID: probeNodeID, JobID: job.ID, Level: eventLevelForWorkflowStatus(status),
+			Type: "record_media_probe.completed", Message: "Record media details " + status, Detail: summary,
+		})
+	})
+	return err
 }
 
 // normalizeRecordTriggerConfig accepts the empty configuration, the only one

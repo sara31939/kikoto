@@ -1,8 +1,8 @@
 import { CircleAlert, ExternalLink, Image, RefreshCw } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 
+import { FailureNotice } from "@/components/failure/FailureNotice";
 import { segmentedItemClassName, segmentedListClassName } from "@/components/ui/segmented";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -49,15 +49,15 @@ import { startLoad } from "@/lib/effectScope";
 import { coalesceRuns } from "@/lib/inflightRequests";
 import { useAuth } from "@/auth/AuthProvider";
 import { REMOTE_TRACK_PERMISSIONS, usePermissionGate } from "@/auth/usePermissionGate";
-import { NotFoundPage } from "@/app/NotFoundPage";
-import { usePageHeaderBack } from "@/app/pageHeader";
+import { NotFoundPage } from "@/components/NotFoundPage";
+import { usePageHeaderBack } from "@/components/pageHeader";
 import {
   isMatchingRemoteTrack,
   REMOTE_TRACK_TERMINAL_EVENT,
   type RemoteTrackTerminalDetail,
-} from "@/app/remoteTrackWorkflows";
+} from "@/lib/remoteTrackWorkflows";
 import {
-  circleReturnLabelForLocation,
+  circleReturnLabel,
   openCircleRoute,
   openCircleSeriesRoute,
   readLastCircleListLocation,
@@ -85,16 +85,7 @@ import {
 } from "@/pages/circle/circleWorkModel";
 import { CircleSeriesSidebar, MobileCircleSeriesHeader, CircleSeriesSummaryCard } from "@/pages/circle/CircleSeries";
 import { CatalogWorkCard, CatalogDeleteConfirmModal } from "@/pages/circle/CircleCatalogWorkCard";
-
-function circleAvailabilityOptions(t: TFunction): readonly { value: CircleAvailabilityFilter; label: string }[] {
-  return [
-    { value: "all", label: t("detailActions.allWorks") },
-    { value: "available", label: t("content.available") },
-    { value: "unavailable", label: t("detailActions.unavailable") },
-    { value: "local", label: t("detailActions.local") },
-    { value: "remote", label: t("detailActions.remote") },
-  ];
-}
+import { circleAvailabilityOptions, useCircleAvailabilityFilter } from "@/pages/circle/useCircleAvailabilityFilter";
 
 export function CircleDetailPage({
   externalId,
@@ -118,6 +109,8 @@ export function CircleDetailPage({
   // metadata:sync user may fetch; "hidden" is a known circle this page does not show.
   const [notFound, setNotFound] = useState<"missing" | "hidden" | null>(null);
   const [isLoading, setIsLoading] = useState(true);
+  const [loadError, setLoadError] = useState<unknown>(null);
+  const [reloadToken, setReloadToken] = useState(0);
   const [queueingRefresh, setQueueingRefresh] = useState(false);
   const {
     mobileColumns,
@@ -140,7 +133,7 @@ export function CircleDetailPage({
   const [coverDialogOpen, setCoverDialogOpen] = useState(false);
   const remoteWorkActions = useRemoteWorkActions();
   const [workQuery, setWorkQuery] = useState("");
-  const [availabilityFilter, setAvailabilityFilter] = useState<CircleAvailabilityFilter>("all");
+  const [availabilityFilter, setAvailabilityFilter] = useCircleAvailabilityFilter(externalId);
   const [workPage, setWorkPage] = useState(1);
   const resultsScroll = useCollectionResultsScroll<HTMLElement>();
   const completeResultsScroll = resultsScroll.complete;
@@ -181,6 +174,7 @@ export function CircleDetailPage({
         if (signal?.aborted) return null;
         loadedExternalID.current = externalId;
         setDetail(next);
+        setLoadError(null);
         setNotFound(null);
         return next;
       } catch (error) {
@@ -190,7 +184,7 @@ export function CircleDetailPage({
           setNotFound(error.code === "circle_not_in_database" ? "missing" : "hidden");
           return null;
         }
-        toast.notify(toastFromError(error, t("errors.unavailable")));
+        setLoadError(error);
         return null;
       } finally {
         if (showLoading && !signal?.aborted) {
@@ -198,7 +192,7 @@ export function CircleDetailPage({
         }
       }
     },
-    [active, detailQuery, externalId, t, toast],
+    [active, detailQuery, externalId],
   );
 
   // Track completions can arrive in bursts; each one only needs the circle's
@@ -209,14 +203,14 @@ export function CircleDetailPage({
       coalesceRuns(async () => {
         try {
           const next = await api.getCircle(externalId, detailQuery);
-          if (loadedExternalID.current === externalId) setDetail(next);
+          if (loadedExternalID.current !== externalId) return;
+          setDetail(next);
+          setLoadError(null);
         } catch (error) {
-          if (loadedExternalID.current === externalId) {
-            toast.notify(toastFromError(error, t("errors.unavailable")));
-          }
+          if (loadedExternalID.current === externalId) setLoadError(error);
         }
       }),
-    [detailQuery, externalId, t, toast],
+    [detailQuery, externalId],
   );
 
   useEffect(() => {
@@ -246,14 +240,21 @@ export function CircleDetailPage({
         else cancelResultsScroll();
       },
     });
-  }, [active, cancelResultsScroll, completeResultsScroll, externalId, loadCircleDetail]);
+  }, [active, cancelResultsScroll, completeResultsScroll, externalId, loadCircleDetail, reloadToken]);
+  const failureNotice = loadError !== null && (
+    <FailureNotice
+      size={detail ? "line" : "area"}
+      title={t("failure.circle")}
+      error={loadError}
+      retrying={isLoading}
+      onRetry={() => setReloadToken((value) => value + 1)}
+    />
+  );
 
   // The fallback must keep its identity across renders: works-derived memos
   // feed the selection sync effect below.
   const circle = useMemo(() => detail ?? emptyCircleDetail(externalId), [detail, externalId]);
-  const filteredWorks = useMemo(() => {
-    return circle.works;
-  }, [circle.works]);
+  const filteredWorks = circle.works;
   const metadataMissingWorks = circle.metadataMissingWorks ?? 0;
   const totalWorkPages = Math.max(1, Math.ceil(circle.worksMeta.total / workPageSize));
   const currentWorkPage = Math.min(circle.worksMeta.page || workPage, totalWorkPages);
@@ -268,9 +269,14 @@ export function CircleDetailPage({
     reload: reloadDetail,
   });
   const navigateToList = () => navigateToCirclesList(storageScope);
+  const selectedSeries = useMemo(() => {
+    const code = seriesCode?.toUpperCase() ?? "";
+    return code ? (circle.series.find((series) => series.titleId.toUpperCase() === code) ?? null) : null;
+  }, [circle.series, seriesCode]);
   usePageHeaderBack({
     label: circleReturnLabel(),
-    title: detail?.displayName,
+    title: detail?.externalId.toUpperCase() === externalId.toUpperCase() ? detail.displayName : undefined,
+    tabTitle: selectedSeries?.name,
     onBack: navigateToList,
     enabled: notFound === null,
   });
@@ -298,10 +304,6 @@ export function CircleDetailPage({
     setWorkPage(1);
   }, [availabilityFilter, externalId, seriesCode, workPageSize, workQuery, workSort, workSortDirection]);
 
-  const selectedSeries = useMemo(() => {
-    const code = seriesCode?.toUpperCase() ?? "";
-    return code ? (circle.series.find((series) => series.titleId.toUpperCase() === code) ?? null) : null;
-  }, [circle.series, seriesCode]);
   const isSeriesView = seriesCode !== undefined;
   // The series overview lists series, so it has no order or page of works.
   const showsWorks = !isSeriesView || selectedSeries !== null;
@@ -560,6 +562,46 @@ export function CircleDetailPage({
       </>
     );
   }
+  if (failureNotice && !detail) return failureNotice;
+
+  const renderCatalogWork = (work: CircleCatalogWork) => (
+    <CatalogWorkCard
+      work={work}
+      layout={cardLayout}
+      busy={selection.busy || fetchWorkspace.isBusy}
+      selected={selection.isSelected(work)}
+      selectable={isCircleBulkSaveSelectable(work)}
+      selectionActive={!isSeriesView && selection.selectionMode}
+      onSelectedChange={(checked) => selection.toggle(work, checked)}
+      onFork={() => void forkSingleWork(work)}
+      onSave={() => void saveSingleWork(work)}
+      onDeleteMissing={() => setDeleteTarget(work)}
+      onStatusChange={(status) => void updateCatalogWorkStatus(work, status)}
+      canMark={() => canStateCatalogWork(work)}
+      onFavoriteSaved={(favorite) => {
+        setDetail((current) =>
+          current
+            ? {
+                ...current,
+                works: current.works.map((item) =>
+                  item.primaryCode === work.primaryCode ? { ...item, favorite } : item,
+                ),
+              }
+            : current,
+        );
+      }}
+      onEnsureWork={() => ensureCatalogWorkForList(work)}
+      onSeriesOpen={
+        work.seriesTitleId || seriesCodeForWork(circle.series, work.primaryCode)
+          ? () =>
+              openCircleSeriesRoute(
+                circle.externalId,
+                work.seriesTitleId || seriesCodeForWork(circle.series, work.primaryCode),
+              )
+          : undefined
+      }
+    />
+  );
 
   return (
     <div className="relative space-y-5">
@@ -591,6 +633,7 @@ export function CircleDetailPage({
               stats={[
                 { key: "local", label: t("detailActions.local"), count: circle.localWorks },
                 { key: "remote", label: t("detailActions.remote"), count: circle.remoteWorks },
+                { key: "listed", label: t("detailActions.listed"), count: circle.listedWorks ?? 0 },
                 { key: "unavailable", label: t("detailActions.unavailable"), count: circle.missingWorks },
               ]}
             />
@@ -647,7 +690,7 @@ export function CircleDetailPage({
           filterLabel={t("detailActions.catalogAvailabilityFilter")}
           filter={availabilityFilter}
           defaultFilter="all"
-          filterOptions={circleAvailabilityOptions(t)}
+          filterOptions={circleAvailabilityOptions(t, circle.listedWorks !== undefined)}
           onFilterChange={changeAvailabilityFilter}
           // The Works tab states the count, so the caption keeps only the page.
           caption={showsWorks ? <CreatorWorkCaption page={currentWorkPage} totalPages={totalWorkPages} /> : undefined}
@@ -670,6 +713,7 @@ export function CircleDetailPage({
           }
         />
 
+        {failureNotice}
         {circle.worksMeta.truncated && (
           <div className="flex items-start gap-2 rounded-md border border-warning-border bg-warning-surface px-3 py-2 text-sm text-warning-foreground">
             <CircleAlert className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
@@ -735,46 +779,7 @@ export function CircleDetailPage({
                     style={workCollectionStyle(mobileColumns, desktopColumns, cardLayout)}
                   >
                     {seriesWorks.length > 0 ? (
-                      seriesWorks.map((work) => (
-                        <div key={work.primaryCode}>
-                          <CatalogWorkCard
-                            work={work}
-                            layout={cardLayout}
-                            busy={selection.busy || fetchWorkspace.isBusy}
-                            selected={selection.isSelected(work)}
-                            selectable={isCircleBulkSaveSelectable(work)}
-                            selectionActive={false}
-                            onSelectedChange={(checked) => selection.toggle(work, checked)}
-                            onFork={() => void forkSingleWork(work)}
-                            onSave={() => void saveSingleWork(work)}
-                            onDeleteMissing={() => setDeleteTarget(work)}
-                            onStatusChange={(status) => void updateCatalogWorkStatus(work, status)}
-                            canMark={() => canStateCatalogWork(work)}
-                            onFavoriteSaved={(favorite) => {
-                              setDetail((current) =>
-                                current
-                                  ? {
-                                      ...current,
-                                      works: current.works.map((item) =>
-                                        item.primaryCode === work.primaryCode ? { ...item, favorite } : item,
-                                      ),
-                                    }
-                                  : current,
-                              );
-                            }}
-                            onEnsureWork={() => ensureCatalogWorkForList(work)}
-                            onSeriesOpen={
-                              work.seriesTitleId || seriesCodeForWork(circle.series, work.primaryCode)
-                                ? () =>
-                                    openCircleSeriesRoute(
-                                      circle.externalId,
-                                      work.seriesTitleId || seriesCodeForWork(circle.series, work.primaryCode),
-                                    )
-                                : undefined
-                            }
-                          />
-                        </div>
-                      ))
+                      seriesWorks.map((work) => <div key={work.primaryCode}>{renderCatalogWork(work)}</div>)
                     ) : (
                       <Card>
                         <CardContent className="p-5 text-sm text-muted-foreground">
@@ -818,46 +823,7 @@ export function CircleDetailPage({
               style={workCollectionStyle(mobileColumns, desktopColumns, cardLayout)}
             >
               {filteredWorks.length > 0 ? (
-                pagedWorks.map((work) => (
-                  <div key={work.primaryCode}>
-                    <CatalogWorkCard
-                      work={work}
-                      layout={cardLayout}
-                      busy={selection.busy || fetchWorkspace.isBusy}
-                      selected={selection.isSelected(work)}
-                      selectable={isCircleBulkSaveSelectable(work)}
-                      selectionActive={selection.selectionMode}
-                      onSelectedChange={(checked) => selection.toggle(work, checked)}
-                      onFork={() => void forkSingleWork(work)}
-                      onSave={() => void saveSingleWork(work)}
-                      onDeleteMissing={() => setDeleteTarget(work)}
-                      onStatusChange={(status) => void updateCatalogWorkStatus(work, status)}
-                      canMark={() => canStateCatalogWork(work)}
-                      onFavoriteSaved={(favorite) => {
-                        setDetail((current) =>
-                          current
-                            ? {
-                                ...current,
-                                works: current.works.map((item) =>
-                                  item.primaryCode === work.primaryCode ? { ...item, favorite } : item,
-                                ),
-                              }
-                            : current,
-                        );
-                      }}
-                      onEnsureWork={() => ensureCatalogWorkForList(work)}
-                      onSeriesOpen={
-                        work.seriesTitleId || seriesCodeForWork(circle.series, work.primaryCode)
-                          ? () =>
-                              openCircleSeriesRoute(
-                                circle.externalId,
-                                work.seriesTitleId || seriesCodeForWork(circle.series, work.primaryCode),
-                              )
-                          : undefined
-                      }
-                    />
-                  </div>
-                ))
+                pagedWorks.map((work) => <div key={work.primaryCode}>{renderCatalogWork(work)}</div>)
               ) : (
                 <Card>
                   <CardContent className="p-5 text-sm text-muted-foreground">
@@ -899,12 +865,6 @@ export function CircleDetailPage({
       <BrowseLoadingIndicator refreshing={isLoading || queueingRefresh} label={t("creatorBrowse.loadingCircles")} />
     </div>
   );
-}
-
-function circleReturnLabel() {
-  const state = window.history.state as { returnTo?: unknown; returnLabel?: unknown } | null;
-  if (typeof state?.returnTo === "string") return circleReturnLabelForLocation(state.returnTo);
-  return "Back to circles";
 }
 
 function navigateToCirclesList(storageScope: string) {

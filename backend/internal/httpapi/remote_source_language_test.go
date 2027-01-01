@@ -11,6 +11,7 @@ import (
 )
 
 func TestRemoteAcceptLanguageEndsWithSourceFallback(t *testing.T) {
+	t.Parallel()
 	for _, check := range []struct {
 		name       string
 		priorities []string
@@ -33,6 +34,7 @@ func TestRemoteAcceptLanguageEndsWithSourceFallback(t *testing.T) {
 // source fallback last; a viewer without a preference, anonymous browsing and
 // requests whose results are stored for everyone ask in the fallback alone.
 func TestRemoteSourceRequestsUseViewerOrFallbackLanguages(t *testing.T) {
+	t.Parallel()
 	var mu sync.Mutex
 	seen := []string{}
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -60,17 +62,17 @@ func TestRemoteSourceRequestsUseViewerOrFallbackLanguages(t *testing.T) {
 
 	clients := []struct {
 		name   string
-		client *kikoeru.Client
+		client remoteSourceClient
 		want   string
 	}{
-		{"viewer browse", server.kikoeruClientForSource(viewerCtx, source), "zh-CN, ja-JP;q=0.9"},
-		{"anonymous browse", server.kikoeruClientForSource(context.Background(), source), "ja-JP"},
-		{"crawl", server.kikoeruCrawlClientForSource(viewerCtx, source), "ja-JP"},
+		{"viewer browse", server.remoteClientForSource(viewerCtx, source), "zh-CN, ja-JP;q=0.9"},
+		{"anonymous browse", server.remoteClientForSource(context.Background(), source), "ja-JP"},
+		{"crawl", server.remoteCrawlClientForSource(viewerCtx, source), "ja-JP"},
 		{"metadata fallback", server.remoteMetadataClient(viewerCtx, source), "ja-JP"},
-		{"viewer browse, custom fallback", server.kikoeruClientForSource(viewerCtx, custom), "zh-CN, en-US;q=0.9"},
-		{"viewer without preference, custom fallback", server.kikoeruClientForSource(plainCtx, custom), "en-US"},
-		{"anonymous browse, custom fallback", server.kikoeruClientForSource(context.Background(), custom), "en-US"},
-		{"crawl, custom fallback", server.kikoeruCrawlClientForSource(viewerCtx, custom), "en-US"},
+		{"viewer browse, custom fallback", server.remoteClientForSource(viewerCtx, custom), "zh-CN, en-US;q=0.9"},
+		{"viewer without preference, custom fallback", server.remoteClientForSource(plainCtx, custom), "en-US"},
+		{"anonymous browse, custom fallback", server.remoteClientForSource(context.Background(), custom), "en-US"},
+		{"crawl, custom fallback", server.remoteCrawlClientForSource(viewerCtx, custom), "en-US"},
 		{"metadata fallback, custom fallback", server.remoteMetadataClient(viewerCtx, custom), "en-US"},
 	}
 	for _, check := range clients {
@@ -95,6 +97,7 @@ func TestRemoteSourceRequestsUseViewerOrFallbackLanguages(t *testing.T) {
 }
 
 func TestRemoteWorkDefaultsToFirstPreferredLanguageItDescribes(t *testing.T) {
+	t.Parallel()
 	work := kikoeru.Work{ID: 1, SourceID: "RJ00000001", Title: "Example remote", Tags: []kikoeru.Tag{
 		{Name: "Example tag", I18n: map[string]kikoeru.LocalizedTag{"ja-jp": {Name: "例のタグ"}, "en-us": {Name: "Example tag"}}},
 	}}

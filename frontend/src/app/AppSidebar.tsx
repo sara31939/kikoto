@@ -8,29 +8,24 @@ import {
   navigationLabel,
   type CollapsibleNavigationGroup,
   type NavigationItem,
-  type PageID,
 } from "@/app/navigation";
 import { Button } from "@/components/ui/button";
+import type { PageID } from "@/lib/appPages";
 import { cx } from "@/lib/classNames";
+import { deviceKey, localStore } from "@/lib/clientStorage";
+import { openLinkInPlace } from "@/lib/linkNavigation";
 
 function groupExpandedKey(group: CollapsibleNavigationGroup) {
-  return `kikoto:sidebar-${group}-expanded`;
+  return deviceKey(`kikoto:sidebar-${group}-expanded`);
 }
 
 function readGroupExpanded(group: CollapsibleNavigationGroup) {
-  try {
-    return localStorage.getItem(groupExpandedKey(group)) === "true";
-  } catch {
-    return false;
-  }
+  return localStore.read(groupExpandedKey(group)) === "true";
 }
 
+// Without storage the choice only lasts for this page load.
 function storeGroupExpanded(group: CollapsibleNavigationGroup, expanded: boolean) {
-  try {
-    localStorage.setItem(groupExpandedKey(group), String(expanded));
-  } catch {
-    // The choice only lasts for this page load.
-  }
+  localStore.write(groupExpandedKey(group), String(expanded));
 }
 
 /**
@@ -80,28 +75,32 @@ export function AppSidebar({
         title={collapsed ? label : undefined}
         aria-label={collapsed ? label : undefined}
         aria-current={active ? "page" : undefined}
-        onClick={() => onOpenPage(item.id)}
+        asChild
       >
-        {active && <span aria-hidden="true" className="absolute inset-y-2 left-0 w-[3px] rounded-full bg-primary" />}
-        <item.icon className={cx("h-4 w-4", active && "text-primary")} />
-        {!collapsed && label}
-        {item.id === "subscriptions" && releaseFeedUnread > 0 && (
-          <span
-            className={cx(
-              "rounded-full bg-primary text-2xs font-medium leading-none text-primary-foreground",
-              collapsed ? "absolute right-1.5 top-1.5 h-2 w-2" : "ml-auto px-1.5 py-1",
-            )}
-            aria-label={t("subscriptions.unreadBadge", { count: releaseFeedUnread })}
-          >
-            {!collapsed && (releaseFeedUnread > 99 ? "99+" : releaseFeedUnread)}
-          </span>
-        )}
+        <a href={item.path} onClick={(event) => openLinkInPlace(event, () => onOpenPage(item.id))}>
+          {active && <span aria-hidden="true" className="absolute inset-y-2 left-0 w-[3px] rounded-full bg-primary" />}
+          <item.icon className={cx("h-4 w-4", active && "text-primary")} />
+          {!collapsed && label}
+          {item.id === "subscriptions" && releaseFeedUnread > 0 && (
+            <span
+              className={cx(
+                "rounded-full bg-primary text-2xs font-medium leading-none text-primary-foreground",
+                collapsed ? "absolute right-1.5 top-1.5 h-2 w-2" : "ml-auto px-1.5 py-1",
+              )}
+              aria-label={t("subscriptions.unreadBadge", { count: releaseFeedUnread })}
+            >
+              {!collapsed && (releaseFeedUnread > 99 ? "99+" : releaseFeedUnread)}
+            </span>
+          )}
+        </a>
       </Button>
     );
   };
 
   return (
-    <aside className="theme-shell-surface sticky top-0 hidden h-screen border-r bg-card lg:flex lg:flex-col">
+    // Fixed to the viewport rather than sticky in the shell: content that overflows the shell, such as a
+    // simple card's details on the last row, lengthens the page past the shell and would lift a sticky sidebar.
+    <aside className="theme-shell-surface fixed inset-y-0 left-0 hidden w-[var(--app-sidebar-width)] border-r bg-card lg:flex lg:flex-col">
       <div
         className={cx(
           "flex h-[var(--header-height)] items-center border-b",

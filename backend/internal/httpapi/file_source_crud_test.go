@@ -19,6 +19,7 @@ func fileSourceCRUDRequest(method, target, body string, actor account.User) *htt
 }
 
 func TestFileSourceHandlersListUpdateAndDeleteConfiguredRemoteSources(t *testing.T) {
+	t.Parallel()
 	db := openMigratedTestDB(t)
 	server := NewServer(db, config.Config{})
 	actor := account.User{ID: 1, Role: "admin", Permissions: []string{"sources:write"}}
@@ -121,5 +122,35 @@ func TestFileSourceHandlersListUpdateAndDeleteConfiguredRemoteSources(t *testing
 	}
 	if remaining != 0 {
 		t.Fatalf("deleted source count = %d, want 0", remaining)
+	}
+}
+
+// A remote source keeps a configured User-Agent trimmed and refuses one that
+// cannot be sent as a single header line.
+func TestFileSourceUserAgentIsTrimmedAndOneHeaderLine(t *testing.T) {
+	t.Parallel()
+	server := NewServer(openMigratedTestDB(t), config.Config{})
+	actor := account.User{ID: 1, Role: "admin", Permissions: []string{"sources:write"}}
+	create := func(userAgent string) (int, fileSourceSummary) {
+		t.Helper()
+		encoded, _ := json.Marshal(userAgent)
+		recorder := httptest.NewRecorder()
+		server.createFileSource(recorder, fileSourceCRUDRequest(http.MethodPost, "/api/file-sources", `{
+			"displayName":"Example source","sourceType":"kikoeru_compatible","enabled":false,
+			"config":{"userAgent":`+string(encoded)+`},
+			"endpoint":{"apiUrl":"https://api.source.example.invalid"}
+		}`, actor))
+		var created fileSourceSummary
+		_ = json.NewDecoder(recorder.Body).Decode(&created)
+		return recorder.Code, created
+	}
+
+	if code, created := create("  Example Browser/1.0  "); code != http.StatusCreated || created.Config.UserAgent != "Example Browser/1.0" {
+		t.Fatalf("status = %d, userAgent = %q", code, created.Config.UserAgent)
+	}
+	for _, refused := range []string{"Example\r\nX-Injected: 1", "Example\tBrowser", strings.Repeat("a", 513)} {
+		if code, _ := create(refused); code != http.StatusBadRequest {
+			t.Errorf("userAgent %q: status = %d, want 400", refused, code)
+		}
 	}
 }
